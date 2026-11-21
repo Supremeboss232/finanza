@@ -423,7 +423,7 @@ def can_access_admin_page(current_user, page_path: str) -> bool:
     if canonical in normalized_allowed:
         return True
 
-    return True
+    return False
 
 
 def get_role_matrix() -> Dict[str, Any]:

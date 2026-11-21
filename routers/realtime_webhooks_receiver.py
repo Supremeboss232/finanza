@@ -14,6 +14,7 @@ import hmac
 import hashlib
 import json
 import logging
+import os
 from fastapi import APIRouter, Request, HTTPException, Header, Depends, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Dict, Any, Optional
@@ -777,7 +778,10 @@ async def webhook_dynamic_payment_gateway(
         or request.headers.get("x-webhook-signature")
         or ""
     )
-    if secret and sig:
+    if secret:
+        if not sig:
+            logger.warning(f"Payment gateway webhook ({slug}): missing signature header")
+            raise HTTPException(status_code=401, detail="Missing webhook signature")
         if slug == "flutterwave" and hmac.compare_digest(sig, secret):
             pass
         elif not _verify_hmac(body, sig, secret):
@@ -804,8 +808,9 @@ async def webhook_custom_vendor_slot(
     slug = slot_id.strip().lower()
     secret = os.environ.get(f"CUSTOM_SLOT_{slug.upper()}_WEBHOOK_SECRET", "")
     sig = request.headers.get("x-webhook-signature") or ""
-    if secret and sig and not _verify_hmac(body, sig, secret):
-        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    if secret:
+        if not sig or not _verify_hmac(body, sig, secret):
+            raise HTTPException(status_code=401, detail="Invalid or missing webhook signature")
     try:
         event = json.loads(body) if body else {}
         event_type = event.get("event") or event.get("type") or "custom.event"

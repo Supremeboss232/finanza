@@ -1,4 +1,16 @@
-const CACHE_NAME = 'finanza-pwa-v2';
+const CACHE_NAME = 'finanza-pwa-v3';
+const AUTH_PAGE_PATHS = new Set([
+  '/signin',
+  '/signin.html',
+  '/signup',
+  '/signup.html',
+  '/forgot_password',
+  '/forgot_password.html',
+  '/forgot-password',
+  '/reset_password',
+  '/reset_password.html',
+  '/reset-password'
+]);
 const STATIC_ASSETS = [
   '/manifest.json',
   '/static/css/mobile.css',
@@ -71,7 +83,7 @@ const OFFLINE_HTML = `<!DOCTYPE html>
   <div class="card">
     <div class="logo">F</div>
     <h2>Connection Interrupted</h2>
-    <p>Finanza is waiting for your network or server tunnel to reconnect. Your session is safe.</p>
+    <p>Finanza cannot reach the backend server right now. Verify the server is running and click Retry.</p>
     <button onclick="window.location.reload()">Retry Connection</button>
   </div>
 </body>
@@ -99,12 +111,13 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Never cache API or auth endpoints — always pass straight to network
+  // Never cache API, auth, or protected endpoints — always pass straight to network
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/auth/') ||
     url.pathname.startsWith('/user/') ||
-    url.pathname.startsWith('/admin/')
+    url.pathname.startsWith('/admin/') ||
+    AUTH_PAGE_PATHS.has(url.pathname)
   ) {
     if (req.mode === 'navigate') {
       event.respondWith(
@@ -170,7 +183,7 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req))
+        .catch(() => caches.match(req).then((cached) => cached || Response.error()))
     );
   }
 });

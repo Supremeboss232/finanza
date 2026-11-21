@@ -424,10 +424,15 @@ class AlertService:
 
         body = f"<h2>{subject}</h2><p>{message}</p>"
         try:
-            log.warning(f"Sending alert email to {recipients}: {subject}")
             return await email_utils.send_email(subject=subject, recipients=recipients, body=body, subtype=subtype)
+        except ValueError as e:
+            if "not configured" in str(e).lower():
+                log.info("Email provider not configured; skipping alert email (%s)", subject)
+                return {"success": False, "skipped": True, "error": str(e)}
+            log.error(f"Failed to send alert email: {e}")
+            return {"success": False, "error": str(e)}
         except Exception as e:
-            log.error(f"Failed to send alert email: {e}", exc_info=True)
+            log.error(f"Failed to send alert email: {e}")
             return {"success": False, "error": str(e)}
 
     @staticmethod
@@ -439,7 +444,7 @@ class AlertService:
             f"<p>Action required: Investigate ledger entries and post corrections immediately.</p>"
         )
         result = await AlertService.send_email_alert(subject, message, recipients=recipients)
-        if not result.get("success"):
+        if not result.get("success") and not result.get("skipped"):
             log.error("Ledger alert delivery failed: %s", result.get("error"))
         return result
 

@@ -359,193 +359,157 @@ async def get_admin_user_info(current_user: User = Depends(get_current_admin_use
     }
 
 
-@private_router.get("/admin/admin_users.html", tags=["Admin UI"])
-async def admin_users_page(request: Request, current_user: User = Depends(get_current_admin_user)):
+def _serve_admin_page(request: Request, current_user: User, file_path: Path) -> FileResponse:
+    """Validate admin authentication and 5-tier RBAC page authorization before serving any admin HTML file."""
+    if not current_user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     if not current_user.is_admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_users.html", media_type="text/html")
+    import rbac
+    if not rbac.can_access_admin_page(current_user, request.url.path):
+        role = rbac.resolve_admin_role(current_user)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{role}' is not authorized to access '{request.url.path}'",
+        )
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail=f"Admin page not found: {file_path.name}")
+    return FileResponse(file_path, media_type="text/html")
+
+
+@private_router.get("/admin/admin_users.html", tags=["Admin UI"])
+async def admin_users_page(request: Request, current_user: User = Depends(get_current_admin_user)):
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_users.html")
 
 
 @private_router.get("/admin/profile", tags=["Admin UI"])
 async def admin_profile_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_profile.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_profile.html")
 
 
 @private_router.get("/admin/settings", tags=["Admin UI"])
 async def admin_settings_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_settings.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_settings.html")
 
 
 @private_router.get("/admin/reports", tags=["Admin UI"])
 async def admin_reports_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_reporting.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_reporting.html")
 
 
 @private_router.get("/admin/submissions", tags=["Admin UI"])
 async def admin_submissions_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_kyc.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_kyc.html")
 
 
 @private_router.get("/admin/kyc", tags=["Admin UI"])
 async def admin_kyc_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_kyc.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_kyc.html")
 
 
 @private_router.get("/admin/users", tags=["Admin UI"])
 async def admin_users_page_route(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_users.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_users.html")
 
 
 @private_router.get("/admin/transactions", tags=["Admin UI"])
 async def admin_transactions_page_route(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_transactions.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_transactions.html")
 
 
 @private_router.get("/admin/fund", tags=["Admin UI"])
 async def admin_fund_page_route(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_fund.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_fund.html")
 
 
 @private_router.get("/admin/advanced_search", tags=["Admin UI"])
 async def admin_advanced_search_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_advanced_search.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_advanced_search.html")
 
 
 @private_router.get("/admin/management_panel", tags=["Admin UI"])
 async def admin_management_panel_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_management_panel.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_management_panel.html")
 
 
 @private_router.get("/admin/mfa_setup", tags=["Admin UI"])
 async def admin_mfa_setup_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_mfa_setup.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_mfa_setup.html")
 
 
 @private_router.get("/admin/bulk_operations", tags=["Admin UI"])
 async def admin_bulk_operations_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_bulk_operations.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_bulk_operations.html")
 
 
 @private_router.get("/admin/activity_dashboard", tags=["Admin UI"])
 async def admin_activity_dashboard_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_activity_dashboard.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_activity_dashboard.html")
 
 
 @private_router.get("/admin/fraud_detection", tags=["Admin UI"])
 async def admin_fraud_detection_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_fraud_detection.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_fraud_detection.html")
 
 
 @private_router.get("/admin/blockchain", tags=["Admin UI"])
 async def admin_blockchain_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_blockchain.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_blockchain.html")
 
 
 @private_router.get("/admin/reporting", tags=["Admin UI"])
 async def admin_reporting_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_reporting.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_reporting.html")
 
 
 @private_router.get("/admin/treasury", tags=["Admin UI"])
 async def admin_treasury_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_treasury.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_treasury.html")
 
 
 @private_router.get("/admin/settlement", tags=["Admin UI"])
 async def admin_settlement_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_settlement.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_settlement.html")
 
 
 @private_router.get("/admin/bank-connect", tags=["Admin UI"])
 async def admin_bank_connect_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_bank_connect.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_bank_connect.html")
 
 
 @private_router.get("/admin/bill_pay", tags=["Admin UI"])
 async def admin_bill_pay_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_bill_pay.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_bill_pay.html")
 
 
 @private_router.get("/admin/currency_exchange", tags=["Admin UI"])
 async def admin_currency_exchange_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_currency_exchange.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_currency_exchange.html")
 
 
 @private_router.get("/admin/monitoring", tags=["Admin UI"])
 async def admin_monitoring_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_monitoring.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_monitoring.html")
 
 
 @private_router.get("/admin/webhooks", tags=["Admin UI"])
 async def admin_webhooks_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_webhooks.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_webhooks.html")
 
 
 @private_router.get("/admin/mobile_deposit", tags=["Admin UI"])
 async def admin_mobile_deposit_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_mobile_deposit.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_mobile_deposit.html")
 
 
 @private_router.get("/admin/vendor_hub", tags=["Admin UI"])
 async def admin_vendor_hub_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_vendor_hub.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_vendor_hub.html")
 
 
 @private_router.get("/admin/international_compliance", tags=["Admin UI"])
 async def admin_international_compliance_page(request: Request, current_user: User = Depends(get_current_admin_user)):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return FileResponse(BASE_PATH / "private/admin/admin_international_compliance.html", media_type="text/html")
+    return _serve_admin_page(request, current_user, BASE_PATH / "private/admin/admin_international_compliance.html")
 
 
 @private_router.get("/admin/{page}", tags=["Admin UI"])
@@ -556,7 +520,7 @@ async def admin_generic_page(page: str, request: Request, current_user: User = D
     if normalized_page in LEGACY_ADMIN_PAGE_MAP:
         mapped = BASE_PATH / "private/admin" / LEGACY_ADMIN_PAGE_MAP[normalized_page]
         if mapped.exists():
-            return FileResponse(mapped, media_type="text/html")
+            return _serve_admin_page(request, current_user, mapped)
 
     possible_filenames = [
         page if page.endswith(".html") else f"admin_{page}.html",
@@ -575,7 +539,7 @@ async def admin_generic_page(page: str, request: Request, current_user: User = D
     if not file_path:
         raise HTTPException(status_code=404, detail=f"Admin page '{page}' not found")
 
-    return FileResponse(file_path, media_type="text/html")
+    return _serve_admin_page(request, current_user, file_path)
 
 
 @private_router.get("/logout")

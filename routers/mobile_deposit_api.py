@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 import logging
 
-from database import get_db
+from database import get_sync_db as get_db
 from models import Account, MobileDeposit
 from mobile_check_deposit_service import (
     MobileDepositService,

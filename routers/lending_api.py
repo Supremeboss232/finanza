@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import datetime
 from pydantic import BaseModel
-from deps import get_db
+from deps import get_sync_db as get_db
 from lending_servicing_service import (
     LoanServicingService,
     LoanModificationService,
@@ -144,7 +144,7 @@ async def get_payment_history(
         
         payments = db.query(LoanPayment).filter(
             LoanPayment.loan_id == loan_id,
-            LoanPayment.payment_status == "paid"
+            LoanPayment.status == "paid"
         ).order_by(LoanPayment.payment_date.desc()).limit(limit).all()
         
         return {
@@ -153,11 +153,12 @@ async def get_payment_history(
             "payment_count": len(payments),
             "payments": [
                 {
-                    "payment_date": p.payment_date.isoformat(),
-                    "principal": p.principal_payment,
-                    "interest": p.interest_payment,
-                    "total": p.total_payment,
-                    "balance_after": p.balance_after
+                    "payment_date": p.payment_date.isoformat() if p.payment_date else None,
+                    "principal": float(getattr(p, "principal_payment", None) or p.amount or 0.0),
+                    "interest": float(getattr(p, "interest_payment", 0.0) or 0.0),
+                    "total": float(getattr(p, "total_payment", None) or p.amount or 0.0),
+                    "balance_after": float(getattr(p, "balance_after", 0.0) or 0.0),
+                    "status": p.status,
                 }
                 for p in payments
             ]

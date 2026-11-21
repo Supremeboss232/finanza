@@ -1156,19 +1156,40 @@ async def force_user_logout(
     try:
         # Get token blacklist service
         blacklist_service = get_token_blacklist_service()
-        
-        # In a full implementation, you would:
-        # 1. Query all active sessions for the user from the database
-        # 2. Extract JTI from each session's token
-        # 3. Add each JTI to the blacklist
-        
-        # For now, we'll revoke with a placeholder token list
-        # In production, get actual active token JTIs from sessions table
+
+        active_tokens = []
+        revoked_sessions_count = 0
+        if db_session:
+            try:
+                from models import UserSession, TokenBlacklist
+                from datetime import timedelta
+                sess_res = await db_session.execute(
+                    select(UserSession).where(
+                        UserSession.user_id == user_id,
+                        UserSession.is_active == True,
+                    )
+                )
+                for sess in sess_res.scalars().all():
+                    sess.is_active = False
+                    revoked_sessions_count += 1
+                    tok = getattr(sess, "session_token", None) or getattr(sess, "token", None)
+                    if tok:
+                        active_tokens.append(tok)
+                        db_session.add(
+                            TokenBlacklist(
+                                token=tok,
+                                user_id=user_id,
+                                expires_at=datetime.utcnow() + timedelta(days=14),
+                            )
+                        )
+            except Exception:
+                pass
+
         await blacklist_service.revoke_user_tokens(
             user_id,
-            token_list=[]  # Would be populated from active sessions
+            token_list=active_tokens,
         )
-        
+
         # Create audit log for the action
         audit = AuditLog(
             action_type="USER_FORCED_LOGOUT",
@@ -1176,22 +1197,23 @@ async def force_user_logout(
             user_id=user_id,
             resource_type="User",
             resource_id=str(user_id),
-            details=f"Forced logout by admin {current_admin.id}. Reason: {reason}"
+            details=f"Forced logout by admin {current_admin.id} ({revoked_sessions_count} sessions revoked). Reason: {reason}"
         )
-        
+
         if db_session:
             db_session.add(audit)
             await db_session.commit()
-        
+
         logger.info(f"Force logout initiated for user {user_id} by admin {current_admin.id}. Reason: {reason}")
-        
+
         return {
             "success": True,
-            "message": f"Force logout initiated for user {user_id}",
+            "message": f"Force logout completed for user {user_id}",
             "user_id": user_id,
+            "revoked_sessions": revoked_sessions_count,
             "initiated_by": current_admin.id,
             "reason": reason,
-            "effect": "All active sessions for this user will be terminated"
+            "effect": "All active sessions for this user have been terminated",
         }
         
     except Exception as e:

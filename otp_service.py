@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import secrets
 import random
 import time

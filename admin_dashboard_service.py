@@ -105,16 +105,15 @@ class AdminActivityDashboardService:
             # Count by action type
             action_breakdown = {}
             for action in actions:
-                action_type = action.action_type
+                action_type = getattr(action, "action_type", None) or getattr(action, "action", "unknown")
                 action_breakdown[action_type] = action_breakdown.get(action_type, 0) + 1
             
             # Top affected users
             affected_users = {}
             for action in actions:
-                if action.affected_user_id:
-                    affected_users[action.affected_user_id] = affected_users.get(
-                        action.affected_user_id, 0
-                    ) + 1
+                uid = getattr(action, "affected_user_id", None) or getattr(action, "user_id", None)
+                if uid:
+                    affected_users[uid] = affected_users.get(uid, 0) + 1
             
             top_affected = sorted(
                 affected_users.items(),

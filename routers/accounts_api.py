@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from typing import Optional, List
 from datetime import datetime, timedelta
 from pydantic import BaseModel
-from deps import get_db
+from deps import get_sync_db as get_db
 from account_management_service import (
     AccountManagementService,
     StatementGenerationService,
@@ -44,6 +44,14 @@ router = APIRouter(
     tags=["accounts"],
     responses={404: {"description": "Not found"}}
 )
+
+
+# ==================== HEALTH ====================
+
+@router.get("/health")
+async def health() -> dict:
+    """Health check for accounts API"""
+    return {"status": "healthy", "service": "accounts_api"}
 
 
 # ==================== ACCOUNT OPERATIONS ====================
@@ -471,11 +479,3 @@ async def execute_sweep(
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-
-
-# ==================== HEALTH ====================
-
-@router.get("/health")
-async def health() -> dict:
-    """Health check for accounts API"""
-    return {"status": "healthy", "service": "accounts_api"}

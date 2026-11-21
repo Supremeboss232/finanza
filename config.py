@@ -8,12 +8,9 @@ class Settings(BaseSettings):
     # Override option to use local SQLite database instead of remote Supabase/PostgreSQL
     USE_LOCAL_DB: str = "false"
 
-    # For async postgres with SSH tunnel:
-    # RDS is not publicly accessible, must tunnel through EC2 bastion
-    # Connection: local 127.0.0.1:5432 -> tunneled -> RDS:5432
-    # RDS Instance: database-1.cf2w2gwcmvc8.eu-north-1.rds.amazonaws.com
-    # Database: Finanza | Master user: postgres
-    DATABASE_URL: str = "postgresql+asyncpg://postgres:Supposedbe5@127.0.0.1:5432/Finanza"
+    # Primary Database URL (set via DATABASE_URL, SUPABASE_DB_URL, or NILEDB_URL env var).
+    # Defaults to local SQLite if no remote PostgreSQL URL is configured in development.
+    DATABASE_URL: str = ""
     ALEMBIC_DATABASE_URL: Optional[str] = None
     ADMIN_EMAIL: str = "admin@admin.com"
     ADMIN_PASSWORD: str = "Finanza@Admin2026!"  # Override via ADMIN_PASSWORD env var
@@ -22,14 +19,13 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     
-    # Multi-Database Configuration (Nile DB = Main, Supabase = Fallback, SQLite = Local)
+    # Multi-Database Configuration (Supabase = Primary, Nile DB = Fallback, SQLite = Local)
     NILE_DB_URL: Optional[str] = None
     NILEDB_URL: Optional[str] = None
     NILEDB_POSTGRES_URL: Optional[str] = None
     NILEDB_API_URL: Optional[str] = None
     NILEDB_USER: Optional[str] = None
     NILEDB_PASSWORD: Optional[str] = None
-    SUPABASE_DB_URL: Optional[str] = None
     
     # AWS SES Configuration
     AWS_REGION: str = "eu-north-1"
@@ -73,6 +69,7 @@ class Settings(BaseSettings):
     # Used for OTP codes, password reset tokens, token blacklist, session caching
     # Leave empty to use in-memory fallback (single-server deployments only)
     REDIS_URL: Optional[str] = None
+    REDIS_KEY_PREFIX: str = "finanza:"
 
     # ==================== THIRD-PARTY PROVIDER API KEYS ====================
     FIXER_IO_API_KEY: Optional[str] = None          # FX rates (fixer.io)
@@ -128,11 +125,6 @@ class Settings(BaseSettings):
     API_URL: Optional[str] = None  # e.g., "https://api.finanza.example.com" for prod/staging
     FRONTEND_URL: Optional[str] = None  # e.g., "https://finanza.example.com" for CORS
     
-    # Dynamic API configuration - used by frontend client
-    # For development: uses http://localhost:8000
-    # For staging: uses APP_RUNNER_URL or settings.API_URL
-    # For production: uses settings.API_URL or https://api.example.com
-    
     # ==================== WEBHOOK SECRETS ====================
     # Stripe webhook: https://dashboard.stripe.com/webhooks
     STRIPE_WEBHOOK_SECRET: Optional[str] = None
@@ -140,15 +132,13 @@ class Settings(BaseSettings):
     # Paystack webhook: https://dashboard.paystack.com/#/webhooks
     PAYSTACK_WEBHOOK_SECRET: Optional[str] = None
     
-    # KYC provider (Jumio, Onfido, IDology) - you configure in their dashboard
-    KYC_WEBHOOK_SECRET: str = "your-kyc-webhook-secret-change-in-env"
+    # KYC provider (Jumio, Onfido, IDology) - set via KYC_WEBHOOK_SECRET env var
+    KYC_WEBHOOK_SECRET: Optional[str] = None
     
     # AWS SNS/SES: Use SNS topic ARN for verification
     SES_SNS_WEBHOOK_SECRET: Optional[str] = None
 
     # ── Vendor Webhook Secrets ────────────────────────────────────────────────
-    # Card Issuance providers (Marqeta, Galileo, Visa DPS, i2c)
-    # Each provider gives you a webhook signing secret during onboarding
     CARD_ISSUER_WEBHOOK_SECRET: Optional[str] = None
     MARQETA_APPLICATION_TOKEN: Optional[str] = None
     MARQETA_ADMIN_ACCESS_TOKEN: Optional[str] = None
@@ -189,18 +179,10 @@ class Settings(BaseSettings):
     AIRWALLEX_CLIENT_ID: Optional[str] = None
     
     # ==================== PRICE FEEDS ====================
-    # Fixer.io API key for forex rates
-    FIXER_IO_API_KEY: Optional[str] = None
-    
     # Binance API (public data streams don't need a key)
     BINANCE_WEBSOCKET_URL: str = "wss://stream.binance.us:9443/stream"
     
-    # Redis for price caching & real-time updates
-    REDIS_URL: str = "redis://localhost:6379"
-    REDIS_KEY_PREFIX: str = "finanza:"
-    
     # ==================== AWS INFRASTRUCTURE ====================
-    # SNS topic for notifications
     SNS_TOPIC_ARN: Optional[str] = None
     
     # Lambda function names (for EventBridge integration)
@@ -221,8 +203,6 @@ class Settings(BaseSettings):
     PAYRAIL_API_KEY: str = ""  # Set via PAYRAIL_API_KEY env var in production
 
     # ==================== SUPABASE CONFIGURATION ====================
-    # Supabase cloud PostgreSQL database (alternative to direct PostgreSQL)
-    # If you provide SUPABASE_DB_URL it will be used as the primary DATABASE_URL
     SUPABASE_DB_URL: Optional[str] = None
     SUPABASE_URL: Optional[str] = None
     SUPABASE_ANON_KEY: Optional[str] = None
@@ -241,11 +221,15 @@ class Settings(BaseSettings):
     def normalize_database_urls(self) -> 'Settings':
         import os
         is_pa = bool(
-            os.environ.get("PYTHONANYWHERE_DOMAIN") or 
-            os.environ.get("PYTHONANYWHERE_SITE") or 
-            "/home/" in os.environ.get("HOME", "")
+            os.environ.get("PYTHONANYWHERE_DOMAIN") or
+            os.environ.get("PYTHONANYWHERE_SITE")
         )
-        if is_pa or os.environ.get("USE_LOCAL_DB") == "true" or getattr(self, "USE_LOCAL_DB", "false") == "true":
+        use_local = (
+            is_pa
+            or os.environ.get("USE_LOCAL_DB", "").lower() == "true"
+            or getattr(self, "USE_LOCAL_DB", "false").lower() == "true"
+        )
+        if use_local:
             self.USE_LOCAL_DB = "true"
             db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "finanza.db")
             self.DATABASE_URL = f"sqlite+aiosqlite:///{db_path}"
@@ -253,11 +237,11 @@ class Settings(BaseSettings):
             return self
 
         # Multi-Database Resolution Order:
-        # 1. Supabase DB (Main Cloud DB - Primary)
-        # 2. Nile DB (Fallback Cloud DB - Secondary)
-        # 3. DATABASE_URL / Local SQLite (Emergency local fallback)
+        # 1. Explicit DATABASE_URL (if set via env)
+        # 2. Supabase DB (Main Cloud DB - Primary)
+        # 3. Nile DB (Fallback Cloud DB - Secondary)
+        # 4. Local SQLite fallback (when no remote DB URL is configured)
 
-        # --- Resolve Supabase URL (Primary) ---
         supabase_url = getattr(self, 'SUPABASE_DB_URL', None)
         if not supabase_url:
             for candidate in (
@@ -270,7 +254,6 @@ class Settings(BaseSettings):
                     self.SUPABASE_DB_URL = candidate
                     break
 
-        # --- Resolve Nile DB URL (Fallback) ---
         nile_url = (
             getattr(self, 'NILEDB_URL', None) or
             getattr(self, 'NILE_DB_URL', None) or
@@ -278,12 +261,17 @@ class Settings(BaseSettings):
             os.environ.get('NILE_DB_URL')
         )
 
-        # Apply resolution: Supabase first, then Nile
         if supabase_url:
             self.DATABASE_URL = supabase_url
         elif nile_url:
             self.DATABASE_URL = nile_url
-        # else: keep DATABASE_URL default (local postgres or sqlite fallback)
+        elif not self.DATABASE_URL:
+            # No cloud DB configured — default to local SQLite so app starts cleanly out-of-the-box
+            self.USE_LOCAL_DB = "true"
+            db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "finanza.db")
+            self.DATABASE_URL = f"sqlite+aiosqlite:///{db_path}"
+            self.ALEMBIC_DATABASE_URL = f"sqlite:///{db_path}"
+            return self
 
         if self.DATABASE_URL:
             # Allow .env to keep a plain PostgreSQL URL while the app uses an async driver.

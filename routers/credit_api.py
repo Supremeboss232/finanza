@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
 
-from deps import SessionDep, get_current_user
+from deps import get_sync_db, get_current_user
 from models import User, Loan, CreditScore, LoanPayment
 from credit_decisioning_service import (
     CreditDecisionService, AmortizationService
@@ -49,7 +49,7 @@ class AmortizationScheduleResponse(BaseModel):
 async def apply_for_loan(
     request: LoanApplicationRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Apply for loan - triggers automated credit decision"""
     try:
@@ -149,6 +149,8 @@ async def apply_for_loan(
             "reason": decision["reason"],
             "manual_review": decision.get("manual_review", False)
         }
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -158,7 +160,7 @@ async def apply_for_loan(
 async def get_credit_decision(
     loan_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Get credit decision details for loan"""
     try:
@@ -179,6 +181,8 @@ async def get_credit_decision(
             "term_months": loan.term_months,
             "monthly_payment": loan.monthly_payment
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -188,32 +192,28 @@ async def get_credit_decision(
 @router.get("/scores")
 async def get_credit_scores(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Get user's credit scores from all bureaus"""
     try:
         scores = db.query(CreditScore).filter(
             CreditScore.user_id == current_user.id
-        ).order_by(CreditScore.pulled_date.desc()).all()
+        ).order_by(CreditScore.score_date.desc()).all()
         
         if not scores:
-            # Pull new scores
-            result = await CreditDecisionService.CreditBureauService.pull_credit_score(
-                db, current_user.id
-            )
-            scores = db.query(CreditScore).filter(
-                CreditScore.user_id == current_user.id
-            ).all()
+            return []
         
         return [
             {
-                "bureau": s.bureau,
+                "bureau": getattr(s, "bureau", "internal"),
                 "score": s.score,
-                "pulled_date": s.pulled_date.isoformat(),
-                "expires_date": s.expires_date.isoformat()
+                "pulled_date": (s.score_date or s.created_at).isoformat() if (s.score_date or s.created_at) else None,
+                "expires_date": getattr(s, "expires_date", None).isoformat() if getattr(s, "expires_date", None) else None,
             }
             for s in scores
         ]
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -224,7 +224,7 @@ async def get_credit_scores(
 async def get_amortization_schedule(
     loan_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Get amortization schedule for loan"""
     try:
@@ -260,6 +260,8 @@ async def get_amortization_schedule(
             "total_payments": loan.term_months,
             "schedule": schedule
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -268,7 +270,7 @@ async def get_amortization_schedule(
 async def get_payment_history(
     loan_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Get payment history for loan"""
     try:
@@ -299,6 +301,8 @@ async def get_payment_history(
                 for p in payments
             ]
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -308,7 +312,7 @@ async def make_loan_payment(
     loan_id: int,
     amount: float,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Record loan payment"""
     try:
@@ -336,6 +340,8 @@ async def make_loan_payment(
         )
         
         return {"success": True, "payment_recorded": True}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -345,7 +351,7 @@ async def make_loan_payment(
 async def get_delinquency_status(
     loan_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Check delinquency status"""
     try:
@@ -377,5 +383,7 @@ async def get_delinquency_status(
             "principal_at_risk": delinquency.principal_at_risk,
             "last_payment_date": delinquency.last_payment_date.isoformat() if delinquency.last_payment_date else None
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

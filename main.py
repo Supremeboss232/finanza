@@ -144,7 +144,9 @@ from routers.mobile_deposits import deposits_router as mobile_deposits_router_ne
 
 from config import settings
 
+import auth_utils
 from auth_utils import get_password_hash
+from fastapi.responses import JSONResponse
 
 from deps import get_current_user, get_current_admin_user, SessionDep
 
@@ -772,23 +774,15 @@ async def create_default_admin_roles():
 
     """
 
-    Creates default admin accounts for all 5 role tiers during startup.
+    Creates default admin accounts for all 5 role tiers during startup in non-production environments.
 
-
-
-    Purpose: Allow testing/demonstration of each admin role with different permissions:
-
-    - SUPER_ADMIN: All access (*)
-
-    - ADMIN: 18 permissions (users, transactions, KYC, deposits, etc.)
-
-    - TREASURY: Payment settlement, deposits, ledger adjustments
-
-    - COMPLIANCE: KYC review, audit view
-
-    - SUPPORT: User view, support tickets
+    Skipped in production unless SEED_DEFAULT_ADMINS=true is explicitly set.
 
     """
+    import os
+    if (settings.ENVIRONMENT or "development").lower() == "production" and os.environ.get("SEED_DEFAULT_ADMINS", "false").lower() != "true":
+        print("[OK] Skipping default demo admin role seeding in production")
+        return
 
     from sqlalchemy import select
 
@@ -1510,8 +1504,6 @@ async def rate_limit_middleware(request: Request, call_next):
 
         if not is_allowed:
 
-            from fastapi.responses import JSONResponse
-
             return JSONResponse(
 
                 status_code=429,
@@ -1528,35 +1520,23 @@ async def rate_limit_middleware(request: Request, call_next):
 
             )
 
-
-
-        response = await call_next(request)
-
-
-
-        # Add rate limit headers
-
-        response.headers["X-RateLimit-Limit"] = str(per_minute)
-
-        response.headers["X-RateLimit-Remaining"] = str(max(0, per_minute - info.get("count", 0)))
-
-
-
-        return response
-
-
-
     except Exception as e:
 
-        # Don't block requests if rate limiting fails
+        # Don't block requests if rate limiting check itself fails
 
         log.warning(f"Rate limiting error: {e}")
 
-        if "is_allowed" in locals():
+        per_minute = None
 
-            raise
+        info = None
 
-        return await call_next(request)
+    response = await call_next(request)
+
+    if per_minute is not None and isinstance(info, dict):
+        response.headers["X-RateLimit-Limit"] = str(per_minute)
+        response.headers["X-RateLimit-Remaining"] = str(max(0, per_minute - info.get("count", 0)))
+
+    return response
 
 
 
@@ -1928,9 +1908,7 @@ async def startup_event():
 
                 os.environ.get("PYTHONANYWHERE_SITE") or
 
-                os.environ.get("DISABLE_BACKGROUND_SCHEDULER") == "true" or
-
-                "/home/" in os.environ.get("HOME", "")
+                os.environ.get("DISABLE_BACKGROUND_SCHEDULER") == "true"
 
             )
 
@@ -2195,9 +2173,7 @@ app.include_router(emails_router)
 
 app.include_router(sns_router)
 
-# Dashboard stubs for missing 404 endpoints
-
-app.include_router(dashboard_stubs_router)
+# NOTE: dashboard_stubs_router is mounted at the end of main.py (after all primary routers) so fallback stubs never shadow real endpoints.
 
 # Bank network connection API (inter-bank onboarding)
 
@@ -2705,12 +2681,7 @@ async def fetch_admin_users(
 
         log.error(f"Error fetching users: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/transactions")
 
 async def get_admin_transactions(
@@ -2771,12 +2742,7 @@ async def get_admin_transactions(
 
         log.error(f"Error fetching transactions: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/kyc/submit")
 
 async def legacy_kyc_submit_alias(
@@ -2991,12 +2957,7 @@ async def get_admin_kyc(
 
         log.error(f"Error fetching KYC: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/deposits")
 
 async def get_admin_deposits(
@@ -3059,12 +3020,7 @@ async def get_admin_deposits(
 
         log.error(f"Error fetching deposits: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/transactions")
 
 async def create_admin_transaction(
@@ -3093,10 +3049,7 @@ async def create_admin_transaction(
 
         if not user:
 
-            return {"success": False, "error": "User not found"}, 404
-
-
-
+            return JSONResponse(status_code=404, content={"success": False, "error": "User not found"})
         # Get or create user account
 
         # PRINCIPLE: Money must never land without an account
@@ -3175,12 +3128,7 @@ async def create_admin_transaction(
 
         log.error(f"Error creating transaction: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/data/transactions")
 
 async def fetch_admin_transactions(
@@ -3223,12 +3171,7 @@ async def fetch_admin_transactions(
 
         log.error(f"Error fetching transactions: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/data/deposits")
 
 async def fetch_admin_deposits_data(
@@ -3291,14 +3234,7 @@ async def fetch_admin_deposits_data(
 
         log.error(f"Error fetching deposits: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/data/investments")
 
 async def fetch_admin_investments(
@@ -3337,12 +3273,7 @@ async def fetch_admin_investments(
 
         log.error(f"Error fetching investments: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/data/cards")
 
 async def fetch_admin_cards(
@@ -3381,12 +3312,7 @@ async def fetch_admin_cards(
 
         log.error(f"Error fetching cards: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/users/{user_id}/data")
 
 async def fetch_user_all_data(
@@ -3413,10 +3339,7 @@ async def fetch_user_all_data(
 
         if not user:
 
-            return {"success": False, "error": "User not found"}, 404
-
-
-
+            return JSONResponse(status_code=404, content={"success": False, "error": "User not found"})
         # Get all user financial data
 
         deposits_result = await db.execute(
@@ -3477,12 +3400,7 @@ async def fetch_user_all_data(
 
         log.error(f"Error fetching user data: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/deposits/{deposit_id}/update")
 
 async def admin_update_deposit(
@@ -3515,10 +3433,7 @@ async def admin_update_deposit(
 
         if not deposit:
 
-            return {"success": False, "error": "Deposit not found"}, 404
-
-
-
+            return JSONResponse(status_code=404, content={"success": False, "error": "Deposit not found"})
         if status:
 
             deposit.status = status
@@ -3549,12 +3464,7 @@ async def admin_update_deposit(
 
         log.error(f"Error updating deposit: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/investments/{investment_id}/update")
 
 async def admin_update_investment(
@@ -3589,10 +3499,7 @@ async def admin_update_investment(
 
         if not investment:
 
-            return {"success": False, "error": "Investment not found"}, 404
-
-
-
+            return JSONResponse(status_code=404, content={"success": False, "error": "Investment not found"})
         if status:
 
             investment.status = status
@@ -3627,12 +3534,7 @@ async def admin_update_investment(
 
         log.error(f"Error updating investment: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/data/kyc")
 
 async def fetch_admin_kyc(
@@ -3697,12 +3599,7 @@ async def fetch_admin_kyc(
 
         log.error(f"Error fetching KYC submissions: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/data/metrics")
 
 async def fetch_admin_metrics(
@@ -3727,12 +3624,7 @@ async def fetch_admin_metrics(
 
         log.error(f"Error fetching metrics: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/data/reports")
 
 async def fetch_admin_reports(
@@ -3757,12 +3649,7 @@ async def fetch_admin_reports(
 
         log.error(f"Error generating reports: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/data/health")
 
 async def fetch_system_health(
@@ -3787,15 +3674,14 @@ async def fetch_system_health(
 
         log.error(f"Error checking system health: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/users")
 
-async def admin_create_user_endpoint(user: UserCreate, db: SessionDep):
+async def admin_create_user_endpoint(
+    user: UserCreate,
+    db: SessionDep,
+    current_admin: User = Depends(get_current_admin_user),
+):
 
     """Create a new user (admin only)"""
 
@@ -3807,18 +3693,12 @@ async def admin_create_user_endpoint(user: UserCreate, db: SessionDep):
 
     except ValueError as e:
 
-        return {"success": False, "error": str(e)}, 400
-
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
     except Exception as e:
 
         log.error(f"Error creating user: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.put("/api/admin/users/{user_id}")
 
 async def update_admin_user(
@@ -3843,18 +3723,12 @@ async def update_admin_user(
 
     except ValueError as e:
 
-        return {"success": False, "error": str(e)}, 404
-
+        return JSONResponse(status_code=404, content={"success": False, "error": str(e)})
     except Exception as e:
 
         log.error(f"Error updating user: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.delete("/api/admin/users/{user_id}")
 
 async def delete_admin_user(user_id: int, db: SessionDep, current_admin: User = Depends(get_current_admin_user)):
@@ -3869,18 +3743,12 @@ async def delete_admin_user(user_id: int, db: SessionDep, current_admin: User = 
 
     except ValueError as e:
 
-        return {"success": False, "error": str(e)}, 404
-
+        return JSONResponse(status_code=404, content={"success": False, "error": str(e)})
     except Exception as e:
 
         log.error(f"Error deleting user: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 # --- Comprehensive User Profile Management ---
 
 @app.get("/api/admin/users/{user_id}/profile")
@@ -3907,10 +3775,7 @@ async def get_user_profile(
 
         if not user:
 
-            return {"success": False, "error": "User not found"}, 404
-
-
-
+            return JSONResponse(status_code=404, content={"success": False, "error": "User not found"})
         return {
 
             "success": True,
@@ -3923,13 +3788,13 @@ async def get_user_profile(
 
                 "email": user.email,
 
-                "phone": user.phone,
+                "phone": getattr(user, "phone", None),
 
                 "address": user.address,
 
                 "region": user.region,
 
-                "country": user.country,
+                "country": getattr(user, "country", None),
 
                 "account_number": user.account_number,
 
@@ -3941,7 +3806,7 @@ async def get_user_profile(
 
                 "kyc_status": user.kyc_status,
 
-                "kyc_verified": user.kyc_verified,
+                "kyc_verified": getattr(user, "kyc_verified", user.kyc_status == "approved"),
 
                 "created_at": user.created_at,
 
@@ -3955,7 +3820,7 @@ async def get_user_profile(
 
         log.error(f"Error fetching user profile: {e}")
 
-        return {"success": False, "error": str(e)}, 500
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
 
@@ -3987,7 +3852,7 @@ async def update_user_profile(
 
         if not user:
 
-            return {"success": False, "error": "User not found"}, 404
+            return JSONResponse(status_code=404, content={"success": False, "error": "User not found"})
 
 
 
@@ -4015,11 +3880,11 @@ async def update_user_profile(
 
             if email_check.scalar_one_or_none():
 
-                return {"success": False, "error": "Email already in use"}, 400
+                return JSONResponse(status_code=400, content={"success": False, "error": "Email already in use"})
 
             user.email = request.email
 
-        if request.phone is not None:
+        if request.phone is not None and hasattr(user, "phone"):
 
             user.phone = request.phone
 
@@ -4031,7 +3896,7 @@ async def update_user_profile(
 
             user.region = request.region
 
-        if request.country is not None:
+        if request.country is not None and hasattr(user, "country"):
 
             user.country = request.country
 
@@ -4103,12 +3968,7 @@ async def update_user_profile(
 
         log.error(f"Error updating user profile: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/users/{user_id}/password/reset")
 
 async def admin_reset_user_password(
@@ -4129,10 +3989,7 @@ async def admin_reset_user_password(
 
         if not request.new_password or len(request.new_password.strip()) == 0:
 
-            return {"success": False, "error": "New password is required"}, 400
-
-
-
+            return JSONResponse(status_code=400, content={"success": False, "error": "New password is required"})
         result = await db.execute(select(models.User).filter(models.User.id == user_id))
 
         user = result.scalar_one_or_none()
@@ -4141,10 +3998,7 @@ async def admin_reset_user_password(
 
         if not user:
 
-            return {"success": False, "error": "User not found"}, 404
-
-
-
+            return JSONResponse(status_code=404, content={"success": False, "error": "User not found"})
         # Hash and update password
 
         user.hashed_password = get_password_hash(request.new_password)
@@ -4185,12 +4039,7 @@ async def admin_reset_user_password(
 
         log.error(f"Error resetting user password: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/users/{user_id}/account-status/toggle")
 
 async def toggle_user_account_status(
@@ -4217,10 +4066,7 @@ async def toggle_user_account_status(
 
         if not user:
 
-            return {"success": False, "error": "User not found"}, 404
-
-
-
+            return JSONResponse(status_code=404, content={"success": False, "error": "User not found"})
         # If is_active not provided, toggle current status
 
         if request.is_active is None:
@@ -4271,12 +4117,7 @@ async def toggle_user_account_status(
 
         log.error(f"Error toggling user status: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/users/{user_id}/admin-access/toggle")
 
 async def toggle_user_admin_access(
@@ -4303,18 +4144,12 @@ async def toggle_user_admin_access(
 
         if not user:
 
-            return {"success": False, "error": "User not found"}, 404
-
-
-
+            return JSONResponse(status_code=404, content={"success": False, "error": "User not found"})
         # Prevent removing admin access from the current admin
 
         if user.id == current_admin.id and request.is_admin == False:
 
-            return {"success": False, "error": "Cannot revoke your own admin access"}, 400
-
-
-
+            return JSONResponse(status_code=400, content={"success": False, "error": "Cannot revoke your own admin access"})
         # If is_admin not provided, toggle current status
 
         if request.is_admin is None:
@@ -4365,12 +4200,7 @@ async def toggle_user_admin_access(
 
         log.error(f"Error toggling admin access: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/users")
 
 async def get_all_users(
@@ -4405,12 +4235,7 @@ async def get_all_users(
 
         log.error(f"Error fetching users: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/users/{user_id}/fund")
 
 async def fund_user_account(
@@ -4435,18 +4260,12 @@ async def fund_user_account(
 
     except ValueError as e:
 
-        return {"success": False, "error": str(e)}, 400
-
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
     except Exception as e:
 
         log.error(f"Error funding user: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/fund")
 
 async def get_fund_operations(
@@ -4471,12 +4290,7 @@ async def get_fund_operations(
 
         log.error(f"Error fetching fund operations: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/kyc/{submission_id}/approve")
 
 async def approve_kyc_submission(
@@ -4503,18 +4317,12 @@ async def approve_kyc_submission(
 
     except ValueError as e:
 
-        return {"success": False, "error": str(e)}, 404
-
+        return JSONResponse(status_code=404, content={"success": False, "error": str(e)})
     except Exception as e:
 
         log.error(f"Error approving KYC: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.post("/api/admin/kyc/{submission_id}/reject")
 
 async def reject_kyc_submission(
@@ -4553,18 +4361,12 @@ async def reject_kyc_submission(
 
     except ValueError as e:
 
-        return {"success": False, "error": str(e)}, 404
-
+        return JSONResponse(status_code=404, content={"success": False, "error": str(e)})
     except Exception as e:
 
         log.error(f"Error rejecting KYC: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/v1/users/search")
 
 async def search_users_v1_endpoint(
@@ -5645,12 +5447,7 @@ async def get_user_held_funds(
 
         log.error(f"Error fetching held funds: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/held-funds")
 
 async def get_admin_held_funds(
@@ -5729,10 +5526,7 @@ async def get_admin_held_funds(
 
             if not user:
 
-                return {"success": False, "error": f"User {user_id} not found"}, 404
-
-
-
+                return JSONResponse(status_code=404, content={"success": False, "error": f"User {user_id} not found"})
             summary = await BalanceServiceLedger.get_user_fund_summary(db, user_id)
 
             return {
@@ -5795,12 +5589,7 @@ async def get_admin_held_funds(
 
         log.error(f"Error fetching admin held funds: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.get("/api/admin/fund-summary")
 
 async def get_admin_fund_summary(
@@ -5875,9 +5664,9 @@ async def get_admin_fund_summary(
 
         for user in users:
 
-            balance = await BalanceService.get_user_balance(db, user.id)
+            balance = await BalanceServiceLedger.get_user_balance(db, user.id)
 
-            held = await BalanceService.get_user_held_funds(db, user.id)
+            held = await BalanceServiceLedger.get_user_held_funds(db, user.id)
 
             total_available += balance
 
@@ -5945,12 +5734,7 @@ async def get_admin_fund_summary(
 
         log.error(f"Error fetching fund summary: {e}")
 
-        return {"success": False, "error": str(e)}, 500
-
-
-
-
-
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 # ============================================================================
 
 # WEBSOCKET ENDPOINT FOR REAL-TIME FRAUD ALERTS
@@ -6264,6 +6048,10 @@ async def websocket_fund_updates(websocket: WebSocket):
 # The `html=True` argument makes it so that paths like "/" or "/about"
 
 # will automatically serve "static/index.html" or "static/about.html".
+
+# Fallback dashboard routes (mounted AFTER all primary routers and main.py routes so stubs never shadow real endpoints)
+
+app.include_router(dashboard_stubs_router)
 
 app.include_router(public_router)
 

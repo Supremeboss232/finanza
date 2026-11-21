@@ -69,7 +69,7 @@ async def verify_session(
             "timestamp": datetime.utcnow().isoformat()
         }
     except Exception as e:
-        logger.error(f"Session verification error: {str(e)}")
+        log.error(f"Session verification error: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to verify session"
@@ -803,8 +803,8 @@ async def list_kyc_info_submissions(db_session: SessionDep, skip: int = 0, limit
     """Get KYC submissions from kyc_info table (user-submitted KYC forms)"""
     try:
         result = await db_session.execute(
-            select(KYCInfo, User)
-            .join(User, KYCInfo.user_id == User.id)
+            select(KYCInfo, DBUser)
+            .join(DBUser, KYCInfo.user_id == DBUser.id)
             .where(KYCInfo.kyc_submitted == True)
             .offset(skip)
             .limit(limit)
@@ -1912,6 +1912,38 @@ async def filter_users(
 # ============================================================================
 # USER DETAILS & ACTIVITY LOG (Admin)
 # ============================================================================
+
+@admin_router.get("/users/top-by-balance")
+async def admin_users_top_by_balance(
+    db_session: SessionDep,
+    current_admin: CurrentAdminUserDep,
+    limit: int = 10,
+    active_only: bool = True,
+):
+    from routers.admin_users import get_users_by_balance
+    return await get_users_by_balance(
+        db_session=db_session,
+        current_admin=current_admin,
+        limit=limit,
+        active_only=active_only,
+    )
+
+
+@admin_router.get("/users/by-status")
+async def admin_users_by_status(
+    db_session: SessionDep,
+    current_admin: CurrentAdminUserDep,
+    kyc_status: Optional[str] = None,
+    active_status: Optional[bool] = None,
+):
+    from routers.admin_users import get_users_by_status
+    return await get_users_by_status(
+        db_session=db_session,
+        current_admin=current_admin,
+        kyc_status=kyc_status,
+        active_status=active_status,
+    )
+
 
 @admin_router.get("/users/{user_id}")
 async def get_user_details(

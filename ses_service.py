@@ -283,15 +283,21 @@ class SESEmailService:
     def get_send_quota(self) -> Dict[str, Any]:
         """Get SES send quota and usage stats"""
         try:
-            response = self.ses_client.get_account_send_quota()
+            response = self.ses_client.get_send_quota()
             return {
-                'max_24_hour_send': response['Max24HourSend'],
-                'max_send_rate': response['MaxSendRate'],
-                'sent_24_hour': response['Sent24Hour']
+                'max_24_hour_send': response.get('Max24HourSend', 0),
+                'max_send_rate': response.get('MaxSendRate', 0),
+                'sent_24_hour': response.get('Sent24Hour', 0)
             }
-        except ClientError as e:
-            log.error(f"Error getting send quota: {e}")
-            return {}
+        except Exception as e:
+            log.warning(f"SES send quota unavailable: {e}")
+            return {
+                'max_24_hour_send': 0,
+                'max_send_rate': 0,
+                'sent_24_hour': 0,
+                'configured': False,
+                'warning': str(e)
+            }
 
 
 # Singleton instance

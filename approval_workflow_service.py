@@ -246,6 +246,7 @@ class MultiAdminApprovalService:
         db: AsyncSession,
         for_admin: Optional[str] = None,
         limit: int = 50,
+        action_type: Optional[str] = None,
     ) -> List[dict]:
         """Get all pending approval requests"""
         from models import ApprovalRequest
@@ -253,7 +254,10 @@ class MultiAdminApprovalService:
         try:
             stmt = select(ApprovalRequest).where(
                 ApprovalRequest.status == ApprovalStatus.PENDING
-            ).order_by(ApprovalRequest.created_at.desc()).limit(limit)
+            )
+            if action_type:
+                stmt = stmt.where(ApprovalRequest.action_type == action_type)
+            stmt = stmt.order_by(ApprovalRequest.created_at.desc()).limit(limit)
             
             result = await db.execute(stmt)
             requests = result.scalars().all()

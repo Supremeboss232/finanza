@@ -88,9 +88,11 @@ async def list_topics(current_user: User = Depends(get_current_user)):
     """List all SNS topics (admin only)"""
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
-    
-    topics = await sns_service.list_topics()
-    return {"topics": topics}
+    try:
+        topics = await sns_service.list_topics()
+        return {"topics": topics}
+    except Exception as e:
+        return {"topics": [], "configured": False, "warning": str(e)}
 
 
 # ==================== SMS Notifications ====================
@@ -156,9 +158,11 @@ async def list_subscriptions(
     """List subscriptions (admin only)"""
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
-    
-    subscriptions = await sns_service.list_subscriptions(topic_arn)
-    return {"subscriptions": subscriptions}
+    try:
+        subscriptions = await sns_service.list_subscriptions(topic_arn)
+        return {"subscriptions": subscriptions}
+    except Exception as e:
+        return {"subscriptions": [], "configured": False, "warning": str(e)}
 
 
 # ==================== Mobile Push Notifications ====================

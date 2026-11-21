@@ -9,7 +9,7 @@
  * - Request deduplication
  */
 
-class DashboardMicroFetes {
+class DashboardMicroFetches {
     constructor(stateManager) {
         this.state = stateManager;
         this.requestCache = new Map();
@@ -54,9 +54,7 @@ class DashboardMicroFetes {
             this.activeRequests.delete(cacheKey);
             
             if (!response.ok) {
-                const errorText = await response.text();
-                console.error(`[MICRO-FETCH] ❌ ${url} returned ${response.status}: ${errorText}`);
-                throw new Error(`HTTP ${response.status}: ${errorText}`);
+                throw new Error(`HTTP ${response.status}`);
             }
             
             const data = await response.json();
@@ -71,8 +69,6 @@ class DashboardMicroFetes {
             
         } catch (e) {
             this.activeRequests.delete(cacheKey);
-            
-            console.error(`[MICRO-FETCH] ❌ ${url} failed: ${e.message}`);
             
             // Retry logic with exponential backoff
             if (retryCount < this.retryConfig.maxRetries) {
@@ -113,8 +109,6 @@ class DashboardMicroFetes {
                 cacheDuration: 5 * 60 * 1000 // 5 min cache
             });
             
-            console.log('[MICRO-FETCH] ✓ User profile response:', data);
-            
             this.state.updateState('user', {
                 full_name: data.full_name,
                 email: data.email,
@@ -125,15 +119,12 @@ class DashboardMicroFetes {
             });
             
             console.log('[MICRO-FETCH] ✓ User profile loaded');
-            return data;
         } catch (e) {
-            console.error('[MICRO-FETCH] ❌ User profile error:', e.message);
+            console.error('[MICRO-FETCH] User profile error:', e);
             this.state.updateState('user', { 
                 loading: false, 
                 error: e.message 
             });
-            // Still resolve promise even on error (don't rethrow)
-            return null;
         }
     }
     
@@ -149,8 +140,6 @@ class DashboardMicroFetes {
                 cacheDuration: 30000 // 30 sec cache for balance
             });
             
-            console.log('[MICRO-FETCH] ✓ Balance response:', data);
-            
             this.state.updateState('balance', {
                 total: data.total_balance,
                 currency: data.currency || 'USD',
@@ -160,14 +149,12 @@ class DashboardMicroFetes {
             });
             
             console.log('[MICRO-FETCH] ✓ Balance loaded:', data.total_balance);
-            return data;
         } catch (e) {
-            console.error('[MICRO-FETCH] ❌ Balance error:', e.message);
+            console.error('[MICRO-FETCH] Balance error:', e);
             this.state.updateState('balance', { 
                 loading: false, 
                 error: e.message 
             });
-            return null;
         }
     }
     
@@ -183,8 +170,6 @@ class DashboardMicroFetes {
                 cacheDuration: 5 * 60 * 1000 // 5 min cache
             });
             
-            console.log('[MICRO-FETCH] ✓ Accounts response:', data);
-            
             this.state.updateState('accounts', {
                 list: data.accounts || [],
                 total_count: data.total || 0,
@@ -194,14 +179,12 @@ class DashboardMicroFetes {
             });
             
             console.log('[MICRO-FETCH] ✓ Accounts loaded:', data.accounts?.length);
-            return data;
         } catch (e) {
-            console.error('[MICRO-FETCH] ❌ Accounts error:', e.message);
+            console.error('[MICRO-FETCH] Accounts error:', e);
             this.state.updateState('accounts', { 
                 loading: false, 
                 error: e.message 
             });
-            return null;
         }
     }
     
@@ -222,8 +205,6 @@ class DashboardMicroFetes {
                 { cacheDuration: 60000 } // 1 min cache
             );
             
-            console.log('[MICRO-FETCH] ✓ Transactions response:', data);
-            
             this.state.updateState('transactions', {
                 list: page === 1 ? data.transactions : [...this.state.getState('transactions').list, ...data.transactions],
                 total_count: data.total,
@@ -236,14 +217,12 @@ class DashboardMicroFetes {
             });
             
             console.log('[MICRO-FETCH] ✓ Transactions loaded:', data.transactions?.length);
-            return data;
         } catch (e) {
-            console.error('[MICRO-FETCH] ❌ Transactions error:', e.message);
+            console.error('[MICRO-FETCH] Transactions error:', e);
             this.state.updateState('transactions', { 
                 loading: false, 
                 error: e.message 
             });
-            return null;
         }
     }
     
@@ -259,8 +238,6 @@ class DashboardMicroFetes {
                 cacheDuration: 5 * 60 * 1000
             });
             
-            console.log('[MICRO-FETCH] ✓ Deposits response:', data);
-            
             this.state.updateState('deposits', {
                 list: data.deposits || [],
                 total_amount: data.total_amount || 0,
@@ -271,14 +248,12 @@ class DashboardMicroFetes {
             });
             
             console.log('[MICRO-FETCH] ✓ Deposits loaded');
-            return data;
         } catch (e) {
-            console.error('[MICRO-FETCH] ❌ Deposits error:', e.message);
+            console.error('[MICRO-FETCH] Deposits error:', e);
             this.state.updateState('deposits', { 
                 loading: false, 
                 error: e.message 
             });
-            return null;
         }
     }
     
@@ -294,8 +269,6 @@ class DashboardMicroFetes {
                 cacheDuration: 5 * 60 * 1000
             });
             
-            console.log('[MICRO-FETCH] ✓ Loans response:', data);
-            
             this.state.updateState('loans', {
                 list: data.loans || [],
                 total_amount: data.total_amount || 0,
@@ -306,14 +279,12 @@ class DashboardMicroFetes {
             });
             
             console.log('[MICRO-FETCH] ✓ Loans loaded');
-            return data;
         } catch (e) {
-            console.error('[MICRO-FETCH] ❌ Loans error:', e.message);
+            console.error('[MICRO-FETCH] Loans error:', e);
             this.state.updateState('loans', { 
                 loading: false, 
                 error: e.message 
             });
-            return null;
         }
     }
     
@@ -329,8 +300,6 @@ class DashboardMicroFetes {
                 cacheDuration: 5 * 60 * 1000
             });
             
-            console.log('[MICRO-FETCH] ✓ Investments response:', data);
-            
             this.state.updateState('investments', {
                 total_amount: data.total_amount || 0,
                 count: data.count || 0,
@@ -340,14 +309,12 @@ class DashboardMicroFetes {
             });
             
             console.log('[MICRO-FETCH] ✓ Investments loaded');
-            return data;
         } catch (e) {
-            console.error('[MICRO-FETCH] ❌ Investments error:', e.message);
+            console.error('[MICRO-FETCH] Investments error:', e);
             this.state.updateState('investments', { 
                 loading: false, 
                 error: e.message 
             });
-            return null;
         }
     }
     
@@ -362,8 +329,6 @@ class DashboardMicroFetes {
                 cacheDuration: 30000 // 30 sec cache
             });
             
-            console.log('[MICRO-FETCH] ✓ Account status response:', data);
-            
             this.state.updateState('accountStatus', {
                 is_suspended: data.is_suspended || false,
                 suspension_reason: data.suspension_reason,
@@ -374,22 +339,19 @@ class DashboardMicroFetes {
             if (data.is_suspended || data.is_frozen) {
                 console.warn('[MICRO-FETCH] ⚠ Account is suspended or frozen');
             }
-            
-            return data;
         } catch (e) {
-            console.warn('[MICRO-FETCH] ❌ Account status error:', e.message);
-            return null;
+            console.warn('[MICRO-FETCH] Account status error:', e);
         }
     }
     
     /**
      * Load all dashboard data in parallel (non-blocking)
-     * Returns a promise that resolves when all data is loaded
      */
     loadAllDashboardData() {
         console.log('[MICRO-FETCH] Loading all dashboard data...');
         
-        // Return promise so caller can track completion
+        // Fire all requests in parallel - they complete independently
+        // Return the promise so callers can await completion
         return Promise.all([
             this.fetchUserProfile(),
             this.fetchBalance(),
@@ -417,7 +379,7 @@ class DashboardMicroFetes {
 
 // Create micro-fetches service
 let microFetches;
-// Don't initialize here - will be initialized in dashboard init
-window.DashboardMicroFetes = DashboardMicroFetes;  // Expose class globally
-console.log('[MICRO-FETCH] DashboardMicroFetes class exposed to window');
-console.log('[MICRO-FETCH] window.DashboardMicroFetes available?', !!window.DashboardMicroFetes);
+if (window.dashboardState) {
+    microFetches = new DashboardMicroFetches(window.dashboardState);
+    console.log('[MICRO-FETCH] Service initialized');
+}

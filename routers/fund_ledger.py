@@ -14,7 +14,7 @@ No more cosmetic accounting - money moves and balances update.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, status, Body
-from sqlalchemy import select, func
+from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Optional
 from datetime import datetime, timedelta
@@ -314,6 +314,8 @@ async def fund_user_transfer(
         # 8. Commit all changes atomically
         await db_session.commit()
         await db_session.refresh(fund_transfer)
+
+        new_balance = float(await BalanceServiceLedger.get_user_balance(db_session, user_id))
         
         # 9. LOG ADMIN ACTION (RULE 4: Every admin action must be audited)
         try:
@@ -347,7 +349,7 @@ async def fund_user_transfer(
             pass  # Don't fail the transaction if broadcast fails
         
         return {
-            "transaction_id": fund_transfer.transaction_id,
+            "transaction_id": getattr(fund_transfer, "transaction_id", None) or transaction.id,
             "user_id": user_id,
             "amount": float(amount),
             "new_balance": new_balance,  # FROM LEDGER

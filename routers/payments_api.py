@@ -9,7 +9,7 @@ from typing import Optional
 from datetime import datetime
 from pydantic import BaseModel
 
-from deps import SessionDep, get_current_user
+from deps import get_sync_db, get_current_user
 from models import User, Transaction, Settlement
 from payment_rail_service import (
     PaymentRailService, ACHService, WireService, RTPService,
@@ -56,7 +56,7 @@ class PaymentResponseModel(BaseModel):
 async def submit_ach_transfer(
     request: ACHTransferRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Submit ACH transfer request"""
     try:
@@ -99,6 +99,8 @@ async def submit_ach_transfer(
         
         db.commit()
         return {"success": result["success"], "transaction_id": transaction.id}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -108,7 +110,7 @@ async def submit_ach_transfer(
 async def get_ach_status(
     transaction_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Get ACH transfer status"""
     try:
@@ -126,6 +128,8 @@ async def get_ach_status(
             "status": settlement.status,
             "settlement_date": settlement.settlement_date.isoformat() if settlement.settlement_date else None
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -134,7 +138,7 @@ async def get_ach_status(
 async def create_ach_batch(
     effective_date: str,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Create ACH batch for submission (admin endpoint)"""
     try:
@@ -153,6 +157,8 @@ async def create_ach_batch(
         )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -163,7 +169,7 @@ async def create_ach_batch(
 async def submit_wire_transfer(
     request: WireTransferRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Submit wire transfer request"""
     try:
@@ -208,6 +214,8 @@ async def submit_wire_transfer(
         
         db.commit()
         return {"success": result["success"], "transaction_id": transaction.id}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -217,7 +225,7 @@ async def submit_wire_transfer(
 async def get_wire_status(
     transaction_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Get wire transfer status"""
     try:
@@ -235,6 +243,8 @@ async def get_wire_status(
             "status": settlement.status,
             "settlement_time": settlement.settlement_time.isoformat() if settlement.settlement_time else None
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -245,7 +255,7 @@ async def get_wire_status(
 async def submit_rtp_transfer(
     request: ACHTransferRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Submit Real-Time Payment (RTP) transfer"""
     try:
@@ -281,6 +291,8 @@ async def submit_rtp_transfer(
         
         db.commit()
         return {"success": result["success"], "transaction_id": transaction.id}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -292,7 +304,7 @@ async def submit_rtp_transfer(
 async def submit_fednow_transfer(
     request: ACHTransferRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Submit FedNow instant payment"""
     try:
@@ -328,6 +340,8 @@ async def submit_fednow_transfer(
         
         db.commit()
         return {"success": result["success"], "transaction_id": transaction.id}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -339,7 +353,7 @@ async def submit_fednow_transfer(
 async def get_settlement_status(
     transaction_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Get settlement status for transaction"""
     try:
@@ -358,6 +372,8 @@ async def get_settlement_status(
             "settlement_time": settlement.settlement_time.isoformat() if settlement.settlement_time else None,
             "retry_count": settlement.retry_count
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -366,7 +382,7 @@ async def get_settlement_status(
 async def get_batch_details(
     batch_id: str,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(SessionDep)
+    db: Session = Depends(get_sync_db)
 ):
     """Get ACH batch details (admin)"""
     try:
@@ -375,18 +391,24 @@ async def get_batch_details(
         
         from models import ACHFile
         
-        batch = db.query(ACHFile).filter(ACHFile.file_id == batch_id).first()
+        batch = None
+        if str(batch_id).isdigit():
+            batch = db.query(ACHFile).filter(ACHFile.id == int(batch_id)).first()
+        if not batch:
+            batch = db.query(ACHFile).filter(ACHFile.file_name == batch_id).first()
         if not batch:
             raise HTTPException(status_code=404, detail="Batch not found")
         
         return {
-            "file_id": batch.file_id,
-            "batch_number": batch.batch_number,
+            "file_id": getattr(batch, "file_id", None) or f"ACH-{batch.id:04d}",
+            "batch_number": getattr(batch, "batch_number", batch.id),
+            "file_name": batch.file_name,
             "status": batch.status,
-            "total_entries": batch.total_entries,
-            "total_amount": batch.total_amount,
-            "transmission_date": batch.transmission_date.isoformat(),
-            "effective_date": batch.effective_date.isoformat()
+            "total_entries": getattr(batch, "total_entries", 0),
+            "total_amount": float(getattr(batch, "total_amount", 0.0) or 0.0),
+            "created_at": batch.created_at.isoformat() if batch.created_at else None,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

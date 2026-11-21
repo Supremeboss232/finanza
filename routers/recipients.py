@@ -62,6 +62,16 @@ async def create_recipient(
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.get("/search")
+async def search_recipients(
+    query: str = "",
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session)
+):
+    """Search recipients by name."""
+    return []
+
+
 @router.get("/{recipient_id}")
 async def get_recipient(
     recipient_id: int,
@@ -134,14 +144,3 @@ async def remove_favorite(
         "is_favorite": False,
         "message": "Recipient removed from favorites"
     }
-
-
-@router.get("/search")
-async def search_recipients(
-    query: str,
-    current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session)
-):
-    """Search recipients by name."""
-    # Search functionality to be implemented
-    return []

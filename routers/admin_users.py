@@ -192,9 +192,9 @@ async def build_user_info(
         "kyc_details": kyc_details,
         "transaction_count": transaction_count,
         "created_at": user.created_at.isoformat() if user.created_at else None,
-        "last_login": user.last_login.isoformat() if user.last_login else None,
-        "phone": user.phone,
-        "address": user.address if hasattr(user, 'address') else None
+        "last_login": getattr(user, "last_login", None).isoformat() if getattr(user, "last_login", None) else None,
+        "phone": getattr(user, "phone", None),
+        "address": getattr(user, "address", None)
     }
 
 

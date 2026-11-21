@@ -202,7 +202,11 @@
                 navigator.serviceWorker
                     .register('/sw.js', { scope: '/' })
                     .then(function (reg) {
-                        if (reg && reg.update) reg.update();
+                        if (reg && reg.update) {
+                            return reg.update().catch(function (err) {
+                                console.debug('SW update skipped:', err && err.message ? err.message : err);
+                            });
+                        }
                     })
                     .catch(function (err) {
                         console.debug('SW registration info:', err);
@@ -298,7 +302,20 @@
         document.body.appendChild(banner);
     }
 
+    function isAuthRoute() {
+        const p = window.location.pathname || '';
+        return (
+            p === '/signin' || p === '/signin.html' ||
+            p === '/signup' || p === '/signup.html' ||
+            p === '/forgot-password' || p === '/forgot_password' || p === '/forgot_password.html' ||
+            p === '/reset-password' || p === '/reset_password' || p === '/reset_password.html'
+        );
+    }
+
     window.addEventListener('beforeinstallprompt', function (e) {
+        if (isStandaloneApp() || isAuthRoute() || sessionStorage.getItem('finanza_pwa_banner_dismissed') === '1') {
+            return;
+        }
         e.preventDefault();
         deferredPrompt = e;
         injectFloatingInstallBanner();

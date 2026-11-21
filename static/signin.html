@@ -979,7 +979,12 @@
                     }
                 );
                 
-                const data = await response.json();
+                let data = {};
+                try {
+                    data = await response.json();
+                } catch (_) {
+                    data = { detail: `Server returned status ${response.status}` };
+                }
                 
                 // ==================== HANDLE RESPONSE ====================
                 
@@ -1213,6 +1218,9 @@
                 if (error.name === 'AbortError') {
                     showAlert('❌ Request timed out. Please check your internet connection and try again.', 'danger');
                     debugLog('Request timeout');
+                } else if (error instanceof TypeError && /fetch|network/i.test(error.message || '')) {
+                    showAlert('❌ Unable to connect to the Finanza server. Please verify the backend server is running and try again.', 'danger');
+                    debugLog('Server unreachable', error.message);
                 } else {
                     showAlert(`❌ Network error: ${error.message}. Please try again later.`, 'danger');
                     debugLog('Network error', error.message);

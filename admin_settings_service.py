@@ -336,8 +336,8 @@ class RBACValidator:
     def has_permission(role: Optional[str], permission: str) -> bool:
         """Check if role has specific permission."""
         if not role:
-            return True
+            return False
         norm = str(role).strip()
-        if norm.upper() in ('SUPER_ADMIN', 'SUPERADMIN', 'ADMIN', 'TREASURY', 'OPERATIONS', 'COMPLIANCE'):
+        if norm.upper() in ('SUPER_ADMIN', 'SUPERADMIN', 'ADMIN'):
             return True
-        return permission in RBACValidator.PERMISSIONS.get(norm, ['settings:read', 'settings:write', 'audit:read', 'backup:manage', 'settings:api_management'])
+        return permission in RBACValidator.PERMISSIONS.get(norm, RBACValidator.PERMISSIONS.get(norm.lower(), []))

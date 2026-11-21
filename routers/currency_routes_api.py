@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from typing import Optional
 from pydantic import BaseModel
-from deps import get_db
+from deps import get_sync_db as get_db
 from currency_exchange_service import (
     CurrencyService, ExchangeRateService, CurrencyConversionService
 )

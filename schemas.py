@@ -4,7 +4,7 @@
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr
 
 class Token(BaseModel):
     access_token: str
@@ -45,8 +45,7 @@ class User(UserBase):
     region: Optional[str] = None  # User region/state for admin display
     routing_number: Optional[str] = None  # Routing number for admin display
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class AccountBase(BaseModel):
     account_number: str
@@ -62,8 +61,7 @@ class Account(AccountBase):
     created_at: datetime
     updated_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class TransactionBase(BaseModel):
     amount: float
@@ -84,10 +82,7 @@ class Transaction(TransactionBase):
     created_at: datetime
     updated_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
-        # Allow populating from attributes even if some are missing
-        validate_default = False
+    model_config = ConfigDict(from_attributes=True, validate_default=False)
 class KYCInfoBase(BaseModel):
     document_type: str
     document_number: str
@@ -102,8 +97,7 @@ class KYCInfo(KYCInfoBase):
     submitted_at: datetime
     approved_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class FormSubmissionBase(BaseModel):
     form_type: str
@@ -117,8 +111,7 @@ class FormSubmission(FormSubmissionBase):
     user_id: Optional[int] = None
     submitted_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class KYCSubmissionBase(BaseModel):
@@ -137,8 +130,7 @@ class KYCSubmission(KYCSubmissionBase):
     submitted_at: datetime
     reviewed_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Deposits
 class DepositBase(BaseModel):
@@ -158,8 +150,7 @@ class Deposit(DepositBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Loans
 class LoanBase(BaseModel):
@@ -190,8 +181,7 @@ class Loan(LoanBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Investments
 class InvestmentBase(BaseModel):
@@ -212,8 +202,7 @@ class Investment(InvestmentBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Cards
 class CardBase(BaseModel):
@@ -234,8 +223,7 @@ class Card(CardBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Policies
 class PolicyBase(BaseModel):
@@ -255,8 +243,7 @@ class Policy(PolicyBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Claims
 class ClaimBase(BaseModel):
@@ -274,8 +261,7 @@ class Claim(ClaimBase):
     submitted_at: datetime
     reviewed_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Budgets
 class BudgetBase(BaseModel):
@@ -292,8 +278,7 @@ class Budget(BudgetBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Goals
 class GoalBase(BaseModel):
@@ -311,8 +296,7 @@ class Goal(GoalBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Notifications
 class NotificationBase(BaseModel):
@@ -329,8 +313,7 @@ class Notification(NotificationBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Support Tickets
 class SupportTicketBase(BaseModel):
@@ -349,8 +332,7 @@ class SupportTicket(SupportTicketBase):
     created_at: datetime
     resolved_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for User Settings
 class UserSettingsBase(BaseModel):
@@ -370,8 +352,7 @@ class UserSettings(UserSettingsBase):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Schemas for Projects
 class ProjectBase(BaseModel):
@@ -390,8 +371,7 @@ class Project(ProjectBase):
     user_id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class AdminDashboardMetrics(BaseModel):
     total_users: int
@@ -408,8 +388,7 @@ class AdminDashboardMetrics(BaseModel):
     recent_users: Optional[List['User']] = None
     recent_transactions: Optional[List['Transaction']] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class FundUserRequest(BaseModel):
     email: str
@@ -513,8 +492,8 @@ class ScheduledTransferCreate(BaseModel):
     start_time: time
     description: Optional[str] = None
     
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "from_account_id": 1,
                 "to_account_id": 2,
@@ -526,6 +505,7 @@ class ScheduledTransferCreate(BaseModel):
                 "description": "Monthly rent payment"
             }
         }
+    )
 
 
 class ScheduledTransferUpdate(BaseModel):
@@ -535,13 +515,14 @@ class ScheduledTransferUpdate(BaseModel):
     start_time: Optional[time] = None
     description: Optional[str] = None
     
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "amount": 600.00,
                 "description": "Updated rent payment"
             }
         }
+    )
 
 
 class ScheduledTransferResponse(BaseModel):
@@ -560,8 +541,7 @@ class ScheduledTransferResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ScheduledTransferExecutionResponse(BaseModel):
@@ -574,8 +554,7 @@ class ScheduledTransferExecutionResponse(BaseModel):
     error_message: Optional[str]
     created_at: datetime
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================================
@@ -591,8 +570,8 @@ class WebhookCreate(BaseModel):
     retry_count: int = Field(3, ge=1, le=10)
     timeout_seconds: int = Field(30, ge=5, le=300)
     
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "name": "Payment Webhook",
                 "url": "https://example.com/webhooks/payment",
@@ -602,6 +581,7 @@ class WebhookCreate(BaseModel):
                 "timeout_seconds": 30
             }
         }
+    )
 
 
 class WebhookUpdate(BaseModel):
@@ -632,8 +612,7 @@ class WebhookResponse(BaseModel):
         if isinstance(self.events, str):
             self.events = json.loads(self.events)
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class WebhookDeliveryResponse(BaseModel):
@@ -650,8 +629,7 @@ class WebhookDeliveryResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================================
@@ -665,8 +643,8 @@ class MobileDepositCreate(BaseModel):
     front_image_url: Optional[str] = None
     back_image_url: Optional[str] = None
     
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "account_id": 1,
                 "amount": 250.00,
@@ -674,6 +652,7 @@ class MobileDepositCreate(BaseModel):
                 "back_image_url": "https://cdn.example.com/deposits/back_123.jpg"
             }
         }
+    )
 
 
 class MobileDepositUpdate(BaseModel):
@@ -701,8 +680,7 @@ class MobileDepositResponse(BaseModel):
     created_at: datetime
     processed_at: Optional[datetime]
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================================
@@ -723,8 +701,7 @@ class FlaggedTransactionResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class FlaggedTransactionUpdate(BaseModel):
@@ -749,8 +726,7 @@ class CountryRiskAssessmentResponse(BaseModel):
     transaction_limit: Optional[Decimal]
     last_updated: datetime
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================================
@@ -768,8 +744,7 @@ class SanctionsScreeningResponse(BaseModel):
     notes: Optional[str]
     created_at: datetime
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class SanctionsScreeningRequest(BaseModel):
@@ -777,13 +752,14 @@ class SanctionsScreeningRequest(BaseModel):
     name: str
     database: Optional[str] = "OFAC"
     
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "name": "John Smith",
                 "database": "OFAC"
             }
         }
+    )
 
 
 # ============================================================================
@@ -801,8 +777,7 @@ class ComplianceReportResponse(BaseModel):
     period_start: datetime
     period_end: datetime
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AdminWebhooksStatsResponse(BaseModel):
@@ -816,5 +791,4 @@ class AdminWebhooksStatsResponse(BaseModel):
     average_response_time_ms: float
     last_7_days_success_rate: float
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

@@ -74,6 +74,13 @@ class BalanceServiceLedger:
             return 0.0
         if account.balance is not None and float(account.balance) != 0:
             return float(account.balance)
+        # Only fall back to user-level ledger balance if the user has a single account;
+        # for multi-account owners, a $0 account must not inherit another account's balance.
+        acc_count_res = await db.execute(
+            select(func.count(DBAccount.id)).where(DBAccount.owner_id == account.owner_id)
+        )
+        if int(acc_count_res.scalar() or 0) > 1:
+            return float(account.balance or 0)
         return await BalanceServiceLedger.get_user_balance(db, account.owner_id)
 
     @staticmethod
@@ -240,4 +247,44 @@ class BalanceServiceLedger:
                 "withdrawals": withdrawals,
                 "net": balance
             }
+        }
+
+    @staticmethod
+    async def get_user_held_funds(db: AsyncSession, user_id: int) -> float:
+        """Get total held (pending + blocked) funds for a user."""
+        result = await db.execute(
+            select(func.coalesce(func.sum(DBTransaction.amount), 0)).where(
+                and_(
+                    DBTransaction.user_id == user_id,
+                    DBTransaction.status.in_(["pending", "blocked"])
+                )
+            )
+        )
+        return float(result.scalar() or 0.0)
+
+    @staticmethod
+    async def get_user_fund_summary(db: AsyncSession, user_id: int) -> Dict[str, float]:
+        """Get unified summary of available balance, held funds, and pending/blocked counts."""
+        available = await BalanceServiceLedger.get_user_balance(db, user_id)
+        held = await BalanceServiceLedger.get_user_held_funds(db, user_id)
+
+        pending_res = await db.execute(
+            select(func.count(DBTransaction.id)).where(
+                and_(DBTransaction.user_id == user_id, DBTransaction.status == "pending")
+            )
+        )
+        blocked_res = await db.execute(
+            select(func.count(DBTransaction.id)).where(
+                and_(DBTransaction.user_id == user_id, DBTransaction.status == "blocked")
+            )
+        )
+        pending_count = int(pending_res.scalar() or 0)
+        blocked_count = int(blocked_res.scalar() or 0)
+
+        return {
+            "available_balance": available,
+            "held_funds": held,
+            "total_funds": available + held,
+            "pending_count": pending_count,
+            "blocked_count": blocked_count,
         }

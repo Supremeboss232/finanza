@@ -757,7 +757,8 @@ async def reset_rate_limit(
     current_user: PydanticUser = Depends(get_current_admin_user)
 ):
     """Reset rate limit for device (admin only)"""
-    if not current_user.is_super_admin:
+    from rbac import resolve_admin_role
+    if resolve_admin_role(current_user) != "SUPER_ADMIN":
         raise HTTPException(status_code=403, detail="Only super admins can reset rate limits")
 
     rate_limiter.reset_device(device_id)
@@ -769,7 +770,8 @@ async def get_all_rate_limits(
     current_user: PydanticUser = Depends(get_current_admin_user)
 ):
     """Get all rate limit statuses (admin only)"""
-    if not current_user.is_super_admin:
+    from rbac import resolve_admin_role
+    if resolve_admin_role(current_user) != "SUPER_ADMIN":
         raise HTTPException(status_code=403, detail="Only super admins can view all rate limits")
 
     return rate_limiter.get_all_status()

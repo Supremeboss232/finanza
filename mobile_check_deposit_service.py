@@ -467,13 +467,16 @@ class DepositStatusService:
                 DepositHold.status == "active"
             ).all()
             
-            total_on_hold = sum(h.hold_amount for h in holds)
-            available = account.available_balance - total_on_hold
+            total_on_hold = float(sum(float(h.hold_amount or 0.0) for h in holds))
+            acct_bal = float(account.balance or 0.0)
+            avail_bal = getattr(account, "available_balance", None)
+            avail_bal = float(avail_bal) if avail_bal is not None else acct_bal
+            available = max(0.0, avail_bal - total_on_hold)
             
             return {
                 "success": True,
-                "account_balance": account.balance,
-                "available_balance": account.available_balance,
+                "account_balance": acct_bal,
+                "available_balance": avail_bal,
                 "on_hold": total_on_hold,
                 "net_available": available
             }

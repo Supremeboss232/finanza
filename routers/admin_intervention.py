@@ -50,47 +50,47 @@ class ManualBalanceAdjustmentRequest(BaseModel):
     amount: float
     reason_code: str  # MANUAL_CORRECTION, DISPUTE_SETTLEMENT, SYSTEM_ERROR, PROMOTION, REFUND
     description: str
-    created_by: int  # Admin user ID
+    created_by: Optional[int] = 1  # Admin user ID
 
 class ReleaseHoldRequest(BaseModel):
     hold_id: int
     approval_notes: str
-    approved_by: int
+    approved_by: Optional[int] = 1
 
 class ExtendHoldRequest(BaseModel):
     hold_id: int
     additional_days: int
     reason: str
-    extended_by: int
+    extended_by: Optional[int] = 1
 
 class RevokeSessionRequest(BaseModel):
     device_id: int
     reason: str
-    revoked_by: int
+    revoked_by: Optional[int] = 1
 
 class BulkEmailRequest(BaseModel):
-    kyc_status_filter: str  # "pending", "rejected", "all"
-    email_template: str  # "kyc_reminder", "kyc_urgent", "kyc_rejected"
+    kyc_status_filter: str = "all"  # "pending", "rejected", "all"
+    email_template: str = "general"  # "kyc_reminder", "kyc_urgent", "kyc_rejected"
     subject: str
-    sent_by: int
+    sent_by: Optional[int] = 1
 
 class GlobalSearchRequest(BaseModel):
     query: str
     search_type: str  # account_number, phone, transaction_id, email, name
 
 class ApproveKYCRequest(BaseModel):
-    approved_by: int  # Admin user ID
+    approved_by: Optional[int] = 1  # Admin user ID
 
 class RejectKYCRequest(BaseModel):
     rejection_reason: str
-    rejected_by: int  # Admin user ID
+    rejected_by: Optional[int] = 1  # Admin user ID
 
 class CreateHoldRequest(BaseModel):
     user_id: int
     hold_type: str  # AML_REVIEW, COMPLIANCE_HOLD, FRAUD_REVIEW, etc.
     reason: str
     duration_days: int
-    created_by: int  # Admin user ID
+    created_by: Optional[int] = 1  # Admin user ID
 
 class AuditLogRequest(BaseModel):
     action: str  # KYC_APPROVAL, KYC_REJECTION, BALANCE_ADJUSTMENT, etc.
@@ -567,21 +567,49 @@ async def bulk_email_users(
             users_result = await db_session.execute(select(DBUser))
 
         users = users_result.scalars().all()
-
-        # In production, this would call SESEmailService
-        # For now, we'll just return the count and prepare the emails
-
         email_list = [u.email for u in users if u.email]
+
+        # 1. Persist real in-app Notification rows so every recipient immediately sees the broadcast in /user/notifications
+        from models import Notification as DBNotification
+        notif_title = request.subject or "Important Notice from Finanza Bank"
+        notif_msg = getattr(request, "custom_message", None) or f"{notif_title} ({request.email_template})"
+        for u in users:
+            db_session.add(
+                DBNotification(
+                    user_id=u.id,
+                    title=notif_title,
+                    message=notif_msg,
+                    notification_type="admin_broadcast",
+                    is_read=False,
+                )
+            )
+        await db_session.commit()
+
+        # 2. Dispatch outbound email when an email provider is configured
+        email_sent = False
+        if email_list:
+            try:
+                import email_utils
+                await email_utils.send_email(
+                    subject=notif_title,
+                    recipients=email_list,
+                    body=f"<p>{notif_msg}</p>",
+                    subtype="html",
+                )
+                email_sent = True
+            except Exception:
+                email_sent = False
 
         return {
             "success": True,
-            "message": f"Bulk email prepared for {len(email_list)} users",
+            "message": f"Bulk broadcast delivered to {len(users)} users (in-app notifications posted" + (", emails sent)" if email_sent else ")"),
             "recipient_count": len(email_list),
+            "notifications_created": len(users),
+            "email_dispatched": email_sent,
             "kyc_status_filter": request.kyc_status_filter,
             "email_template": request.email_template,
             "subject": request.subject,
-            # In production: send_result = await SESEmailService.send_bulk_email(...)
-            "status": "prepared"
+            "status": "sent" if email_sent else "delivered_in_app",
         }
 
     except Exception as e:

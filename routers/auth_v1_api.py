@@ -6,7 +6,6 @@ Handles: registration, email verification, password reset
 from fastapi import APIRouter, HTTPException, status, Depends, Request, Form
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from datetime import timedelta, datetime
 from pydantic import BaseModel
@@ -19,7 +18,8 @@ from crud import create_user, get_user_by_email
 from auth_utils import verify_password, create_access_token, decode_access_token
 from config import settings
 from deps import SessionDep
-import logging
+
+log = logging.getLogger(__name__)
 
 # Try to import email utility, but don't fail if it's not available
 try:
@@ -211,13 +211,13 @@ async def login_v1(
         # Create response with JSON data
         response = JSONResponse(content=response_data, status_code=200)
         
-        # Set access token as HTTP-only cookie for automatic inclusion in requests
+        from config import settings as _app_settings
         response.set_cookie(
             key="access_token",
             value=access_token,
             max_age=14 * 24 * 3600,  # 14 days
             httponly=False,
-            secure=False,  # Set to True in production with HTTPS
+            secure=str(getattr(_app_settings, "ENVIRONMENT", "development")).lower() == "production",
             samesite="lax",
             path="/"
         )

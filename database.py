@@ -5,13 +5,17 @@ import ssl
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
+from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
-from sqlalchemy.orm import declarative_base
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from config import settings # Assuming config.py defines DATABASE_URL
 
-# Prefer explicit Supabase DB URL when provided; fallback to configured DATABASE_URL
-_raw_db_url = getattr(settings, 'SUPABASE_DB_URL', None) or settings.DATABASE_URL
+# Respect explicit local SQLite mode; otherwise use resolved settings.DATABASE_URL
+if getattr(settings, "USE_LOCAL_DB", "false").lower() == "true":
+    _raw_db_url = settings.DATABASE_URL
+else:
+    _raw_db_url = settings.DATABASE_URL or getattr(settings, "SUPABASE_DB_URL", None)
 
 # Normalize to asyncpg URL when possible (async SQLAlchemy + asyncpg driver)
 if _raw_db_url.startswith("postgres://"):
@@ -51,12 +55,16 @@ def get_db_url():
 
 
 def get_alembic_db_url():
-    """Get the synchronous database URL for Alembic migrations."""
+    """Get the synchronous database URL for Alembic migrations and sync SQLAlchemy sessions."""
     if getattr(settings, 'ALEMBIC_DATABASE_URL', None):
-        return settings.ALEMBIC_DATABASE_URL
-    if SQLALCHEMY_DATABASE_URL and "postgresql+asyncpg" in SQLALCHEMY_DATABASE_URL:
-        return SQLALCHEMY_DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://", 1)
-    return SQLALCHEMY_DATABASE_URL
+        url = settings.ALEMBIC_DATABASE_URL
+    else:
+        url = SQLALCHEMY_DATABASE_URL
+    if url and "postgresql+asyncpg://" in url:
+        url = url.replace("postgresql+asyncpg://", "postgresql://", 1)
+    if url and "sqlite+aiosqlite://" in url:
+        url = url.replace("sqlite+aiosqlite://", "sqlite://", 1)
+    return url
 
 # Set up appropriate connect_args based on database type
 connect_args = {}
@@ -67,14 +75,17 @@ if "postgresql" in SQLALCHEMY_DATABASE_URL:
         "command_timeout": 60,  # 60 second timeout for commands
         "server_settings": {"application_name": "financial_services"},
     }
-    
+
     if _ssl_required:
-        # For Supabase pooler: use SSL but skip cert verification
-        # (Supabase pooler is managed and trusted; certificate validation 
-        # may fail due to cert chain issues, but SSL encryption is still enabled)
-        ssl_context = ssl.create_default_context()
-        ssl_context.check_hostname = False
-        ssl_context.verify_mode = ssl.CERT_NONE
+        ca_cert = getattr(settings, "DB_SSL_CA_CERT", None)
+        if ca_cert and Path(ca_cert).exists():
+            ssl_context = ssl.create_default_context(cafile=ca_cert)
+        else:
+            ssl_context = ssl.create_default_context()
+            if getattr(settings, "ENVIRONMENT", "development") != "production":
+                # Allow self-signed pooler certificates only outside strict production CA verification
+                ssl_context.check_hostname = False
+                ssl_context.verify_mode = ssl.CERT_NONE
         connect_args["ssl"] = ssl_context
 elif "sqlite" in SQLALCHEMY_DATABASE_URL:
     # SQLite-specific settings
@@ -103,10 +114,36 @@ SessionLocal = async_sessionmaker(
     expire_on_commit=False  # Better for read-heavy operations
 )
 
+# Synchronous engine/session for legacy sync-written routers and services
+_sync_db_url = get_alembic_db_url()
+_sync_connect_args = {"check_same_thread": False, "timeout": 30} if "sqlite" in _sync_db_url else {}
+sync_engine = create_engine(
+    _sync_db_url,
+    echo=False,
+    pool_pre_ping=True,
+    connect_args=_sync_connect_args,
+)
+
+SyncSessionLocal = sessionmaker(
+    bind=sync_engine,
+    autocommit=False,
+    autoflush=False,
+    expire_on_commit=False,
+)
+
 Base = declarative_base()
 
 async def get_db():
-    """Dependency generator for FastAPI routes to access the database."""
+    """Dependency generator for FastAPI routes to access the async database session."""
     async with SessionLocal() as session:
         yield session
+
+
+def get_sync_db():
+    """Dependency generator for FastAPI routes requiring a synchronous SQLAlchemy Session."""
+    db = SyncSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 

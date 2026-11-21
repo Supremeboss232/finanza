@@ -96,8 +96,8 @@ function updateInsPreview() {
 async function loadInsurancePage() {
     updateInsPreview();
     try {
-        const invs = await FinanzaShell.api('/api/user/investments');
-        const policies = (Array.isArray(invs) ? invs : []).filter(i => (i.investment_type || '').toLowerCase() === 'insurance');
+        const rawPolicies = await FinanzaShell.api('/api/user/policies');
+        const policies = Array.isArray(rawPolicies) ? rawPolicies : [];
         const tbody = document.getElementById('insurancePoliciesBody');
         if (!policies.length) {
             tbody.innerHTML = `<tr><td colspan="4" class="text-center py-5 text-muted">No active insurance policies bound yet.</td></tr>`;
@@ -106,10 +106,10 @@ async function loadInsurancePage() {
         tbody.innerHTML = policies.map(p => `
             <tr>
                 <td>
-                    <div class="fw-bold">POL-${1000 + p.id} • ${p.purpose || 'Protection Policy'}</div>
-                    <small class="text-muted">Underwritten by Finanza Assurance</small>
+                    <div class="fw-bold">${p.policy_number || ('POL-' + (1000 + p.id))} • ${p.policy_type || p.purpose || 'Protection Policy'}</div>
+                    <small class="text-muted">Max Coverage: ${FinanzaShell.fmt(p.coverage_amount || 500000)} • Underwritten by Finanza Assurance</small>
                 </td>
-                <td class="tabular-nums fw-bold">${FinanzaShell.fmt(p.amount)}</td>
+                <td class="tabular-nums fw-bold">${FinanzaShell.fmt(p.premium !== undefined ? p.premium : p.amount)}</td>
                 <td>${FinanzaShell.fmtDate(p.created_at)}</td>
                 <td><span class="fb-badge fb-badge-success">Active In-Force</span></td>
             </tr>
@@ -130,12 +130,13 @@ document.getElementById('insuranceEnrollForm').addEventListener('submit', async 
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Binding Policy...';
     try {
-        await FinanzaShell.api('/api/user/investments', {
+        await FinanzaShell.api('/api/user/policies', {
             method: 'POST',
             body: {
-                investment_type: 'insurance',
-                amount,
-                purpose: `${sel.value} (Beneficiary: ${beneficiary})`
+                policy_type: sel.value,
+                beneficiary,
+                premium: amount,
+                coverage_amount: opt.dataset.cover || '$500,000'
             }
         });
         FinanzaShell.toast('Insurance policy bound and active!', 'success');

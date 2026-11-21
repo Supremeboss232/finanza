@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import logging
 
-from deps import get_db, get_current_user
+from deps import get_sync_db as get_db, get_current_user
 from models_priority_3 import MobileDeposit
 from models import User
 from schemas_priority_3 import (

@@ -196,8 +196,8 @@ async def get_user_dashboard_data(
             
             if user_accounts:
                 for account in user_accounts:
-                    # Rule: Balance must NEVER be NULL
-                    account_balance = account.balance if account.balance is not None else 0.0
+                    # Rule: Balance must NEVER be NULL; convert Numeric/Decimal to float safely
+                    account_balance = float(account.balance) if account.balance is not None else 0.0
                     total_balance += account_balance
                     accounts_list.append({
                         "id": account.id,
@@ -217,7 +217,7 @@ async def get_user_dashboard_data(
         # Calculate summary metrics
         active_investments = len([i for i in investments if i.status == "active"]) if investments else 0
         active_loans = len([l for l in loans if l.status == "active"]) if loans else 0
-        total_deposits = sum(d.amount for d in deposits) if deposits else 0.0
+        total_deposits = sum(float(d.amount or 0.0) for d in deposits) if deposits else 0.0
         
         # Build transactions list while objects are still in session
         transactions_list = []
@@ -439,7 +439,7 @@ BANK_INVESTMENT_RETURN_TIERS = {
 
 async def _get_or_create_primary_account(db_session: AsyncSession, user: User) -> Account:
     result = await db_session.execute(
-        select(Account).where(Account.owner_id == user.id).order_by(Account.id.asc())
+        select(Account).where(Account.owner_id == user.id).order_by(Account.balance.desc(), Account.id.asc())
     )
     account = result.scalars().first()
     if not account:
@@ -1432,6 +1432,64 @@ async def execute_user_transfer(
     }
     fx_rate = fx_rates_fallback.get(currency, 1.0)
     converted_amount = round(amount * fx_rate, 2)
+
+    # Cross-portal sync: populate BillPayment / CurrencyTransfer tables for Admin consoles
+    try:
+        if transfer_type == "bill_pay":
+            from models import Payee, BillPayment
+            payee_res = await db_session.execute(
+                select(Payee).where(
+                    Payee.account_id == source_account.id,
+                    Payee.payee_name == recipient_name,
+                )
+            )
+            payee = payee_res.scalars().first()
+            if not payee:
+                payee = Payee(
+                    account_id=source_account.id,
+                    payee_name=recipient_name,
+                    payee_type="utility",
+                    account_number=recipient_account or f"BILL-{current_user.id}",
+                    status="active",
+                    last_payment_date=datetime.utcnow(),
+                    created_by=current_user.id,
+                )
+                db_session.add(payee)
+                await db_session.flush()
+            else:
+                payee.last_payment_date = datetime.utcnow()
+            bill_payment = BillPayment(
+                account_id=source_account.id,
+                payee_id=payee.id,
+                amount=float(amount),
+                payment_date=datetime.utcnow(),
+                status="completed",
+                memo=memo or desc,
+                processed_at=datetime.utcnow(),
+                transaction_id=sender_txn.id,
+                created_by=current_user.id,
+            )
+            db_session.add(bill_payment)
+            await db_session.commit()
+        elif "fx" in transfer_type or "currency" in transfer_type or currency != "USD":
+            from models import CurrencyTransfer
+            fx_transfer = CurrencyTransfer(
+                from_account_id=source_account.id,
+                to_account_id=(internal_recipient_account.id if internal_recipient_account else source_account.id),
+                from_currency="USD",
+                to_currency=currency,
+                from_amount=float(amount),
+                to_amount=float(converted_amount),
+                exchange_rate=float(fx_rate),
+                fx_fee=float(fee),
+                fee_type="standard_fx",
+                from_transaction_id=sender_txn.id,
+                transfer_date=datetime.utcnow(),
+            )
+            db_session.add(fx_transfer)
+            await db_session.commit()
+    except Exception:
+        await db_session.rollback()
     rail_label = "Payrail FX & Cross-Border Switch" if "international" in transfer_type or currency != "USD" else (
         "Finanza Internal Book Transfer" if internal_recipient_user else "Payrail Interbank ACH / FedNow"
     )
@@ -2978,4 +3036,263 @@ async def get_user_settings_endpoint(
         "sms_notifications": settings_obj.sms_notifications if settings_obj else False,
         "phone_number": getattr(current_user, 'phone_number', None) or (settings_obj.phone_number if settings_obj else None),
         "address": getattr(current_user, 'address', None) or (settings_obj.address if settings_obj else None),
+    }
+
+
+@router.post("/2fa/enable")
+async def enable_user_two_factor(
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Enable two-factor authentication for the current user."""
+    current_user.mfa_enabled = True
+    res = await db_session.execute(
+        select(UserSettings).where(UserSettings.user_id == current_user.id)
+    )
+    settings_obj = res.scalars().first()
+    if settings_obj:
+        settings_obj.two_factor_enabled = True
+    else:
+        db_session.add(UserSettings(user_id=current_user.id, two_factor_enabled=True))
+    await db_session.commit()
+    return {"success": True, "two_factor_enabled": True, "message": "Two-factor authentication enabled"}
+
+
+@router.post("/2fa/disable")
+async def disable_user_two_factor(
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Disable two-factor authentication for the current user."""
+    current_user.mfa_enabled = False
+    res = await db_session.execute(
+        select(UserSettings).where(UserSettings.user_id == current_user.id)
+    )
+    settings_obj = res.scalars().first()
+    if settings_obj:
+        settings_obj.two_factor_enabled = False
+    await db_session.commit()
+    return {"success": True, "two_factor_enabled": False, "message": "Two-factor authentication disabled"}
+
+
+@router.get("/policies")
+async def list_user_insurance_policies(
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """List the user's active insurance policies from the Policy table (plus any legacy insurance investments)."""
+    from models import Policy, Investment
+
+    res = await db_session.execute(
+        select(Policy).where(Policy.user_id == current_user.id).order_by(Policy.id.desc())
+    )
+    policies = res.scalars().all()
+    items = [
+        {
+            "id": p.id,
+            "policy_number": p.policy_number or f"POL-{1000 + p.id}",
+            "policy_type": p.policy_type or "Protection Policy",
+            "coverage_amount": float(p.coverage_amount or 500000.0),
+            "premium": float(p.premium or 0.0),
+            "amount": float(p.premium or 0.0),
+            "purpose": p.policy_type or "Protection Policy",
+            "status": p.status or "active",
+            "start_date": p.start_date.isoformat() if p.start_date else None,
+            "renewal_date": p.renewal_date.isoformat() if p.renewal_date else None,
+            "created_at": p.created_at.isoformat() if p.created_at else datetime.utcnow().isoformat(),
+        }
+        for p in policies
+    ]
+
+    # Backward compatibility: include any legacy insurance rows stored in Investment
+    inv_res = await db_session.execute(
+        select(Investment).where(
+            Investment.user_id == current_user.id,
+            func.lower(Investment.investment_type) == "insurance",
+        )
+    )
+    for inv in inv_res.scalars().all():
+        items.append({
+            "id": inv.id,
+            "policy_number": f"POL-{1000 + inv.id}",
+            "policy_type": inv.purpose or "Protection Policy",
+            "coverage_amount": 500000.0,
+            "premium": float(inv.amount or 0.0),
+            "amount": float(inv.amount or 0.0),
+            "purpose": inv.purpose or "Protection Policy",
+            "status": inv.status or "active",
+            "created_at": inv.created_at.isoformat() if inv.created_at else datetime.utcnow().isoformat(),
+        })
+    return items
+
+
+@router.post("/policies")
+async def create_user_insurance_policy(
+    payload: dict,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Bind a new insurance policy, debit the initial premium from the user's primary account, and record Policy + Transaction + Ledger."""
+    from decimal import Decimal
+    import uuid
+    from models import Policy, Ledger
+
+    plan_type = (payload.get("policy_type") or payload.get("purpose") or "Executive Life & Family Shield").strip()
+    beneficiary = (payload.get("beneficiary") or "").strip()
+    if beneficiary and beneficiary not in plan_type:
+        full_policy_title = f"{plan_type} (Beneficiary: {beneficiary})"
+    else:
+        full_policy_title = plan_type
+
+    premium = float(payload.get("premium") or payload.get("amount") or 150.0)
+    if premium <= 0:
+        raise HTTPException(status_code=400, detail="Premium amount must be greater than $0.00")
+
+    raw_cov = str(payload.get("coverage_amount") or "500000").replace("$", "").replace(",", "").strip()
+    try:
+        coverage_amount = float(raw_cov)
+    except ValueError:
+        coverage_amount = 500000.0
+
+    source_account = await _get_or_create_primary_account(db_session, current_user)
+    available = float(source_account.balance or 0)
+    if available < premium:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Insufficient funds in account {source_account.account_number}. Available: ${available:,.2f}, Required: ${premium:,.2f}",
+        )
+
+    source_account.balance = Decimal(str(round(available - premium, 2)))
+    db_session.add(source_account)
+
+    now = datetime.utcnow()
+    policy_num = f"POL-{now.strftime('%Y%m')}-{uuid.uuid4().hex[:6].upper()}"
+    policy = Policy(
+        user_id=current_user.id,
+        policy_number=policy_num,
+        policy_type=full_policy_title,
+        coverage_amount=Decimal(str(round(coverage_amount, 2))),
+        premium=Decimal(str(round(premium, 2))),
+        start_date=now,
+        renewal_date=now + timedelta(days=365),
+        status="active",
+    )
+    db_session.add(policy)
+    await db_session.flush()
+
+    txn = Transaction(
+        user_id=current_user.id,
+        account_id=source_account.id,
+        amount=Decimal(str(round(premium, 2))),
+        transaction_type="insurance_premium",
+        direction="debit",
+        status="completed",
+        description=f"Insurance Policy Bound: {full_policy_title} ({policy_num})",
+        reference_number=policy_num,
+        kyc_status_at_time=current_user.kyc_status,
+    )
+    db_session.add(txn)
+    await db_session.flush()
+
+    ledger_entry = Ledger(
+        user_id=current_user.id,
+        entry_type="debit",
+        amount=Decimal(str(round(premium, 2))),
+        transaction_id=txn.id,
+        destination_user_id=1,
+        description=f"Insurance premium for {policy_num}",
+        status="posted",
+    )
+    db_session.add(ledger_entry)
+    await db_session.commit()
+    await db_session.refresh(policy)
+
+    return {
+        "success": True,
+        "id": policy.id,
+        "policy_number": policy.policy_number,
+        "policy_type": policy.policy_type,
+        "coverage_amount": float(policy.coverage_amount or coverage_amount),
+        "premium": float(policy.premium or premium),
+        "status": policy.status,
+        "new_balance": float(source_account.balance or 0),
+        "created_at": policy.created_at.isoformat() if policy.created_at else now.isoformat(),
+    }
+
+
+@router.get("/claims")
+async def list_user_insurance_claims(
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """List insurance claims filed by the current user."""
+    from models import Policy, Claim
+
+    res = await db_session.execute(
+        select(Claim, Policy)
+        .join(Policy, Claim.policy_id == Policy.id)
+        .where(Policy.user_id == current_user.id)
+        .order_by(Claim.id.desc())
+    )
+    rows = res.all()
+    return [
+        {
+            "id": c.id,
+            "policy_id": c.policy_id,
+            "policy_number": p.policy_number,
+            "claim_number": c.claim_number,
+            "amount": float(c.amount or 0),
+            "status": c.status,
+            "description": c.description,
+            "submitted_at": c.submitted_at.isoformat() if c.submitted_at else None,
+        }
+        for c, p in rows
+    ]
+
+
+@router.post("/claims")
+async def create_user_insurance_claim(
+    payload: dict,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """File a new claim against one of the user's insurance policies."""
+    from decimal import Decimal
+    import uuid
+    from models import Policy, Claim
+
+    policy_id = payload.get("policy_id")
+    res = await db_session.execute(
+        select(Policy).where(Policy.id == int(policy_id), Policy.user_id == current_user.id)
+    ) if policy_id else await db_session.execute(
+        select(Policy).where(Policy.user_id == current_user.id).order_by(Policy.id.desc())
+    )
+    policy = res.scalars().first()
+    if not policy:
+        raise HTTPException(status_code=404, detail="Active insurance policy not found")
+
+    amount = float(payload.get("amount") or 0)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Claim amount must be greater than $0.00")
+
+    claim_num = f"CLM-{uuid.uuid4().hex[:8].upper()}"
+    claim = Claim(
+        policy_id=policy.id,
+        claim_number=claim_num,
+        amount=Decimal(str(round(amount, 2))),
+        status="pending",
+        description=(payload.get("description") or "Insurance claim submission").strip(),
+    )
+    db_session.add(claim)
+    await db_session.commit()
+    await db_session.refresh(claim)
+
+    return {
+        "success": True,
+        "id": claim.id,
+        "claim_number": claim.claim_number,
+        "policy_id": policy.id,
+        "policy_number": policy.policy_number,
+        "amount": float(claim.amount),
+        "status": claim.status,
     }

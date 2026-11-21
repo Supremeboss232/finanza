@@ -9,7 +9,7 @@ from typing import Optional
 from datetime import datetime
 import logging
 
-from deps import get_db
+from deps import get_sync_db as get_db
 from performance_optimization_service import (
     CacheOptimizationService,
     QueryOptimizationService,

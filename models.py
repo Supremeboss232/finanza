@@ -1569,6 +1569,109 @@ class CheckOCRData(Base):
 
 OCRResult = CheckOCRData
 
+
+class DepositProcessing(Base):
+    __tablename__ = "deposit_processing"
+
+    id = Column(Integer, primary_key=True, index=True)
+    deposit_id = Column(Integer, ForeignKey("mobile_deposits.id"), nullable=False, index=True)
+    status = Column(String, default="submitted", nullable=False)
+    submitted_at = Column(DateTime, default=datetime.utcnow)
+    processed_at = Column(DateTime, nullable=True)
+    notes = Column(Text, nullable=True)
+
+
+class DepositHold(Base):
+    __tablename__ = "deposit_holds"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    deposit_id = Column(Integer, ForeignKey("mobile_deposits.id"), nullable=False, index=True)
+    hold_amount = Column(Float, default=0.0, nullable=False)
+    hold_until = Column(DateTime, nullable=True)
+    hold_reason = Column(String, nullable=True)
+    status = Column(String, default="active", nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    released_at = Column(DateTime, nullable=True)
+
+
+class DepositException(Base):
+    __tablename__ = "deposit_exceptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    deposit_id = Column(Integer, ForeignKey("mobile_deposits.id"), nullable=False, index=True)
+    exception_type = Column(String, nullable=False)
+    description = Column(Text, nullable=True)
+    status = Column(String, default="flagged", nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    resolved_at = Column(DateTime, nullable=True)
+
+
+class MultiCurrencyAccount(Base):
+    __tablename__ = "multi_currency_accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, unique=True, index=True)
+    base_currency = Column(String(10), default="USD", nullable=False)
+    secondary_currencies = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CurrencySubAccount(Base):
+    __tablename__ = "currency_sub_accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    currency = Column(String(10), nullable=False, index=True)
+    balance = Column(Float, default=0.0, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CurrencyTransfer(Base):
+    __tablename__ = "currency_transfers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    from_account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    to_account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    from_currency = Column(String(10), nullable=False)
+    to_currency = Column(String(10), nullable=False)
+    from_amount = Column(Float, nullable=False)
+    to_amount = Column(Float, nullable=False)
+    exchange_rate = Column(Float, nullable=False)
+    fx_fee = Column(Float, default=0.0)
+    fee_type = Column(String(50), nullable=True)
+    from_transaction_id = Column(Integer, nullable=True)
+    to_transaction_id = Column(Integer, nullable=True)
+    transfer_date = Column(DateTime, default=datetime.utcnow)
+
+
+class ExchangeRate(Base):
+    __tablename__ = "exchange_rates"
+
+    id = Column(Integer, primary_key=True, index=True)
+    from_currency = Column(String(10), nullable=False, index=True)
+    to_currency = Column(String(10), nullable=False, index=True)
+    rate = Column(Float, nullable=False)
+    source = Column(String(50), default="live")
+    last_updated = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ExchangeRateHistory(Base):
+    __tablename__ = "exchange_rate_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    from_currency = Column(String(10), nullable=False, index=True)
+    to_currency = Column(String(10), nullable=False, index=True)
+    rate = Column(Float, nullable=False)
+    source = Column(String(50), default="live")
+    timestamp = Column(DateTime, default=datetime.utcnow, index=True)
+
+
 # Ensure all priority_3 models are registered on Base
 try:
     import models_priority_3  # noqa: F401

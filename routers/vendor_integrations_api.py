@@ -274,6 +274,12 @@ async def get_webhook_urls(admin: User = Depends(require_admin)):
 
 @router.api_route("/config", methods=["GET", "POST"])
 async def save_integration_config(payload: Optional[dict] = None, admin: User = Depends(require_admin)):
+    if not payload:
+        return {
+            "success": True,
+            "configured_keys": [k for k in ALLOWED_KEYS if os.environ.get(k)],
+            "total_allowed_keys": len(ALLOWED_KEYS),
+        }
     credentials: dict = payload.get("credentials", {})
     # Allow any key in ALLOWED_KEYS or starting with CUSTOM_SLOT_ or CUSTOM_GATEWAY_
     invalid = [

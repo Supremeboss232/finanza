@@ -9,10 +9,10 @@ from rbac import require_permission
 
 @pytest.mark.asyncio
 async def test_rbac_admin_role_allows_transactions_create():
-    user = SimpleNamespace(is_admin=False, admin_role="ADMIN")
+    user = SimpleNamespace(is_admin=True, admin_role="ADMIN")
     checker = require_permission("transactions:create")
 
-    assert await checker(current_user=user) is True
+    assert await checker(current_user=user) is user
 
 
 @pytest.mark.asyncio

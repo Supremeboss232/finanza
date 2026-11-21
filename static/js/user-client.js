@@ -5,10 +5,8 @@
         try{
             // Note: API path depends on router prefixes; try common paths
             const candidates = [
-                '/api/v1/users/users/me/stats',
                 '/api/v1/users/me/stats',
-                '/api/v1/users/me/stats',
-                '/api/v1/users/me/stats'
+                '/api/user/dashboard'
             ];
             let res, data;
             for(const url of candidates){
@@ -18,9 +16,12 @@
                 }catch(e){ continue; }
             }
             if(!data) return;
-            document.getElementById('user-balance')?.textContent = (data.balance ? data.balance.toLocaleString() : '0.00');
-            document.getElementById('user-investments')?.textContent = (data.investments ? data.investments.toLocaleString() : '0.00');
-            document.getElementById('user-loans')?.textContent = (data.loans ? data.loans.toLocaleString() : '0.00');
+            const balEl = document.getElementById('user-balance');
+            if(balEl) balEl.textContent = (data.balance ? data.balance.toLocaleString() : '0.00');
+            const invEl = document.getElementById('user-investments');
+            if(invEl) invEl.textContent = (data.investments ? data.investments.toLocaleString() : '0.00');
+            const loanEl = document.getElementById('user-loans');
+            if(loanEl) loanEl.textContent = (data.loans ? data.loans.toLocaleString() : '0.00');
 
             // Recent transactions
             const tbody = document.querySelector('table.table tbody');

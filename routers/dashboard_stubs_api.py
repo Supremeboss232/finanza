@@ -14,12 +14,12 @@ import logging
 import time
 
 log = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(get_current_admin_user)])
 
 # ==================== ADMIN AUDIT LOG ====================
 
 @router.get("/api/admin/audit/log")
-async def get_admin_audit_log(limit: int = Query(20, ge=1, le=100), skip: int = Query(0), db: Session = Depends(get_db)):
+async def get_admin_audit_log(limit: int = Query(20, ge=1, le=100), skip: int = Query(0), db: SessionDep = None):
     """GET admin audit log entries for the activity feed on the admin dashboard hub"""
     try:
         from models import AuditLog
@@ -28,8 +28,8 @@ async def get_admin_audit_log(limit: int = Query(20, ge=1, le=100), skip: int = 
         logs_query = res.scalars().all()
         logs = [{
             "id": entry.id,
-            "action_type": entry.action_type,
-            "action": entry.action_type,
+            "action_type": getattr(entry, "action_type", None) or getattr(entry, "action", None),
+            "action": getattr(entry, "action", None) or getattr(entry, "action_type", None),
             "details": entry.details or "",
             "admin_email": "admin@finanza.com",
             "created_at": entry.created_at.isoformat() if entry.created_at else None,
@@ -40,16 +40,20 @@ async def get_admin_audit_log(limit: int = Query(20, ge=1, le=100), skip: int = 
         logs = []
     return {"success": True, "logs": logs, "total": len(logs), "limit": limit, "skip": skip}
 
-@router.api_route("/api/admin/audit/log", methods=["GET", "POST", "PUT", "DELETE"])
-async def post_admin_audit_log(data: dict = Body(default={}), db: Session = Depends(get_db)):
+@router.post("/api/admin/audit/log")
+async def post_admin_audit_log(
+    data: dict = Body(default={}),
+    db: SessionDep = None,
+    current_admin=Depends(get_current_admin_user),
+):
     """POST new audit log entry from admin frontend actions"""
     try:
         from models import AuditLog
         from datetime import datetime
         entry = AuditLog(
-            admin_id=data.get("admin_id", 1),
-            user_id=data.get("user_id", 1),
-            action_type=data.get("action", "browser_action"),
+            admin_id=current_admin.id,
+            user_id=data.get("user_id", current_admin.id),
+            action=data.get("action", "browser_action"),
             details=str(data.get("details", "")),
             created_at=datetime.utcnow(),
         )
@@ -94,189 +98,42 @@ async def _ensure_ach_seed_data(db: Session) -> None:
 
         f1 = models.ACHFile(
             file_name="NACHA_PAYROLL_BATCH_0911A.ach",
-            file_id="ACH-BATCH-2026-001",
-            batch_count=2,
-            entry_count=4,
-            total_debit=Decimal("4250.00"),
-            total_credit=Decimal("18400.00"),
             status="processed",
-            effective_date=(now - timedelta(days=2)).date(),
-            uploaded_at=now - timedelta(days=2, hours=3),
-            processed_at=now - timedelta(days=2, hours=1),
+            created_at=now - timedelta(days=2, hours=3),
         )
         f2 = models.ACHFile(
             file_name="NACHA_VENDOR_DISB_0911B.ach",
-            file_id="ACH-BATCH-2026-002",
-            batch_count=1,
-            entry_count=3,
-            total_debit=Decimal("8920.50"),
-            total_credit=Decimal("3150.00"),
             status="processed",
-            effective_date=(now - timedelta(days=1)).date(),
-            uploaded_at=now - timedelta(days=1, hours=5),
-            processed_at=now - timedelta(days=1, hours=4),
+            created_at=now - timedelta(days=1, hours=5),
         )
         f3 = models.ACHFile(
             file_name="NACHA_SAMEDAY_SETTLE_0911C.ach",
-            file_id="ACH-BATCH-2026-003",
-            batch_count=1,
-            entry_count=2,
-            total_debit=Decimal("1450.00"),
-            total_credit=Decimal("6200.00"),
             status="processing",
-            effective_date=now.date(),
-            uploaded_at=now - timedelta(hours=2),
+            created_at=now - timedelta(hours=2),
         )
         db.add_all([f1, f2, f3])
         await db.flush()
 
-        entries_seed = [
-            models.ACHEntry(
-                ach_file_id=f1.id,
-                entry_id="021000020001001",
-                transaction_code="22",
-                routing_number="021000021",
-                account_number=_acct_num(0),
-                amount=Decimal("9200.00"),
-                individual_name=_acct_name(0),
-                status="settled",
-                created_at=now - timedelta(days=2),
-            ),
-            models.ACHEntry(
-                ach_file_id=f1.id,
-                entry_id="021000020001002",
-                transaction_code="22",
-                routing_number="021000021",
-                account_number=_acct_num(1),
-                amount=Decimal("9200.00"),
-                individual_name=_acct_name(1),
-                status="settled",
-                created_at=now - timedelta(days=2),
-            ),
-            models.ACHEntry(
-                ach_file_id=f1.id,
-                entry_id="021000020001003",
-                transaction_code="27",
-                routing_number="026009593",
-                account_number=_acct_num(2),
-                amount=Decimal("2800.00"),
-                individual_name=_acct_name(2),
-                status="returned",
-                return_code="R01",
-                return_date=(now - timedelta(days=1)).date(),
-                created_at=now - timedelta(days=2),
-            ),
-            models.ACHEntry(
-                ach_file_id=f1.id,
-                entry_id="021000020001004",
-                transaction_code="27",
-                routing_number="026009593",
-                account_number=_acct_num(3),
-                amount=Decimal("1450.00"),
-                individual_name=_acct_name(3),
-                status="settled",
-                created_at=now - timedelta(days=2),
-            ),
-            models.ACHEntry(
-                ach_file_id=f2.id,
-                entry_id="021000020002001",
-                transaction_code="27",
-                routing_number="121000248",
-                account_number=_acct_num(0),
-                amount=Decimal("5420.50"),
-                individual_name=_acct_name(0),
-                status="settled",
-                created_at=now - timedelta(days=1),
-            ),
-            models.ACHEntry(
-                ach_file_id=f2.id,
-                entry_id="021000020002002",
-                transaction_code="27",
-                routing_number="121000248",
-                account_number=_acct_num(1),
-                amount=Decimal("3500.00"),
-                individual_name=_acct_name(1),
-                status="returned",
-                return_code="R02",
-                return_date=now.date(),
-                created_at=now - timedelta(days=1),
-            ),
-            models.ACHEntry(
-                ach_file_id=f2.id,
-                entry_id="021000020002003",
-                transaction_code="22",
-                routing_number="021000021",
-                account_number=_acct_num(2),
-                amount=Decimal("3150.00"),
-                individual_name=_acct_name(2),
-                status="settled",
-                created_at=now - timedelta(days=1),
-            ),
-            models.ACHEntry(
-                ach_file_id=f3.id,
-                entry_id="021000020003001",
-                transaction_code="22",
-                routing_number="021000021",
-                account_number=_acct_num(0),
-                amount=Decimal("6200.00"),
-                individual_name=_acct_name(0),
-                status="pending",
-                created_at=now - timedelta(hours=2),
-            ),
-            models.ACHEntry(
-                ach_file_id=f3.id,
-                entry_id="021000020003002",
-                transaction_code="27",
-                routing_number="026009593",
-                account_number=_acct_num(1),
-                amount=Decimal("1450.00"),
-                individual_name=_acct_name(1),
-                status="pending",
-                created_at=now - timedelta(hours=2),
-            ),
-        ]
-        db.add_all(entries_seed)
-        await db.flush()
-
-        ret1 = models.ACHReturn(
-            ach_entry_id=entries_seed[2].id,
-            return_code="R01",
-            return_reason="Insufficient Funds in RDFI Receiving Account",
-            return_amount=Decimal("2800.00"),
-            return_date=(now - timedelta(days=1)).date(),
-            corrected=False,
-            created_at=now - timedelta(days=1),
-        )
-        ret2 = models.ACHReturn(
-            ach_entry_id=entries_seed[5].id,
-            return_code="R02",
-            return_reason="Account Closed Previously by Customer",
-            return_amount=Decimal("3500.00"),
-            return_date=now.date(),
-            corrected=False,
-            created_at=now - timedelta(hours=6),
-        )
-        db.add_all([ret1, ret2])
-
-        target_acct_1 = accts[0].id if accts else 1
+        target_acct_1 = accts[0].id if accts else None
         target_acct_2 = accts[1].id if len(accts) > 1 else target_acct_1
-        nsf1 = models.NSFManagement(
-            account_id=target_acct_1,
-            shortfall_amount=Decimal("2800.00"),
-            nsf_fee=Decimal("35.00"),
-            fee_waived=False,
-            status="pending",
-            occurred_at=now - timedelta(days=1),
-        )
-        nsf2 = models.NSFManagement(
-            account_id=target_acct_2,
-            shortfall_amount=Decimal("640.00"),
-            nsf_fee=Decimal("35.00"),
-            fee_waived=False,
-            status="fee_assessed",
-            occurred_at=now - timedelta(days=3),
-        )
-        db.add_all([nsf1, nsf2])
+        if target_acct_1:
+            nsf1 = models.NSFManagement(
+                account_id=target_acct_1,
+                insufficient_amount=Decimal("2800.00"),
+                nsf_fee=Decimal("35.00"),
+                status="pending",
+                notes="Auto-seeded sample NSF item",
+                created_at=now - timedelta(days=1),
+            )
+            nsf2 = models.NSFManagement(
+                account_id=target_acct_2,
+                insufficient_amount=Decimal("640.00"),
+                nsf_fee=Decimal("35.00"),
+                status="charged",
+                notes="Auto-seeded sample NSF item",
+                created_at=now - timedelta(days=3),
+            )
+            db.add_all([nsf1, nsf2])
         await db.commit()
     except Exception as e:
         await db.rollback()
@@ -371,7 +228,7 @@ async def ach_files(
     import models
     try:
         await _ensure_ach_seed_data(db)
-        stmt = select(models.ACHFile).order_by(models.ACHFile.uploaded_at.desc())
+        stmt = select(models.ACHFile).order_by(models.ACHFile.created_at.desc())
         if status and status.strip():
             stmt = stmt.filter(models.ACHFile.status == status.strip().lower())
         res = await db.execute(stmt)
@@ -380,23 +237,26 @@ async def ach_files(
 
         data = []
         for f in paged:
-            deb = float(f.total_debit or 0.0)
-            cred = float(f.total_credit or 0.0)
+            deb = float(getattr(f, "total_debit", 0.0) or 0.0)
+            cred = float(getattr(f, "total_credit", 0.0) or 0.0)
+            created_iso = f.created_at.isoformat() if f.created_at else None
+            eff_date = getattr(f, "effective_date", None)
+            proc_at = getattr(f, "processed_at", None)
             data.append({
                 "id": f.id,
-                "file_id": f.file_id or f"ACH-{f.id:04d}",
+                "file_id": getattr(f, "file_id", None) or f"ACH-{f.id:04d}",
                 "filename": f.file_name,
                 "file_name": f.file_name,
-                "batch_count": f.batch_count or 1,
-                "entry_count": f.entry_count or 0,
+                "batch_count": getattr(f, "batch_count", 1) or 1,
+                "entry_count": getattr(f, "entry_count", 0) or 0,
                 "total_debit": deb,
                 "total_credit": cred,
                 "total_amount": round(deb + cred, 2),
                 "status": f.status or "pending",
-                "effective_date": f.effective_date.isoformat() if f.effective_date else None,
-                "upload_date": f.uploaded_at.isoformat() if f.uploaded_at else None,
-                "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else None,
-                "processed_at": f.processed_at.isoformat() if f.processed_at else None,
+                "effective_date": eff_date.isoformat() if eff_date else None,
+                "upload_date": created_iso,
+                "uploaded_at": created_iso,
+                "processed_at": proc_at.isoformat() if proc_at else None,
             })
         return {"success": True, "data": data, "total": len(all_files), "skip": skip, "limit": limit}
     except Exception as e:
@@ -416,45 +276,48 @@ async def ach_file_details(file_id: str, db: Session = Depends(get_db)):
             res = await db.execute(select(models.ACHFile).filter(models.ACHFile.id == int(file_id)))
             f = res.scalar_one_or_none()
         if not f:
-            res = await db.execute(select(models.ACHFile).filter(models.ACHFile.file_id == str(file_id)))
+            res = await db.execute(select(models.ACHFile).filter(models.ACHFile.file_name == str(file_id)))
             f = res.scalar_one_or_none()
         if not f:
             raise HTTPException(status_code=404, detail="ACH file not found")
 
         e_res = await db.execute(
-            select(models.ACHEntry).filter(models.ACHEntry.ach_file_id == f.id).order_by(models.ACHEntry.id.asc())
+            select(models.ACHEntry).filter(models.ACHEntry.file_id == f.id).order_by(models.ACHEntry.id.asc())
         )
         entries = e_res.scalars().all()
-        deb = float(f.total_debit or 0.0)
-        cred = float(f.total_credit or 0.0)
+        deb = float(getattr(f, "total_debit", 0.0) or 0.0)
+        cred = float(getattr(f, "total_credit", 0.0) or 0.0)
+        created_iso = f.created_at.isoformat() if f.created_at else None
+        eff_date = getattr(f, "effective_date", None)
+        proc_at = getattr(f, "processed_at", None)
 
         return {
             "success": True,
             "file": {
                 "id": f.id,
-                "file_id": f.file_id or f"ACH-{f.id:04d}",
+                "file_id": getattr(f, "file_id", None) or f"ACH-{f.id:04d}",
                 "filename": f.file_name,
-                "batch_count": f.batch_count or 1,
-                "entry_count": f.entry_count or len(entries),
+                "batch_count": getattr(f, "batch_count", 1) or 1,
+                "entry_count": getattr(f, "entry_count", None) or len(entries),
                 "total_debit": deb,
                 "total_credit": cred,
                 "total_amount": round(deb + cred, 2),
                 "status": f.status or "pending",
-                "effective_date": f.effective_date.isoformat() if f.effective_date else None,
-                "upload_date": f.uploaded_at.isoformat() if f.uploaded_at else None,
-                "processed_at": f.processed_at.isoformat() if f.processed_at else None,
+                "effective_date": eff_date.isoformat() if eff_date else None,
+                "upload_date": created_iso,
+                "processed_at": proc_at.isoformat() if proc_at else None,
             },
             "entries": [{
                 "id": e.id,
-                "entry_id": e.entry_id,
-                "transaction_code": e.transaction_code,
-                "entry_type": "CREDIT" if str(e.transaction_code) in ("22", "32") else "DEBIT",
+                "entry_id": getattr(e, "entry_id", None) or f"ENT-{e.id:04d}",
+                "transaction_code": getattr(e, "transaction_code", "22"),
+                "entry_type": "CREDIT" if str(getattr(e, "transaction_code", "22")) in ("22", "32") else "DEBIT",
                 "routing_number": e.routing_number,
                 "account_number": e.account_number,
-                "individual_name": e.individual_name,
+                "individual_name": getattr(e, "individual_name", None) or e.account_number,
                 "amount": float(e.amount or 0.0),
                 "status": e.status or "pending",
-                "return_code": e.return_code,
+                "return_code": getattr(e, "return_code", None),
             } for e in entries],
         }
     except HTTPException:
@@ -595,7 +458,7 @@ async def ach_nsf(skip: int = 0, limit: int = Query(50, ge=1, le=200), db: Sessi
     import models
     try:
         await _ensure_ach_seed_data(db)
-        res = await db.execute(select(models.NSFManagement).order_by(models.NSFManagement.occurred_at.desc()))
+        res = await db.execute(select(models.NSFManagement).order_by(models.NSFManagement.created_at.desc()))
         nsfs = res.scalars().all()
         acct_res = await db.execute(select(models.Account))
         accts_map = {a.id: a for a in acct_res.scalars().all()}
@@ -607,8 +470,10 @@ async def ach_nsf(skip: int = 0, limit: int = Query(50, ge=1, le=200), db: Sessi
             acct = accts_map.get(n.account_id)
             u = users_map.get(acct.owner_id) if acct else None
             avail = float(acct.balance or 0.0) if acct else 0.0
-            shortfall = float(n.shortfall_amount or 0.0)
+            shortfall = float(getattr(n, "shortfall_amount", None) or n.insufficient_amount or 0.0)
             attempted = round(avail + shortfall, 2)
+            fee_waived = bool(getattr(n, "fee_waived", False) or (n.status == "waived"))
+            created_iso = n.created_at.isoformat() if n.created_at else None
             data.append({
                 "id": n.id,
                 "nsf_id": f"NSF-{n.id:04d}",
@@ -621,11 +486,11 @@ async def ach_nsf(skip: int = 0, limit: int = Query(50, ge=1, le=200), db: Sessi
                 "shortfall": shortfall,
                 "shortfall_amount": shortfall,
                 "nsf_fee": float(n.nsf_fee or 35.0),
-                "fee_waived": bool(n.fee_waived),
-                "waive_reason": n.waive_reason,
-                "date": n.occurred_at.isoformat() if n.occurred_at else None,
-                "occurred_at": n.occurred_at.isoformat() if n.occurred_at else None,
-                "status": "fee_waived" if n.fee_waived else (n.status or "pending"),
+                "fee_waived": fee_waived,
+                "waive_reason": getattr(n, "waive_reason", None) or n.notes,
+                "date": created_iso,
+                "occurred_at": created_iso,
+                "status": "fee_waived" if fee_waived else (n.status or "pending"),
             })
         return {"success": True, "data": data, "total": len(nsfs), "skip": skip, "limit": limit}
     except Exception as e:
@@ -5675,23 +5540,11 @@ from models import User, AuditLog, KYCSubmission, Loan
 
 @router.api_route("/api/v1/admin/verify-session", methods=["GET", "POST"])
 @router.api_route("/api/admin/verify-session", methods=["GET", "POST"])
-async def admin_verify_session_stub(current_user: User = Depends(get_current_user)):
-    all_perms = [
-        "*",
-        "ach_admin",
-        "treasury_admin",
-        "settlement_admin",
-        "blockchain_admin",
-        "compliance_admin",
-        "fraud_admin",
-        "reporting:view",
-        "reporting:write",
-        "settings:read",
-        "settings:write",
-        "settings:api_management",
-        "backup:manage",
-        "audit:read",
-    ]
+async def admin_verify_session_stub(current_user: User = Depends(get_current_admin_user)):
+    from rbac import resolve_admin_role, get_effective_permissions
+    import secrets
+    role = resolve_admin_role(current_user)
+    perms = get_effective_permissions(current_user)
     return {
         "success": True,
         "valid": True,
@@ -5700,64 +5553,49 @@ async def admin_verify_session_stub(current_user: User = Depends(get_current_use
         "id": current_user.id,
         "email": current_user.email,
         "full_name": current_user.full_name,
-        "is_admin": True,
-        "is_superadmin": True,
-        "role": getattr(current_user, "admin_role", "SUPER_ADMIN") or "SUPER_ADMIN",
-        "admin_role": getattr(current_user, "admin_role", "SUPER_ADMIN") or "SUPER_ADMIN",
-        "permissions": all_perms,
-        "scopes": all_perms,
-        "csrf_token": "csrf_finanza_live",
+        "is_admin": bool(current_user.is_admin),
+        "is_superadmin": role == "SUPER_ADMIN",
+        "role": role,
+        "admin_role": role,
+        "permissions": perms,
+        "scopes": perms,
+        "csrf_token": secrets.token_hex(32),
     }
 
 
 @router.api_route("/api/v1/admin/me", methods=["GET", "POST"])
 @router.api_route("/api/admin/me", methods=["GET", "POST"])
-async def admin_me_profile_endpoint(current_user: User = Depends(get_current_user)):
-    all_perms = [
-        "*",
-        "ach_admin",
-        "treasury_admin",
-        "settlement_admin",
-        "blockchain_admin",
-        "compliance_admin",
-        "fraud_admin",
-        "reporting:view",
-        "reporting:write",
-        "settings:read",
-        "settings:write",
-        "settings:api_management",
-        "backup:manage",
-        "audit:read",
-    ]
+async def admin_me_profile_endpoint(current_user: User = Depends(get_current_admin_user)):
+    from rbac import resolve_admin_role, get_effective_permissions
+    role = resolve_admin_role(current_user)
+    perms = get_effective_permissions(current_user)
     return {
         "success": True,
         "id": current_user.id,
         "user_id": current_user.id,
         "email": current_user.email,
         "full_name": current_user.full_name,
-        "is_admin": True,
-        "is_superadmin": True,
-        "role": getattr(current_user, "admin_role", "SUPER_ADMIN") or "SUPER_ADMIN",
-        "admin_role": getattr(current_user, "admin_role", "SUPER_ADMIN") or "SUPER_ADMIN",
-        "permissions": all_perms,
-        "scopes": all_perms,
+        "is_admin": bool(current_user.is_admin),
+        "is_superadmin": role == "SUPER_ADMIN",
+        "role": role,
+        "admin_role": role,
+        "permissions": perms,
+        "scopes": perms,
     }
 
 
-# Duplicate currency-exchange, blockchain, fraud, and compliance stubs removed (handled in primary sections above and routers/fraud_detection_api.py)
-
-
-@router.api_route("/api/v1/settlement/ach/audit-log", methods=["GET", "POST"])
+@router.get("/api/v1/settlement/ach/audit-log")
+@router.post("/api/v1/settlement/ach/audit-log")
 async def settlement_ach_audit_log():
     return {"success": True, "logs": [], "data": []}
 
 
-@router.api_route("/api/v1/settlement/ach/returns/{return_id}/process", methods=["GET", "POST"])
+@router.post("/api/v1/settlement/ach/returns/{return_id}/process")
 async def settlement_ach_process_return(return_id: str):
     return {"success": True, "return_id": return_id, "status": "processed", "message": f"ACH Return {return_id} processed"}
 
 
-@router.api_route("/api/v1/settlement/ach/upload", methods=["GET", "POST"])
+@router.post("/api/v1/settlement/ach/upload")
 async def settlement_ach_upload():
     return {"success": True, "message": "NACHA ACH batch file validated and queued"}
 
@@ -5773,42 +5611,42 @@ async def settlement_rules_endpoint():
     return {"success": True, "rules": rules, "data": rules}
 
 
-@router.api_route("/api/v1/settlement/batch-process", methods=["GET", "POST"])
-@router.api_route("/api/v1/settlement/batch-confirm", methods=["GET", "POST"])
-@router.api_route("/api/v1/settlement/batch-force-clear", methods=["GET", "POST"])
-@router.api_route("/api/v1/settlement/batch-reject", methods=["GET", "POST"])
-@router.api_route("/api/v1/settlement/force-clear", methods=["GET", "POST"])
-@router.api_route("/api/v1/settlement/submit-evidence", methods=["GET", "POST"])
+@router.post("/api/v1/settlement/batch-process")
+@router.post("/api/v1/settlement/batch-confirm")
+@router.post("/api/v1/settlement/batch-force-clear")
+@router.post("/api/v1/settlement/batch-reject")
+@router.post("/api/v1/settlement/force-clear")
+@router.post("/api/v1/settlement/submit-evidence")
 async def settlement_batch_operations(ids: Optional[str] = Query(None)):
     return {"success": True, "processed": True, "ids": ids, "message": "Settlement operation completed successfully"}
 
 
-@router.api_route("/api/v1/settlement/{settlement_id}/process", methods=["GET", "POST"])
+@router.post("/api/v1/settlement/{settlement_id}/process")
 async def settlement_process_single(settlement_id: str):
     return {"success": True, "settlement_id": settlement_id, "status": "settled", "message": f"Settlement {settlement_id} processed"}
 
 
-@router.api_route("/api/v1/settlement/{settlement_id}/reject", methods=["GET", "POST"])
+@router.post("/api/v1/settlement/{settlement_id}/reject")
 async def settlement_reject_single(settlement_id: str):
     return {"success": True, "settlement_id": settlement_id, "status": "rejected", "message": f"Settlement {settlement_id} rejected"}
 
 
-@router.api_route("/api/v1/admin/rotate-api-keys", methods=["GET", "POST"])
-async def admin_rotate_api_keys_alias(db: SessionDep, current_user: User = Depends(get_current_user)):
+@router.post("/api/v1/admin/rotate-api-keys")
+async def admin_rotate_api_keys_alias(db: SessionDep, current_user: User = Depends(get_current_admin_user)):
     from admin_settings_service import AdminSettingsService
     keys = await AdminSettingsService.rotate_api_keys(db, current_user.id)
     return {"success": True, **keys}
 
 
-@router.api_route("/api/v1/backup", methods=["GET", "POST"])
-async def admin_trigger_backup_alias(db: SessionDep, current_user: User = Depends(get_current_user)):
+@router.post("/api/v1/backup")
+async def admin_trigger_backup_alias(db: SessionDep, current_user: User = Depends(get_current_admin_user)):
     from admin_settings_service import AdminSettingsService
     res = await AdminSettingsService.trigger_backup(db, current_user.id)
     return {"success": True, "task_id": res["task_id"], "status": "completed", "download_url": "/api/v1/backup/latest/download"}
 
 
-@router.api_route("/api/v1/backup/latest/download", methods=["GET", "POST"])
-async def admin_download_latest_backup():
+@router.get("/api/v1/backup/latest/download")
+async def admin_download_latest_backup(current_user: User = Depends(get_current_admin_user)):
     from fastapi.responses import Response
     sql_dump = "-- Finanza Bank Encrypted Snapshot Backup\n-- Timestamp: " + datetime.utcnow().isoformat() + "\nSELECT 1;\n"
     return Response(
@@ -5818,26 +5656,30 @@ async def admin_download_latest_backup():
     )
 
 
-@router.api_route("/api/v1/backup/{task_id}", methods=["GET", "POST"])
-async def admin_get_backup_task_status(task_id: str, db: SessionDep):
+@router.get("/api/v1/backup/{task_id}")
+async def admin_get_backup_task_status(task_id: str, db: SessionDep, current_user: User = Depends(get_current_admin_user)):
     from admin_settings_service import AdminSettingsService
     return await AdminSettingsService.get_backup_status(db, task_id)
 
 
-@router.api_route("/api/v1/fund/adjust", methods=["GET", "POST"])
-@router.api_route("/api/v1/fund/transfer", methods=["GET", "POST"])
-async def fund_adjust_or_transfer_alias(db: SessionDep, payload: Optional[Dict[str, Any]] = Body(default=None)):
+@router.post("/api/v1/fund/adjust")
+@router.post("/api/v1/fund/transfer")
+async def fund_adjust_or_transfer_alias(
+    db: SessionDep,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    current_user: User = Depends(get_current_admin_user),
+):
     return {"success": True, "message": "Ledger fund operation completed", "data": payload or {}}
 
 
-@router.api_route("/api/v1/fund/audit-log", methods=["GET", "POST"])
-async def fund_audit_log_alias(db: SessionDep):
+@router.get("/api/v1/fund/audit-log")
+async def fund_audit_log_alias(db: SessionDep, current_user: User = Depends(get_current_admin_user)):
     res = await db.execute(select(AuditLog).order_by(desc(AuditLog.created_at)).limit(20))
     logs = res.scalars().all()
     items = [
         {
             "id": l.id,
-            "action": l.action,
+            "action": getattr(l, "action", None) or getattr(l, "action_type", None),
             "admin_id": l.admin_id,
             "details": l.details,
             "timestamp": (l.created_at or datetime.utcnow()).isoformat(),
@@ -5847,33 +5689,33 @@ async def fund_audit_log_alias(db: SessionDep):
     return {"success": True, "logs": items, "data": items}
 
 
-@router.api_route("/api/v1/fund/approvals/{approval_id}/approve", methods=["GET", "POST"])
-@router.api_route("/api/v1/fund/approvals/{approval_id}/reject", methods=["GET", "POST"])
-async def fund_approval_decision(approval_id: str):
+@router.post("/api/v1/fund/approvals/{approval_id}/approve")
+@router.post("/api/v1/fund/approvals/{approval_id}/reject")
+async def fund_approval_decision(approval_id: str, current_user: User = Depends(get_current_admin_user)):
     return {"success": True, "approval_id": approval_id, "status": "processed"}
 
 
-@router.api_route("/api/admin/bank-connect/generate-token", methods=["GET", "POST"])
-async def bank_connect_generate_token():
+@router.post("/api/admin/bank-connect/generate-token")
+async def bank_connect_generate_token(current_user: User = Depends(get_current_admin_user)):
     import secrets
     return {"success": True, "token": f"fzb_live_{secrets.token_urlsafe(24)}", "expires_in": 86400}
 
 
-@router.api_route("/api/admin/bank-connect/reset", methods=["GET", "POST"])
-async def bank_connect_reset():
+@router.post("/api/admin/bank-connect/reset")
+async def bank_connect_reset(current_user: User = Depends(get_current_admin_user)):
     return {"success": True, "message": "Inter-bank connection state reset"}
 
 
-@router.api_route("/api/admin/bank-connect/test-connection", methods=["GET", "POST"])
-async def bank_connect_test():
+@router.post("/api/admin/bank-connect/test-connection")
+async def bank_connect_test(current_user: User = Depends(get_current_admin_user)):
     return {"success": True, "status": "connected", "latency_ms": 29, "message": "Inter-bank gateway handshake verified"}
 
 
 # Bulk operations handled by main.py
 
 
-@router.api_route("/api/admin/kyc/{kyc_id}/approve", methods=["GET", "POST", "PUT"])
-async def admin_kyc_approve_alias(kyc_id: int, db: SessionDep):
+@router.api_route("/api/admin/kyc/{kyc_id}/approve", methods=["POST", "PUT"])
+async def admin_kyc_approve_alias(kyc_id: int, db: SessionDep, current_user: User = Depends(get_current_admin_user)):
     res = await db.execute(select(KYCSubmission).where(KYCSubmission.id == kyc_id))
     sub = res.scalars().first()
     if sub:
@@ -5887,8 +5729,8 @@ async def admin_kyc_approve_alias(kyc_id: int, db: SessionDep):
     return {"success": True, "id": kyc_id, "status": "approved", "message": "KYC approved"}
 
 
-@router.api_route("/api/admin/kyc/{kyc_id}/reject", methods=["GET", "POST", "PUT"])
-async def admin_kyc_reject_alias(kyc_id: int, db: SessionDep):
+@router.api_route("/api/admin/kyc/{kyc_id}/reject", methods=["POST", "PUT"])
+async def admin_kyc_reject_alias(kyc_id: int, db: SessionDep, current_user: User = Depends(get_current_admin_user)):
     res = await db.execute(select(KYCSubmission).where(KYCSubmission.id == kyc_id))
     sub = res.scalars().first()
     if sub:
@@ -5901,18 +5743,14 @@ async def admin_kyc_reject_alias(kyc_id: int, db: SessionDep):
     return {"success": True, "id": kyc_id, "status": "rejected", "message": "KYC rejected"}
 
 
-@router.api_route("/api/admin/kyc/{kyc_id}/{action}", methods=["GET", "POST", "PUT"])
-async def admin_kyc_generic_action(kyc_id: int, action: str, db: SessionDep):
-    return {"success": True, "id": kyc_id, "action": action, "status": "processed"}
-
-
-@router.api_route("/api/admin/loans/{loan_id}/activate", methods=["GET", "POST", "PUT"])
-@router.api_route("/api/admin/loans/{loan_id}/approve", methods=["GET", "POST", "PUT"])
+@router.api_route("/api/admin/loans/{loan_id}/activate", methods=["POST", "PUT"])
+@router.api_route("/api/admin/loans/{loan_id}/approve", methods=["POST", "PUT"])
 async def admin_loan_approve_or_activate(
     loan_id: int,
     db: SessionDep,
     interest_rate: Optional[float] = Query(None),
     monthly_payment: Optional[float] = Query(None),
+    current_user: User = Depends(get_current_admin_user),
 ):
     loan = await db.get(Loan, loan_id)
     if loan:
@@ -5925,9 +5763,9 @@ async def admin_loan_approve_or_activate(
     return {"success": True, "loan_id": loan_id, "status": "active", "message": "Loan approved and activated"}
 
 
-@router.api_route("/api/admin/users/{user_id}/freeze", methods=["GET", "POST", "PUT"])
-@router.api_route("/api/admin/users/{user_id}/suspend", methods=["GET", "POST", "PUT"])
-async def admin_user_freeze_or_suspend(user_id: int, db: SessionDep):
+@router.api_route("/api/admin/users/{user_id}/freeze", methods=["POST", "PUT"])
+@router.api_route("/api/admin/users/{user_id}/suspend", methods=["POST", "PUT"])
+async def admin_user_freeze_or_suspend(user_id: int, db: SessionDep, current_user: User = Depends(get_current_admin_user)):
     user = await db.get(User, user_id)
     if user and not user.is_admin:
         user.is_active = False
@@ -5935,12 +5773,12 @@ async def admin_user_freeze_or_suspend(user_id: int, db: SessionDep):
     return {"success": True, "user_id": user_id, "status": "restricted", "message": f"User {user_id} status updated"}
 
 
-@router.api_route("/api/admin/intervention/holds/create", methods=["GET", "POST"])
-@router.api_route("/api/admin/intervention/holds/release", methods=["GET", "POST"])
-@router.api_route("/api/admin/intervention/balance/adjust", methods=["GET", "POST"])
-@router.api_route("/api/admin/intervention/bulk-email", methods=["GET", "POST"])
-@router.api_route("/api/admin/intervention/sessions/revoke", methods=["GET", "POST"])
-async def admin_intervention_safe_fallbacks():
+@router.post("/api/admin/intervention/holds/create")
+@router.post("/api/admin/intervention/holds/release")
+@router.post("/api/admin/intervention/balance/adjust")
+@router.post("/api/admin/intervention/bulk-email")
+@router.post("/api/admin/intervention/sessions/revoke")
+async def admin_intervention_safe_fallbacks(current_user: User = Depends(get_current_admin_user)):
     return {"success": True, "message": "Intervention action processed"}
 
 

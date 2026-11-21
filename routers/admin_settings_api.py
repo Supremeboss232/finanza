@@ -4,12 +4,14 @@ Exposes all settings management functionality with RBAC and audit logging.
 """
 
 import logging
+from datetime import datetime
 from typing import Dict, Optional, Any, List
 from fastapi import APIRouter, Depends, HTTPException, status, Request, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deps import get_current_admin_user, SessionDep, CurrentAdminUserDep
 from admin_settings_service import AdminSettingsService, RBACValidator
+from rbac import resolve_admin_role
 from models import User
 
 log = logging.getLogger(__name__)
@@ -26,8 +28,12 @@ config_router = APIRouter(
 )
 
 
+def _user_role(user: User) -> str:
+    return resolve_admin_role(user)
+
+
 # ============================================================================
-# SETTINGS MANAGEMENT ENDPOINTS
+# SETTINGS MANAGEMENT ENDPOINTS (STATIC ROUTES FIRST)
 # ============================================================================
 
 @admin_settings_router.get("", response_model=Dict[str, Any])
@@ -39,7 +45,7 @@ async def get_all_settings(
     Retrieve all system settings.
     Requires: settings:read permission
     """
-    if not RBACValidator.has_permission(current_user.role, 'settings:read'):
+    if not RBACValidator.has_permission(_user_role(current_user), 'settings:read'):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied"
@@ -65,21 +71,13 @@ async def update_settings(
     """
     Update multiple system settings.
     Requires: settings:write permission
-    
-    Request body example:
-    {
-        "platform_name": "Finanza",
-        "maintenance_mode": false,
-        "allow_signups": true
-    }
     """
-    if not RBACValidator.has_permission(current_user.role, 'settings:write'):
+    if not RBACValidator.has_permission(_user_role(current_user), 'settings:write'):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied"
         )
 
-    # Get client IP
     client_ip = request.client.host if request.client else "unknown"
 
     try:
@@ -102,34 +100,58 @@ async def update_settings(
         )
 
 
-@admin_settings_router.get("/{setting_key}", response_model=Any)
-async def get_setting(
-    setting_key: str,
-    db_session: SessionDep,
+@admin_settings_router.get("/me")
+async def get_current_admin_info(
     current_user: CurrentAdminUserDep,
+    db_session: SessionDep,
 ):
     """
-    Get a single setting value.
+    Get current admin user info and permissions.
+    Used by frontend for RBAC checks.
     """
-    if not RBACValidator.has_permission(current_user.role, 'settings:read'):
+    role = _user_role(current_user)
+    return {
+        "id": current_user.id,
+        "email": current_user.email,
+        "full_name": current_user.full_name,
+        "role": role,
+        "admin_role": role,
+        "is_superadmin": role == "SUPER_ADMIN",
+        "scopes": RBACValidator.PERMISSIONS.get(role, RBACValidator.PERMISSIONS.get(role.lower(), [])),
+        "created_at": current_user.created_at.isoformat() if current_user.created_at else None
+    }
+
+
+@admin_settings_router.get("/audit-logs")
+async def get_audit_logs(
+    db_session: SessionDep,
+    current_user: CurrentAdminUserDep,
+    limit: int = 50,
+    offset: int = 0,
+):
+    """
+    Retrieve audit logs of all settings changes.
+    Requires: audit:read permission
+    """
+    if not RBACValidator.has_permission(_user_role(current_user), 'audit:read'):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied"
+            detail="Audit log access denied"
         )
 
-    value = await AdminSettingsService.get_setting(db_session, setting_key)
-    
-    if value is None:
+    try:
+        logs = await AdminSettingsService.get_audit_logs(
+            db_session,
+            limit=limit,
+            offset=offset
+        )
+        return logs
+    except Exception as e:
+        log.error(f"Audit logs error: {str(e)}")
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Setting '{setting_key}' not found"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve audit logs"
         )
-
-    # Mask sensitive fields
-    if setting_key in AdminSettingsService.SENSITIVE_FIELDS:
-        return {"value": "••••••••••••••••"}
-
-    return {"key": setting_key, "value": value}
 
 
 # ============================================================================
@@ -143,18 +165,8 @@ async def toggle_maintenance_mode(
     db_session: SessionDep,
     current_user: CurrentAdminUserDep,
 ):
-    """
-    Enable/disable maintenance mode globally.
-    Takes effect immediately across all portals.
-    Requires: settings:write permission
-    
-    Request body:
-    {
-        "enabled": true,
-        "message": "System under maintenance. ETA: 2 hours"
-    }
-    """
-    if not RBACValidator.has_permission(current_user.role, 'settings:write'):
+    """Enable/disable maintenance mode globally."""
+    if not RBACValidator.has_permission(_user_role(current_user), 'settings:write'):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied"
@@ -163,7 +175,7 @@ async def toggle_maintenance_mode(
     client_ip = request.client.host if request.client else "unknown"
 
     try:
-        result = await AdminSettingsService.update_maintenance_mode(
+        await AdminSettingsService.update_maintenance_mode(
             db_session,
             current_user.id,
             payload.get('enabled', False),
@@ -194,14 +206,8 @@ async def rotate_api_keys(
     db_session: SessionDep,
     current_user: CurrentAdminUserDep,
 ):
-    """
-    Rotate API keys and webhook secrets.
-    Invalidates all old keys.
-    Requires: settings:api_management permission
-    
-    WARNING: This operation will break all integrations using old keys.
-    """
-    if not RBACValidator.has_permission(current_user.role, 'settings:api_management'):
+    """Rotate API keys and webhook secrets."""
+    if not RBACValidator.has_permission(_user_role(current_user), 'settings:api_management'):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="API Management permission denied"
@@ -231,7 +237,7 @@ async def rotate_api_keys(
 
 
 # ============================================================================
-# BACKUP MANAGEMENT
+# BACKUP MANAGEMENT (STATIC /backup/status BEFORE /backup/{task_id})
 # ============================================================================
 
 @admin_settings_router.post("/backup")
@@ -241,12 +247,8 @@ async def trigger_manual_backup(
     current_user: CurrentAdminUserDep,
     background_tasks: BackgroundTasks,
 ):
-    """
-    Trigger asynchronous database backup.
-    Returns task ID for polling backup status.
-    Requires: backup:manage permission
-    """
-    if not RBACValidator.has_permission(current_user.role, 'backup:manage'):
+    """Trigger asynchronous database backup."""
+    if not RBACValidator.has_permission(_user_role(current_user), 'backup:manage'):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Backup management permission denied"
@@ -275,58 +277,32 @@ async def trigger_manual_backup(
         )
 
 
-@admin_settings_router.get("/backup/{task_id}")
-async def get_backup_status(
-    task_id: str,
-    db_session: SessionDep,
-    current_user: CurrentAdminUserDep,
-):
-    """
-    Poll backup task status and progress.
-    Use for monitoring asynchronous backup.
-    """
-    if not RBACValidator.has_permission(current_user.role, 'backup:manage'):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied"
-        )
-
-    try:
-        status_info = await AdminSettingsService.get_backup_status(db_session, task_id)
-        return status_info
-    except Exception as e:
-        log.error(f"Backup status error: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get backup status"
-        )
-
-
 @admin_settings_router.get("/backup/status")
 async def get_last_backup_info(
     db_session: SessionDep,
     current_user: CurrentAdminUserDep,
 ):
-    """
-    Get information about last completed backup.
-    """
-    if not RBACValidator.has_permission(current_user.role, 'backup:manage'):
+    """Get information about last completed backup."""
+    if not RBACValidator.has_permission(_user_role(current_user), 'backup:manage'):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied"
         )
 
     try:
-        from models import BackupTask
+        import os
         from sqlalchemy import select, desc
-
-        result = await db_session.execute(
-            select(BackupTask)
-            .where(BackupTask.status == 'completed')
-            .order_by(desc(BackupTask.completed_at))
-            .limit(1)
-        )
-        last_backup = result.scalar_one_or_none()
+        try:
+            from models import BackupTask
+            result = await db_session.execute(
+                select(BackupTask)
+                .where(BackupTask.status == 'completed')
+                .order_by(desc(BackupTask.completed_at))
+                .limit(1)
+            )
+            last_backup = result.scalar_one_or_none()
+        except ImportError:
+            last_backup = None
 
         if not last_backup:
             return {
@@ -334,7 +310,6 @@ async def get_last_backup_info(
                 "backup_file_size": None
             }
 
-        import os
         file_size = None
         if last_backup.backup_file_path and os.path.exists(last_backup.backup_file_path):
             file_size = os.path.getsize(last_backup.backup_file_path)
@@ -351,65 +326,57 @@ async def get_last_backup_info(
         )
 
 
-# ============================================================================
-# AUDIT LOGS
-# ============================================================================
-
-@admin_settings_router.get("/audit-logs")
-async def get_audit_logs(
+@admin_settings_router.get("/backup/{task_id}")
+async def get_backup_status(
+    task_id: str,
     db_session: SessionDep,
     current_user: CurrentAdminUserDep,
-    limit: int = 50,
-    offset: int = 0,
 ):
-    """
-    Retrieve audit logs of all settings changes.
-    Required for compliance and security review.
-    Requires: audit:read permission
-    """
-    if not RBACValidator.has_permission(current_user.role, 'audit:read'):
+    """Poll backup task status and progress."""
+    if not RBACValidator.has_permission(_user_role(current_user), 'backup:manage'):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Audit log access denied"
+            detail="Permission denied"
         )
 
     try:
-        logs = await AdminSettingsService.get_audit_logs(
-            db_session,
-            limit=limit,
-            offset=offset
-        )
-        return logs
+        status_info = await AdminSettingsService.get_backup_status(db_session, task_id)
+        return status_info
     except Exception as e:
-        log.error(f"Audit logs error: {str(e)}")
+        log.error(f"Backup status error: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to retrieve audit logs"
+            detail="Failed to get backup status"
         )
 
 
-# ============================================================================
-# ADMIN INFO & VERIFICATION
-# ============================================================================
-
-@admin_settings_router.get("/me")
-async def get_current_admin_info(
-    current_user: CurrentAdminUserDep,
+# Wildcard setting lookup placed AFTER all static routes
+@admin_settings_router.get("/{setting_key}", response_model=Any)
+async def get_setting(
+    setting_key: str,
     db_session: SessionDep,
+    current_user: CurrentAdminUserDep,
 ):
-    """
-    Get current admin user info and permissions.
-    Used by frontend for RBAC checks.
-    """
-    return {
-        "id": current_user.id,
-        "email": current_user.email,
-        "full_name": current_user.full_name,
-        "role": getattr(current_user, 'role', 'admin'),
-        "is_superadmin": getattr(current_user, 'is_superadmin', False),
-        "scopes": RBACValidator.PERMISSIONS.get(getattr(current_user, 'role', 'admin'), []),
-        "created_at": current_user.created_at.isoformat() if current_user.created_at else None
-    }
+    """Get a single setting value."""
+    if not RBACValidator.has_permission(_user_role(current_user), 'settings:read'):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied"
+        )
+
+    value = await AdminSettingsService.get_setting(db_session, setting_key)
+    
+    if value is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Setting '{setting_key}' not found"
+        )
+
+    # Mask sensitive fields
+    if setting_key in AdminSettingsService.SENSITIVE_FIELDS:
+        return {"value": "••••••••••••••••"}
+
+    return {"key": setting_key, "value": value}
 
 
 # ============================================================================
@@ -426,7 +393,6 @@ async def get_public_config(db_session: SessionDep):
     try:
         all_settings = await AdminSettingsService.get_all_settings(db_session)
         
-        # Return only public settings
         public_config = {
             "maintenance_mode": all_settings.get('maintenance_mode', False),
             "maintenance_message": all_settings.get('maintenance_message', ''),
@@ -469,6 +435,3 @@ async def get_maintenance_status(db_session: SessionDep):
         "enabled": enabled,
         "message": message
     }
-
-
-from datetime import datetime

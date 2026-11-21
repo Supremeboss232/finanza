@@ -41,7 +41,7 @@ class RegionService:
             
             # Check if region already exists
             existing = db.query(Region).filter(
-                Region.region_code == region_code
+                Region.code == region_code
             ).first()
             
             if existing:
@@ -92,8 +92,7 @@ class RegionService:
             from models import Region
             
             region = db.query(Region).filter(
-                Region.region_code == region_code,
-                Region.is_active == True
+                Region.code == region_code
             ).first()
             
             if not region:
@@ -103,14 +102,14 @@ class RegionService:
                 "success": True,
                 "region": {
                     "region_id": region.id,
-                    "region_code": region.region_code,
-                    "region_name": region.region_name,
-                    "country": region.country,
-                    "timezone": region.timezone,
-                    "currency": region.currency,
-                    "regulatory_framework": region.regulatory_framework,
-                    "compliance_level": region.compliance_level,
-                    "is_active": region.is_active
+                    "region_code": region.code,
+                    "region_name": region.name,
+                    "country": getattr(region, "country", region.code),
+                    "timezone": getattr(region, "timezone", "UTC"),
+                    "currency": getattr(region, "currency", "USD"),
+                    "regulatory_framework": getattr(region, "regulatory_framework", "standard"),
+                    "compliance_level": getattr(region, "compliance_level", "standard"),
+                    "is_active": getattr(region, "is_active", True)
                 }
             }
         except Exception as e:
@@ -118,9 +117,9 @@ class RegionService:
             return {"success": False, "error": str(e)}
     
     @staticmethod
-    async def list_regions(db: Session) -> dict:
+    async def list_regions(db: Session, active_only: bool = True) -> dict:
         """
-        Get all active regions
+        Get all regions (optionally filtered to active_only)
         
         Returns:
             {"success": bool, "regions": [...]}
@@ -128,9 +127,10 @@ class RegionService:
         try:
             from models import Region
             
-            regions = db.query(Region).filter(
-                Region.is_active == True
-            ).all()
+            q = db.query(Region)
+            if active_only and hasattr(Region, "is_active"):
+                q = q.filter(Region.is_active == True)
+            regions = q.all()
             
             return {
                 "success": True,
@@ -138,13 +138,13 @@ class RegionService:
                 "regions": [
                     {
                         "region_id": r.id,
-                        "region_code": r.region_code,
-                        "region_name": r.region_name,
-                        "country": r.country,
-                        "timezone": r.timezone,
-                        "currency": r.currency,
-                        "regulatory_framework": r.regulatory_framework,
-                        "compliance_level": r.compliance_level
+                        "region_code": r.code,
+                        "region_name": r.name,
+                        "country": getattr(r, "country", r.code),
+                        "timezone": getattr(r, "timezone", "UTC"),
+                        "currency": getattr(r, "currency", "USD"),
+                        "regulatory_framework": getattr(r, "regulatory_framework", "standard"),
+                        "compliance_level": getattr(r, "compliance_level", "standard")
                     }
                     for r in regions
                 ]
@@ -169,7 +169,7 @@ class RegionService:
             from models import Region
             
             region = db.query(Region).filter(
-                Region.region_code == region_code
+                Region.code == region_code
             ).first()
             
             if not region:
@@ -214,7 +214,7 @@ class ComplianceService:
             from models import Region, RegionCompliance
             
             region = db.query(Region).filter(
-                Region.region_code == region_code
+                Region.code == region_code
             ).first()
             
             if not region:
@@ -265,7 +265,7 @@ class ComplianceService:
                 return {"success": False, "error": "Account not found"}
             
             region = db.query(Region).filter(
-                Region.region_code == region_code
+                Region.code == region_code
             ).first()
             if not region:
                 return {"success": False, "error": "Region not found"}
@@ -423,7 +423,8 @@ class RegionRoutingService:
     async def check_region_availability(
         db: Session,
         region_code: str,
-        service_type: str
+        service_type: Optional[str] = None,
+        service_name: Optional[str] = None,
     ) -> dict:
         """
         Check if service is available in region
@@ -431,19 +432,31 @@ class RegionRoutingService:
         Returns:
             {"success": bool, "available": bool}
         """
+        svc = service_type or service_name or ""
         try:
-            from models import RegionService
-            
-            service = db.query(RegionService).filter(
-                RegionService.region_code == region_code,
-                RegionService.service_name == service_type
+            import models
+            region_service_cls = getattr(models, "RegionService", None)
+            if region_service_cls is None:
+                return {
+                    "success": True,
+                    "region_code": region_code,
+                    "service_type": svc,
+                    "service_name": svc,
+                    "available": True,
+                    "reason": "Default global availability"
+                }
+
+            service = db.query(region_service_cls).filter(
+                region_service_cls.region_code == region_code,
+                region_service_cls.service_name == svc
             ).first()
             
             if not service:
                 return {
                     "success": True,
                     "region_code": region_code,
-                    "service_type": service_type,
+                    "service_type": svc,
+                    "service_name": svc,
                     "available": False,
                     "reason": "Service not available in this region"
                 }
@@ -453,7 +466,8 @@ class RegionRoutingService:
             return {
                 "success": True,
                 "region_code": region_code,
-                "service_type": service_type,
+                "service_type": svc,
+                "service_name": svc,
                 "available": available,
                 "launch_date": service.launch_date.isoformat() if service.launch_date else None
             }

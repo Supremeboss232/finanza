@@ -112,7 +112,7 @@ async def is_token_revoked(token: str) -> bool:
         return True
 
 
-def require_scope(user: "User", required_scope: str) -> bool:
+def require_scope(user: object, required_scope: str) -> bool:
     """
     Check if a user has the required scope for an operation.
     Scopes are stored in user.admin_role or can be inferred from user.is_admin status.
@@ -126,27 +126,33 @@ def require_scope(user: "User", required_scope: str) -> bool:
     Returns True if user has the scope, raises HTTPException if not.
     """
     from fastapi import HTTPException
-    
+
+    if not user or not getattr(user, "is_admin", False):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Insufficient permissions. Required scope: {required_scope}"
+        )
+
+    role = (getattr(user, "admin_role", None) or "").upper().strip()
+
     # Superadmins have all scopes
-    if hasattr(user, 'is_admin') and user.is_admin and hasattr(user, 'admin_role') and user.admin_role == 'superadmin':
+    if role in ("SUPER_ADMIN", "SUPERADMIN") or (getattr(user, "email", "") or "").lower().strip() == settings.ADMIN_EMAIL.lower():
         return True
-    
-    # Check if user has the specific scope in their role
-    if hasattr(user, 'admin_role'):
-        user_scopes = []
-        
-        # Map admin roles to scopes
-        if user.admin_role == 'superadmin':
-            user_scopes = ['reporting:view', 'reporting:write', 'settings:write', 'admin:full']
-        elif user.admin_role == 'admin':
-            user_scopes = ['reporting:view', 'reporting:write']
-        elif user.admin_role == 'analyst':
-            user_scopes = ['reporting:view']
-        
-        if required_scope in user_scopes:
-            return True
-    
-    # If user doesn't have scope, raise exception
+
+    # Map normalized admin roles to scopes
+    role_scopes = {
+        "SUPER_ADMIN": ["reporting:view", "reporting:write", "settings:write", "admin:full"],
+        "SUPERADMIN": ["reporting:view", "reporting:write", "settings:write", "admin:full"],
+        "ADMIN": ["reporting:view", "reporting:write"],
+        "TREASURY": ["reporting:view", "reporting:write"],
+        "COMPLIANCE": ["reporting:view", "reporting:write"],
+        "ANALYST": ["reporting:view"],
+        "SUPPORT": ["reporting:view"],
+    }
+
+    if required_scope in role_scopes.get(role, []):
+        return True
+
     raise HTTPException(
         status_code=403,
         detail=f"Insufficient permissions. Required scope: {required_scope}"

@@ -599,9 +599,9 @@ class TransactionHistoryService:
             history = db.query(TransactionHistory).filter(
                 and_(
                     TransactionHistory.account_id == account_id,
-                    TransactionHistory.posting_date >= start_date
+                    TransactionHistory.created_at >= start_date
                 )
-            ).order_by(desc(TransactionHistory.posting_date)).limit(limit).all()
+            ).order_by(desc(TransactionHistory.created_at)).limit(limit).all()
             
             return {
                 "success": True,
@@ -610,12 +610,12 @@ class TransactionHistoryService:
                 "transaction_count": len(history),
                 "transactions": [
                     {
-                        "date": h.posting_date.isoformat(),
+                        "date": h.created_at.isoformat() if h.created_at else None,
                         "type": h.transaction_type,
-                        "amount": h.amount,
-                        "balance": h.balance_after,
-                        "description": h.description,
-                        "merchant_category": h.merchant_category
+                        "amount": float(h.amount or 0.0),
+                        "balance": float(getattr(h, "balance_after", 0.0) or 0.0),
+                        "description": getattr(h, "description", "") or "",
+                        "merchant_category": getattr(h, "merchant_category", None)
                     }
                     for h in history
                 ]
@@ -637,18 +637,21 @@ class TransactionHistoryService:
             history = db.query(TransactionHistory).filter(
                 and_(
                     TransactionHistory.account_id == account_id,
-                    TransactionHistory.posting_date >= start_date
+                    TransactionHistory.created_at >= start_date
                 )
-            ).order_by(desc(TransactionHistory.posting_date)).all()
+            ).order_by(desc(TransactionHistory.created_at)).all()
             
             if format_type == "csv":
                 # Generate CSV
                 csv_lines = ["Date,Type,Amount,Balance,Description,Merchant"]
                 for h in history:
+                    dt_str = h.created_at.isoformat() if h.created_at else ""
+                    desc_str = getattr(h, "description", "") or ""
+                    bal_val = float(getattr(h, "balance_after", 0.0) or 0.0)
                     csv_lines.append(
-                        f"{h.posting_date.isoformat()},{h.transaction_type},"
-                        f"{h.amount},{h.balance_after},\"{h.description}\","
-                        f"{h.merchant_category or ''}"
+                        f"{dt_str},{h.transaction_type},"
+                        f"{float(h.amount or 0.0)},{bal_val},\"{desc_str}\","
+                        f"{getattr(h, 'merchant_category', '') or ''}"
                     )
                 
                 return {
@@ -662,11 +665,11 @@ class TransactionHistoryService:
                     "format": "json",
                     "data": [
                         {
-                            "date": h.posting_date.isoformat(),
+                            "date": h.created_at.isoformat() if h.created_at else None,
                             "type": h.transaction_type,
-                            "amount": h.amount,
-                            "balance": h.balance_after,
-                            "description": h.description
+                            "amount": float(h.amount or 0.0),
+                            "balance": float(getattr(h, "balance_after", 0.0) or 0.0),
+                            "description": getattr(h, "description", "") or ""
                         }
                         for h in history
                     ]

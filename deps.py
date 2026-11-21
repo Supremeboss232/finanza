@@ -4,15 +4,15 @@
 import logging
 from typing import Annotated, AsyncGenerator, Optional
 
-from fastapi import Depends, HTTPException, status, Form, Cookie, Query
+from fastapi import Depends, HTTPException, status, Form, Cookie
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import Session, selectinload
 from pydantic import constr
 
 import auth_utils
 import crud
-from database import SessionLocal
+from database import SessionLocal, SyncSessionLocal
 from models import User, TokenBlacklist
 from config import settings
 
@@ -27,6 +27,17 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 SessionDep = Annotated[AsyncSession, Depends(get_db)]
+
+
+def get_sync_db():
+    """Synchronous SQLAlchemy Session dependency for sync-written routers/services."""
+    db = SyncSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+SyncSessionDep = Annotated[Session, Depends(get_sync_db)]
 
 
 # ------------------------------------------------
@@ -55,13 +66,11 @@ async def get_current_user(
     cookie_token: Annotated[Optional[str], Cookie(alias="access_token")] = None,
     alt_cookie_token: Annotated[Optional[str], Cookie(alias="token")] = None,
     bearer_token: Annotated[Optional[str], Depends(oauth2_scheme)] = None,
-    query_token: Annotated[Optional[str], Query(alias="token")] = None,
 ):
     """
     Accepts authentication from:
     - Authorization Header: Bearer <token>
     - Cookie: access_token or token
-    - Query param: ?token=<token>
     """
 
     credentials_exception = HTTPException(
@@ -83,7 +92,7 @@ async def get_current_user(
     email = None
     token = None
 
-    for candidate in (_clean(bearer_token), _clean(cookie_token), _clean(alt_cookie_token), _clean(query_token)):
+    for candidate in (_clean(bearer_token), _clean(cookie_token), _clean(alt_cookie_token)):
         if candidate:
             decoded_email = auth_utils.decode_access_token(candidate)
             if decoded_email:

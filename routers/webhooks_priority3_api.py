@@ -240,6 +240,23 @@ async def delete_webhook_by_path(
     return {"success": True, "message": "Webhook deleted", "id": webhook_id}
 
 
+@router.get("/metrics")
+async def get_webhooks_metrics(
+    db: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    from routers.dashboard_stubs_api import webhooks_metrics
+    return await webhooks_metrics(db=db)
+
+
+@router.get("/chart-data")
+async def get_webhooks_chart_data(
+    current_user: User = Depends(get_current_user),
+):
+    from routers.dashboard_stubs_api import webhooks_chart_data
+    return await webhooks_chart_data()
+
+
 @router.get("/{webhook_id}")
 async def get_webhook(
     webhook_id: int,

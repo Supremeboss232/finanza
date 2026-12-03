@@ -105,28 +105,32 @@
         }
 
         .nav-tabs {
-            border-bottom: 2px solid white;
+            border-bottom: 2px solid #e5e7eb;
             margin-bottom: 30px;
+            background: white;
+            border-radius: 10px 10px 0 0;
+            padding: 0 12px;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
         }
 
         .nav-tabs .nav-link {
-            color: white;
+            color: #4b5563;
             border: none;
             border-bottom: 3px solid transparent;
             font-weight: 600;
-            transition: all 0.3s ease;
+            transition: all 0.2s ease;
             padding: 15px 20px;
         }
 
         .nav-tabs .nav-link:hover {
-            color: white;
-            border-bottom-color: white;
+            color: #4f46e5;
+            border-bottom-color: #c7d2fe;
         }
 
         .nav-tabs .nav-link.active {
-            background: none;
-            color: white;
-            border-bottom-color: white;
+            background: transparent;
+            color: #4f46e5;
+            border-bottom-color: #4f46e5;
         }
 
         .card {
@@ -605,7 +609,12 @@
         <ul class="nav nav-tabs" role="tablist">
             <li class="nav-item">
                 <a class="nav-link active" data-bs-toggle="tab" href="#setupTab" role="tab">
-                    <i class="fas fa-cog"></i> Setup MFA
+                    <i class="fas fa-cog"></i> Setup MFA (TOTP)
+                </a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link" data-bs-toggle="tab" href="#biometricsTab" role="tab">
+                    <i class="fas fa-fingerprint"></i> Device Biometrics &amp; Screen Lock
                 </a>
             </li>
             <li class="nav-item">
@@ -649,35 +658,32 @@
                             </div>
                         </div>
 
+                        <!-- Initial Prompt (before setup starts) -->
+                        <div id="setupIntro" class="text-center py-3">
+                            <p class="text-muted mb-3">Click below to generate a secure TOTP secret and QR code for your authenticator app.</p>
+                            <button class="btn btn-primary" onclick="initiateMFASetup()" id="startBtn">
+                                <i class="fas fa-shield-alt"></i> Start MFA Setup
+                            </button>
+                        </div>
+
                         <!-- Step 1: QR Code -->
-                        <div id="step1Content" style="display:block;">
+                        <div id="step1Content" style="display:none;">
                             <h5 class="mb-3">Step 1: Scan QR Code</h5>
                             <p>Use an authenticator app like Google Authenticator, Microsoft Authenticator, or Authy to scan this QR code:</p>
 
                             <div class="totp-container">
-                                <div id="qrCode" class="qr-code">
-                                    <p style="padding-top:100px; color:#999;">QR Code will appear here</p>
-                                </div>
+                                <div id="qrCode" class="qr-code"></div>
                                 <p style="color:#666; margin-bottom:0;">Can't scan? Enter this code manually:</p>
                             </div>
 
                             <div class="form-group">
                                 <label>Manual Entry Code</label>
-                                <div class="manual-code" id="manualCode">XXXX XXXX XXXX XXXX</div>
+                                <div class="manual-code" id="manualCode"></div>
                                 <small class="text-muted">Select and copy to add manually to your authenticator</small>
                             </div>
 
-                            <div id="totpLiveHintBox" class="alert alert-warning" style="display:none;">
-                                <i class="fas fa-mobile-alt"></i>
-                                <strong>Current 6-Digit Authenticator Code:</strong>
-                                <code id="totpLiveHintCode" style="font-size:1.15rem;font-weight:700;margin:0 8px;">------</code>
-                                <button type="button" class="btn btn-sm btn-outline-dark" onclick="autoFillAndGoToStep2()">
-                                    <i class="fas fa-magic"></i> Use Code &amp; Verify
-                                </button>
-                            </div>
-
                             <div class="alert alert-info">
-                                <i class="fas fa-info-circle"></i> 
+                                <i class="fas fa-info-circle"></i>
                                 <strong>Recommended Apps:</strong> Google Authenticator, Microsoft Authenticator, Authy, LastPass Authenticator
                             </div>
 
@@ -729,10 +735,27 @@
                                 </button>
                             </div>
                         </div>
+                    </div>
+                </div>
+            </div>
 
-                        <button class="btn btn-primary" onclick="initiateMFASetup()" id="startBtn" style="margin-top:20px;">
-                            <i class="fas fa-shield-alt"></i> Start MFA Setup
+            <!-- Device Biometrics & Screen Lock Tab (WebAuthn Platform Authenticator) -->
+            <div id="biometricsTab" class="tab-pane fade" role="tabpanel">
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <span><i class="fas fa-fingerprint"></i> Device Biometrics &amp; Screen Lock (WebAuthn)</span>
+                        <span class="badge bg-light text-dark" id="adminBiometricBadge">Checking device...</span>
+                    </div>
+                    <div class="card-body">
+                        <div id="biometricsAlert" class="alert" style="display:none;"></div>
+                        <p class="text-muted">
+                            Enrolls your current device's native security — <strong>Fingerprint, Face Unlock / Face ID, Touch ID, Windows Hello, or OS Screen Lock</strong> — using WebAuthn Platform Authenticator (<code>userVerification: required</code>).
+                        </p>
+                        <button type="button" class="btn btn-primary mb-4" id="adminEnrollBiometricBtn" onclick="enrollAdminBiometrics()">
+                            <i class="fas fa-fingerprint me-1"></i> Register This Device's Biometrics / Screen Lock
                         </button>
+                        <h6 class="fw-bold mb-2">Enrolled Admin Biometric Devices</h6>
+                        <div id="adminBiometricDevicesList" class="text-muted">Loading enrolled devices...</div>
                     </div>
                 </div>
             </div>
@@ -767,7 +790,7 @@
 
                         <div class="form-group">
                             <label>Select Admin</label>
-                            <select id="selectAdmin" class="form-control" onchange="loadAdminBackupCodes()">
+                            <select id="selectAdmin" class="form-select" onchange="loadAdminBackupCodes()">
                                 <option value="">Choose an admin...</option>
                             </select>
                         </div>
@@ -788,10 +811,10 @@
                             </div>
 
                             <div style="margin-top: 20px; display: flex; gap: 10px;">
-                                <button class="btn btn-primary" onclick="regenerateBackupCodes()">
+                                <button id="regenCodesBtn" class="btn btn-primary" onclick="regenerateBackupCodes()">
                                     <i class="fas fa-sync-alt"></i> Regenerate Codes
                                 </button>
-                                <button class="btn btn-danger" onclick="disableMFAForAdmin()">
+                                <button id="disableMfaBackupBtn" class="btn btn-danger" onclick="disableMFAForAdmin()">
                                     <i class="fas fa-ban"></i> Disable MFA
                                 </button>
                             </div>
@@ -878,28 +901,15 @@
 
                 document.getElementById('manualCode').textContent = (data.secret || '').match(/.{1,4}/g)?.join(' ') || data.secret;
 
-                if (currentTotpHint) {
-                    const hintBox = document.getElementById('totpLiveHintBox');
-                    const hintCode = document.getElementById('totpLiveHintCode');
-                    if (hintBox && hintCode) {
-                        hintCode.textContent = currentTotpHint;
-                        hintBox.style.display = 'block';
-                    }
-                    const codeInput = document.getElementById('verificationCode');
-                    if (codeInput && !codeInput.value) {
-                        codeInput.value = currentTotpHint;
-                    }
-                }
-
-                document.getElementById('startBtn').style.display = 'none';
+                const setupIntro = document.getElementById('setupIntro');
+                if (setupIntro) setupIntro.style.display = 'none';
                 document.getElementById('step1Content').style.display = 'block';
                 const nextActions = document.getElementById('step1NextActions');
                 if (nextActions) nextActions.style.display = 'block';
-                // Also reveal Step 2 directly below Step 1 so the user can verify immediately
                 document.getElementById('step2Content').style.display = 'block';
                 document.getElementById('step1').classList.add('active');
 
-                showAlert('setupAlert', '✓ QR Code generated! Scan it or enter the 6-digit code below to verify.', 'success');
+                showAlert('setupAlert', 'QR Code generated! Scan it with your authenticator app and enter the 6-digit code below.', 'success');
             } catch (error) {
                 showAlert('setupAlert', 'Error: ' + error.message, 'danger');
             }
@@ -1156,6 +1166,11 @@
                     '<span class="status-badge status-enabled">✓ Enabled</span>' :
                     '<span class="status-badge status-disabled">✗ Disabled</span>';
 
+                const disableBtn = document.getElementById('disableMfaBackupBtn');
+                const regenBtn = document.getElementById('regenCodesBtn');
+                if (disableBtn) disableBtn.style.display = data.mfa_enabled ? 'inline-block' : 'none';
+                if (regenBtn) regenBtn.disabled = !data.mfa_enabled;
+
                 const container = document.getElementById('adminBackupCodes');
                 if (data.backup_codes && data.backup_codes.length > 0) {
                     container.innerHTML = data.backup_codes.map(code => {
@@ -1168,8 +1183,10 @@
                             </small>
                         </div>`;
                     }).join('');
+                } else if (!data.mfa_enabled) {
+                    container.innerHTML = '<p class="empty-state">MFA is currently disabled for this admin. Complete TOTP enrollment on the "Setup MFA (TOTP)" tab first to generate backup recovery codes.</p>';
                 } else {
-                    container.innerHTML = '<p class="empty-state">MFA is currently disabled or no backup codes generated yet. Click "Regenerate Codes" below to enable MFA and generate 10 recovery codes.</p>';
+                    container.innerHTML = '<p class="empty-state">No unused recovery codes remaining. Click "Regenerate Codes" below to issue 10 fresh backup codes.</p>';
                 }
 
                 document.getElementById('backupCodesContent').style.display = 'block';
@@ -1278,9 +1295,135 @@
             }
         }
 
+        function _b64urlToBuf(b64url) {
+            const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+            const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes.buffer;
+        }
+
+        function _bufToB64url(buf) {
+            const bytes = new Uint8Array(buf);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+
+        async function loadAdminBiometricDevices() {
+            const badge = document.getElementById('adminBiometricBadge');
+            const listEl = document.getElementById('adminBiometricDevicesList');
+            let supported = false;
+            try {
+                supported = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+            } catch (_) { supported = false; }
+            if (badge) {
+                badge.textContent = supported ? 'Device Biometrics Ready' : 'No Platform Sensor';
+                badge.className = supported ? 'badge bg-success' : 'badge bg-warning text-dark';
+            }
+            try {
+                const resp = await fetch('/api/v1/auth/biometric/devices', { credentials: 'include', headers: authHeaders() });
+                const data = await resp.json().catch(() => ({}));
+                const devices = data.devices || [];
+                if (!devices.length) {
+                    listEl.innerHTML = '<p class="empty-state">No biometric / screen-lock devices enrolled for your admin account yet.</p>';
+                    return;
+                }
+                listEl.innerHTML = devices.map(d => `
+                    <div class="d-flex justify-content-between align-items-center p-3 mb-2 border rounded bg-light">
+                        <div>
+                            <div class="fw-bold text-dark"><i class="fas fa-fingerprint text-primary me-2"></i>${d.device_name || 'Enrolled Device'}</div>
+                            <small class="text-muted">Registered: ${d.created_at ? new Date(d.created_at).toLocaleString() : 'N/A'}</small>
+                        </div>
+                        <button class="btn btn-sm btn-outline-danger" onclick="removeAdminBiometricDevice('${encodeURIComponent(d.credential_id)}')">Remove</button>
+                    </div>
+                `).join('');
+            } catch (err) {
+                listEl.innerHTML = '<p class="text-danger">Failed to load enrolled biometric devices.</p>';
+            }
+        }
+
+        async function enrollAdminBiometrics() {
+            if (!window.PublicKeyCredential || !navigator.credentials) {
+                showAlert('biometricsAlert', 'This browser does not support WebAuthn device biometrics.', 'warning');
+                return;
+            }
+            const available = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false);
+            if (!available) {
+                showAlert('biometricsAlert', 'No Fingerprint, Face Unlock, or OS Screen Lock authenticator detected on this device.', 'warning');
+                return;
+            }
+            try {
+                const optResp = await fetch('/api/v1/auth/biometric/register/options', {
+                    method: 'POST', credentials: 'include', headers: authHeaders()
+                });
+                const opts = await optResp.json();
+                if (!optResp.ok) throw new Error(opts.detail || 'Failed to initiate biometric registration');
+
+                const cred = await navigator.credentials.create({
+                    publicKey: {
+                        challenge: _b64urlToBuf(opts.challenge),
+                        rp: opts.rp,
+                        user: {
+                            id: _b64urlToBuf(opts.user.id),
+                            name: opts.user.name,
+                            displayName: opts.user.displayName
+                        },
+                        pubKeyCredParams: opts.pubKeyCredParams,
+                        timeout: opts.timeout || 60000,
+                        attestation: opts.attestation || 'none',
+                        authenticatorSelection: {
+                            authenticatorAttachment: 'platform',
+                            userVerification: 'required',
+                            residentKey: 'preferred'
+                        },
+                        excludeCredentials: (opts.excludeCredentials || []).map(c => ({
+                            type: c.type || 'public-key',
+                            id: _b64urlToBuf(c.id),
+                            transports: c.transports || ['internal']
+                        }))
+                    }
+                });
+                const authData = cred.response.getAuthenticatorData ? _bufToB64url(cred.response.getAuthenticatorData()) : '';
+                const deviceName = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || 'Admin Device';
+                const verResp = await fetch('/api/v1/auth/biometric/register/verify', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: authHeaders(),
+                    body: JSON.stringify({
+                        credential_id: _bufToB64url(cred.rawId),
+                        clientDataJSON: _bufToB64url(cred.response.clientDataJSON),
+                        authenticatorData: authData,
+                        device_name: deviceName
+                    })
+                });
+                const verData = await verResp.json();
+                if (!verResp.ok) throw new Error(verData.detail || 'Verification failed');
+                showAlert('biometricsAlert', verData.message || 'Device biometrics enrolled successfully!', 'success');
+                await loadAdminBiometricDevices();
+            } catch (err) {
+                showAlert('biometricsAlert', err.name === 'NotAllowedError' ? 'Biometric / screen lock prompt cancelled.' : ('Error: ' + err.message), 'danger');
+            }
+        }
+
+        async function removeAdminBiometricDevice(encodedId) {
+            try {
+                const resp = await fetch(`/api/v1/auth/biometric/devices/${encodedId}`, {
+                    method: 'DELETE', credentials: 'include', headers: authHeaders()
+                });
+                if (!resp.ok) throw new Error('Failed to remove device');
+                showAlert('biometricsAlert', 'Biometric device removed.', 'info');
+                await loadAdminBiometricDevices();
+            } catch (err) {
+                showAlert('biometricsAlert', 'Error: ' + err.message, 'danger');
+            }
+        }
+
         document.addEventListener('DOMContentLoaded', () => {
             loadAdminMFAStatus();
             loadAdminList();
+            loadAdminBiometricDevices();
         });
     </script>
     <script src="/static/js/admin-shell.js?v=3"></script>

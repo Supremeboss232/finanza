@@ -1207,7 +1207,7 @@ async def verify_mfa_login(payload: dict, db_session: SessionDep):
     totp_ok = bool(user.mfa_secret) and MFAService.verify_token(user.mfa_secret, code)
     backup_ok = False
     if not totp_ok:
-        backup_ok = await MFAService.verify_backup_code(db_session, user, code)
+        backup_ok = await MFAService.verify_backup_code(db_session, user.id, code)
 
     if not (totp_ok or backup_ok):
         raise HTTPException(status_code=401, detail="Invalid authenticator or backup code.")

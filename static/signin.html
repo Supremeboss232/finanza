@@ -1141,10 +1141,9 @@
                     
                     // Check for ?next= parameter (for protected page redirects) - but only if on same domain
                     let nextUrl = getRedirectUrl();
-                    if (nextUrl && nextUrl.startsWith('/user/')) {
-                        // Verify next URL matches expected dashboard URL
-                        const expectedPath = redirectUrl.split('/').slice(0, 4).join('/'); // e.g., /user/admin
-                        if (nextUrl.startsWith(expectedPath)) {
+                    if (nextUrl && nextUrl.startsWith('/user/') && !nextUrl.startsWith('//')) {
+                        const expectedPrefix = redirectUrl.startsWith('/user/admin') ? '/user/admin' : '/user/';
+                        if (nextUrl.startsWith(expectedPrefix)) {
                             redirectUrl = nextUrl;
                             console.log('[SIGNIN] Using next URL from query param', nextUrl);
                         }

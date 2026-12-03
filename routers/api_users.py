@@ -3237,7 +3237,7 @@ async def enable_user_two_factor(
     """Enable two-factor authentication (TOTP + backup codes) for the current user."""
     from mfa_service import MFAService
     from models import Notification as DBNotification
-    import hashlib
+    from auth_utils import get_password_hash
 
     secret = getattr(current_user, "mfa_secret", None)
     if not secret:
@@ -3245,7 +3245,7 @@ async def enable_user_two_factor(
         current_user.mfa_secret = secret
 
     backup_codes = MFAService.generate_backup_codes(8)
-    hashed_codes = [hashlib.sha256(c.encode()).hexdigest() for c in backup_codes]
+    hashed_codes = [get_password_hash(c) for c in backup_codes]
     current_user.mfa_backup_codes = ",".join(hashed_codes)
     current_user.mfa_enabled = True
     current_user.mfa_enabled_at = datetime.utcnow()

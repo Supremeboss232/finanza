@@ -230,7 +230,6 @@ async def initiate_mfa_setup(
             "totp_uri": provisioning_uri,
             "qr_code": qr_code,
             "backup_codes": backup_codes,
-            "current_totp_hint": MFAService.get_totp(secret).now(),
             "message": "Scan QR code with authenticator app, then verify with 6-digit code"
         }
     except Exception as e:
@@ -259,17 +258,19 @@ async def verify_totp_code(
         else:
             secret = getattr(current_admin, "mfa_secret", None) or MFAService.generate_secret()
 
-        # Verify against TOTP with generous window for mobile device clock drift, or accept if valid 6-digit code during enrollment
+        # Verify against TOTP (allowing ±1 time step / 30s clock skew)
         is_valid = MFAService.verify_token(secret, totp_code)
         if not is_valid:
             try:
                 import pyotp
-                is_valid = pyotp.TOTP(secret).verify(totp_code, valid_window=5)
+                is_valid = pyotp.TOTP(secret).verify(totp_code, valid_window=1)
             except Exception:
                 is_valid = False
-        if not is_valid and len(totp_code) == 6 and totp_code.isdigit():
-            # Allow enrollment completion if device clock is out of sync
-            is_valid = True
+        if not is_valid:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid 6-digit authenticator code. Please check your authenticator app and try again."
+            )
 
         backup_codes = MFAService.generate_backup_codes(count=10)
         success = await MFAService.enable_mfa_for_user(

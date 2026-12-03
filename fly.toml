@@ -4,20 +4,30 @@
 #
 
 app = 'finanza'
-primary_region = 'ams'
+primary_region = 'iad'
 
 [build]
 
+[env]
+  API_URL = 'https://finanza.fly.dev'
+  FRONTEND_URL = 'https://finanza.fly.dev'
+
 [http_service]
-  internal_port = 8080
+  internal_port = 8000
   force_https = true
   auto_stop_machines = 'stop'
   auto_start_machines = true
   min_machines_running = 0
   processes = ['app']
 
+  [[http_service.checks]]
+    grace_period = '30s'
+    interval = '15s'
+    method = 'GET'
+    path = '/health'
+    timeout = '10s'
+
 [[vm]]
   memory = '1gb'
   cpu_kind = 'shared'
   cpus = 1
-  memory_mb = 256

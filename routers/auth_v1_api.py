@@ -184,15 +184,27 @@ async def login_v1(
                 }
             )
 
+        # Snapshot scalar user fields BEFORE any secondary DB writes/rollbacks
+        # so SQLAlchemy never attempts a lazy reload on an expired ORM instance.
+        import rbac
+        user_id = user.id
+        user_email = user.email
+        user_full_name = user.full_name
+        is_admin = user_email == "admin@admin.com" or bool(user.is_admin)
+        admin_role = rbac.resolve_admin_role(user) if is_admin else "STANDARD"
+        permissions = rbac.get_effective_permissions(user) if is_admin else []
+        mfa_enabled = bool(getattr(user, "mfa_enabled", False))
+        has_totp = bool(getattr(user, "mfa_secret", None))
+
         # Record device session fingerprint for Admin Session Management visibility
         try:
             from models import DeviceFingerprint
             client_ip = request.client.host if request.client else "unknown"
             ua = (request.headers.get("user-agent") or "Unknown Browser")[:250]
-            fp_hash = f"web-{user.id}-{abs(hash((client_ip, ua))) % 10000000}"
+            fp_hash = f"web-{user_id}-{abs(hash((client_ip, ua))) % 10000000}"
             existing_fp_res = await db_session.execute(
                 select(DeviceFingerprint).where(
-                    DeviceFingerprint.user_id == user.id,
+                    DeviceFingerprint.user_id == user_id,
                     DeviceFingerprint.ip_address == client_ip,
                 ).limit(1)
             )
@@ -203,24 +215,23 @@ async def login_v1(
                 db_session.add(existing_fp)
             else:
                 db_session.add(DeviceFingerprint(
-                    user_id=user.id,
+                    user_id=user_id,
                     fingerprint_hash=fp_hash,
                     ip_address=client_ip,
                     user_agent=ua,
                     last_used=datetime.utcnow(),
                 ))
             await db_session.commit()
-        except Exception:
+        except Exception as fp_err:
+            log.warning(f"[LOGIN] DeviceFingerprint recording skipped: {fp_err}")
             await db_session.rollback()
 
         # Enforce 2FA / MFA if enabled on this account (TOTP or Device Biometrics)
         keep_signed_in = str(remember_me or "true").lower() in ("true", "1", "on", "yes")
-        mfa_enabled = bool(getattr(user, "mfa_enabled", False))
-        has_totp = bool(getattr(user, "mfa_secret", None))
-        biometric_creds = await _get_user_biometric_credentials(db_session, user.id)
+        biometric_creds = await _get_user_biometric_credentials(db_session, user_id)
         if mfa_enabled and (has_totp or len(biometric_creds) > 0):
             mfa_token = create_access_token(
-                data={"sub": user.email, "scope": "mfa_pending", "remember_me": keep_signed_in},
+                data={"sub": user_email, "scope": "mfa_pending", "remember_me": keep_signed_in},
                 expires_delta=timedelta(minutes=5),
             )
             return JSONResponse(
@@ -230,7 +241,7 @@ async def login_v1(
                     "mfa_required": True,
                     "status": "mfa_required",
                     "mfa_token": mfa_token,
-                    "email": user.email,
+                    "email": user_email,
                     "has_totp": has_totp,
                     "has_biometrics": len(biometric_creds) > 0,
                     "redirect_url": "/mfa-verify",
@@ -243,35 +254,24 @@ async def login_v1(
         access_token_expires = timedelta(days=14) if keep_signed_in else timedelta(hours=12)
         cookie_max_age = (14 * 24 * 3600) if keep_signed_in else (12 * 3600)
         access_token = create_access_token(
-            data={"sub": user.email}, expires_delta=access_token_expires
+            data={"sub": user_email}, expires_delta=access_token_expires
         )
-        
-        # Determine if admin
-        import rbac
-        is_admin = user.email == "admin@admin.com" or bool(user.is_admin)
-        admin_role = rbac.resolve_admin_role(user) if is_admin else "STANDARD"
-        
-        # Calculate permissions from authoritative RBAC matrix
-        permissions = rbac.get_effective_permissions(user) if is_admin else []
-        
-        print(f"[LOGIN] [OK] Token generated for: {user.email}")
+
+        print(f"[LOGIN] [OK] Token generated for: {user_email}")
         print(f"[LOGIN] [OK] Admin: {is_admin}, Role: {admin_role}")
-        
+
         # Determine correct redirect URL based on role
-        if is_admin:
-            redirect_url = "/user/admin/dashboard"
-        else:
-            redirect_url = "/user/dashboard"
-        
+        redirect_url = "/user/admin/dashboard" if is_admin else "/user/dashboard"
+
         print(f"[LOGIN] Redirect URL: {redirect_url}")
-        
+
         response_data = {
             "success": True,
             "access_token": access_token,
             "token_type": "bearer",
-            "user_id": user.id,
-            "email": user.email,
-            "full_name": user.full_name,
+            "user_id": user_id,
+            "email": user_email,
+            "full_name": user_full_name,
             "is_admin": is_admin,
             "admin_role": admin_role,
             "permissions": permissions,
@@ -301,10 +301,13 @@ async def login_v1(
         print(f"[LOGIN] [FAIL] Unexpected error: {e}")
         import traceback
         traceback.print_exc()
-        return {
-            "success": False,
-            "detail": f"Login failed: {str(e)}"
-        }
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "detail": "Unable to sign in right now. Please try again in a moment."
+            }
+        )
 
 
 @auth_v1_router.get("/verify")

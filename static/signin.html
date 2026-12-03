@@ -392,12 +392,18 @@
         function showAlert(message, type = 'info', dismissible = true) {
             const alertPlaceholder = document.getElementById('alert-placeholder');
             const wrapper = document.createElement('div');
-            const dismissBtn = dismissible ? 
-                '<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>' : '';
+            const dismissBtn = dismissible ?
+                '<button type="button" class="btn-close ms-auto" data-bs-dismiss="alert" aria-label="Close" style="position:static;padding:0.25rem;flex-shrink:0;"></button>' : '';
+            // Strip redundant leading emoji icons and hide raw backend tracebacks/URLs from UI
+            let cleanMsg = String(message || '').replace(/^[\s❌⚠️✅ℹ️]+/, '').trim();
+            if (/greenlet_spawn|sqlalche\.me|traceback|await_only|asyncpg|sqlalchemy/i.test(cleanMsg)) {
+                cleanMsg = 'Unable to sign in right now. Please try again in a moment.';
+            }
+            const iconName = type === 'danger' ? 'exclamation-circle' : type === 'success' ? 'check-circle' : type === 'warning' ? 'exclamation-triangle' : 'info-circle';
             wrapper.innerHTML = [
-                `<div class="alert alert-${type} alert-dismissible fade show" role="alert">`,
-                `   <i class="fas fa-${type === 'danger' ? 'exclamation-circle' : type === 'success' ? 'check-circle' : 'info-circle'} me-2"></i>`,
-                `   <div>${sanitizeData(message)}</div>`,
+                `<div class="alert alert-${type} fade show d-flex align-items-center gap-2 py-2 px-3 shadow-sm" role="alert" style="border-radius:10px;font-size:0.9rem;">`,
+                `   <i class="fas fa-${iconName} flex-shrink-0"></i>`,
+                `   <div class="flex-grow-1">${sanitizeData(cleanMsg)}</div>`,
                 dismissBtn,
                 '</div>'
             ].join('');

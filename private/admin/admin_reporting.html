@@ -207,7 +207,9 @@
                         <div id="revenueChartContainer" class="chart-container" style="display: flex; align-items: center; justify-content: center; color: #6b7280;">
                             <i class="fas fa-spinner fa-spin"></i> Loading aggregated data...
                         </div>
-                        <canvas id="revenueChart" style="display: none;"></canvas>
+                        <div id="revenueChartWrapper" class="chart-container" style="display: none;">
+                            <canvas id="revenueChart"></canvas>
+                        </div>
                         <div id="drillDownRevenue" class="drill-down-table" style="display: none;">
                             <h6>Selected Period Data</h6>
                             <small class="text-muted" id="drillDownRevenueInfo">Click a bar to drill down into detailed transaction data</small>
@@ -223,7 +225,9 @@
                         <div id="typesChartContainer" class="chart-container" style="display: flex; align-items: center; justify-content: center; color: #6b7280;">
                             <i class="fas fa-spinner fa-spin"></i> Loading transaction types...
                         </div>
-                        <canvas id="typesChart" style="display: none;"></canvas>
+                        <div id="typesChartWrapper" class="chart-container" style="display: none;">
+                            <canvas id="typesChart"></canvas>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -606,29 +610,39 @@
                 if (data.revenue && data.revenue.labels && data.revenue.labels.length > 0) {
                     renderRevenueChart(data.revenue);
                 } else {
-                    document.getElementById('revenueChartContainer').innerHTML = '<div class="alert alert-info">No revenue data available for this period</div>';
-                    document.getElementById('revenueChart').style.display = 'none';
+                    const revContainer = document.getElementById('revenueChartContainer');
+                    revContainer.style.display = 'flex';
+                    revContainer.innerHTML = '<div class="alert alert-info">No revenue data available for this period</div>';
+                    document.getElementById('revenueChartWrapper').style.display = 'none';
                 }
 
                 // Types Chart
                 if (data.transaction_types && data.transaction_types.labels && data.transaction_types.labels.length > 0) {
                     renderTypesChart(data.transaction_types);
                 } else {
-                    document.getElementById('typesChartContainer').innerHTML = '<div class="alert alert-info">No transaction data available for this period</div>';
-                    document.getElementById('typesChart').style.display = 'none';
+                    const typesContainer = document.getElementById('typesChartContainer');
+                    typesContainer.style.display = 'flex';
+                    typesContainer.innerHTML = '<div class="alert alert-info">No transaction data available for this period</div>';
+                    document.getElementById('typesChartWrapper').style.display = 'none';
                 }
             } catch (error) {
                 console.error('Error loading charts:', error);
                 showToast('Failed to load chart data', 'error');
-                document.getElementById('revenueChartContainer').innerHTML = '<div class="alert alert-warning">Failed to load revenue data</div>';
-                document.getElementById('typesChartContainer').innerHTML = '<div class="alert alert-warning">Failed to load transaction types</div>';
+                const revContainer = document.getElementById('revenueChartContainer');
+                revContainer.style.display = 'flex';
+                revContainer.innerHTML = '<div class="alert alert-warning">Failed to load revenue data</div>';
+                document.getElementById('revenueChartWrapper').style.display = 'none';
+                const typesContainer = document.getElementById('typesChartContainer');
+                typesContainer.style.display = 'flex';
+                typesContainer.innerHTML = '<div class="alert alert-warning">Failed to load transaction types</div>';
+                document.getElementById('typesChartWrapper').style.display = 'none';
             }
         }
 
         function renderRevenueChart(data) {
             document.getElementById('revenueChartContainer').style.display = 'none';
+            document.getElementById('revenueChartWrapper').style.display = 'block';
             const canvas = document.getElementById('revenueChart');
-            canvas.style.display = 'block';
 
             const ctx = canvas.getContext('2d');
             if (revenueChart) revenueChart.destroy();
@@ -739,8 +753,8 @@
 
         function renderTypesChart(data) {
             document.getElementById('typesChartContainer').style.display = 'none';
+            document.getElementById('typesChartWrapper').style.display = 'block';
             const canvas = document.getElementById('typesChart');
-            canvas.style.display = 'block';
 
             const ctx = canvas.getContext('2d');
             if (typesChart) typesChart.destroy();

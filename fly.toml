@@ -1,13 +1,12 @@
-# fly.toml app configuration file generated for finanza on 2026-11-02T12:10:43Z
+# fly.toml app configuration file generated for bankfinanza on 2026-12-03T18:50:44Z
 #
-# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
 #
 
 app = 'bankfinanza'
 primary_region = 'iad'
 
 [build]
-
 [env]
   API_URL = 'https://bankfinanza.fly.dev'
   FRONTEND_URL = 'https://bankfinanza.fly.dev'
@@ -21,11 +20,11 @@ primary_region = 'iad'
   processes = ['app']
 
   [[http_service.checks]]
-    grace_period = '30s'
     interval = '15s'
+    timeout = '10s'
+    grace_period = '30s'
     method = 'GET'
     path = '/health'
-    timeout = '10s'
 
 [[vm]]
   memory = '1gb'

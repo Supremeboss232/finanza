@@ -3,14 +3,14 @@
 # See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 #
 
-app = 'finanza'
+app = 'bankfinanza'
 primary_region = 'iad'
 
 [build]
 
 [env]
-  API_URL = 'https://finanza.fly.dev'
-  FRONTEND_URL = 'https://finanza.fly.dev'
+  API_URL = 'https://bankfinanza.fly.dev'
+  FRONTEND_URL = 'https://bankfinanza.fly.dev'
 
 [http_service]
   internal_port = 8000

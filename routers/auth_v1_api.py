@@ -3,6 +3,7 @@ Auth API v1 Router - Public Authentication Endpoints
 Handles: registration, email verification, password reset
 """
 
+from typing import Optional
 from fastapi import APIRouter, HTTPException, status, Depends, Request, Form
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +18,7 @@ from models import User
 from crud import create_user, get_user_by_email
 from auth_utils import verify_password, create_access_token, decode_access_token
 from config import settings
-from deps import SessionDep
+from deps import SessionDep, get_current_user
 
 log = logging.getLogger(__name__)
 

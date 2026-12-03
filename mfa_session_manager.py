@@ -94,6 +94,34 @@ class MFASessionManager:
         if admin_id in self._sessions:
             del self._sessions[admin_id]
             logger.info(f"MFA setup session cleared for admin {admin_id}")
+
+    async def store_mfa_setup(
+        self,
+        admin_id: int,
+        secret: str,
+        provisioning_uri: str,
+        qr_code: str = "",
+        backup_codes: Optional[list] = None,
+    ) -> None:
+        """Compatibility alias for store_setup_session() used by admin_advanced_operations."""
+        await self.store_setup_session(
+            admin_id=admin_id,
+            secret=secret,
+            provisioning_uri=provisioning_uri,
+            qr_code=qr_code,
+            backup_codes=backup_codes or [],
+        )
+
+    async def get_mfa_setup(self, admin_id: int) -> Optional[Tuple[str, str]]:
+        """Compatibility helper returning (secret, provisioning_uri) tuple or None."""
+        session = await self.retrieve_setup_session(admin_id)
+        if not session:
+            return None
+        return (session.get("secret", ""), session.get("provisioning_uri", ""))
+
+    async def clear_mfa_setup(self, admin_id: int) -> None:
+        """Compatibility alias for clear_setup_session()."""
+        await self.clear_setup_session(admin_id)
     
     async def cleanup_expired_sessions(self) -> int:
         """

@@ -3218,12 +3218,27 @@ async def block_user_account(user_id: str, data: dict = Body(default={}), db: Se
         target["risk_score"] = max(int(target.get("risk_score", 90)), 95)
 
     try:
-        from models import AuditLog, User as DBUser
+        from models import AuditLog, User as DBUser, Account as DBAccount, Notification as DBNotification
+        from deps import revoke_all_user_sessions
+        from sqlalchemy import select as _sel
         if str(user_id).isdigit():
             u_obj = await db.get(DBUser, int(user_id))
             if u_obj and not u_obj.is_admin:
                 u_obj.is_active = False
                 u_obj.is_frozen = True
+                if hasattr(u_obj, "is_suspended"):
+                    u_obj.is_suspended = True
+                acc_res = await db.execute(_sel(DBAccount).where(DBAccount.owner_id == u_obj.id))
+                for acc in acc_res.scalars().all():
+                    acc.status = "frozen"
+                await revoke_all_user_sessions(db, u_obj.id)
+                db.add(DBNotification(
+                    user_id=u_obj.id,
+                    title="Account Restricted by Compliance",
+                    message=f"Your account has been restricted pending compliance review. Reason: {reason}",
+                    notification_type="security",
+                    is_read=False,
+                ))
         db.add(
             AuditLog(
                 admin_id=1,

@@ -1357,33 +1357,35 @@
             modal.show();
         }
 
+        let currentBlockUserId = null;
+
         // Show Block User Confirmation
         function showBlockUserConfirm(userId, userName) {
             document.getElementById('blockUserName').textContent = securityManager.escapeHtml(userName);
             document.getElementById('blockReason').value = '';
             document.getElementById('blockConfirmCheck').checked = false;
             document.getElementById('confirmBlockBtn').disabled = true;
-            
-            // Enable button only when checkbox is checked
-            document.getElementById('blockConfirmCheck').addEventListener('change', (e) => {
-                document.getElementById('confirmBlockBtn').disabled = !e.target.checked;
-            });
 
-            currentTransactionId = userId;
+            // Enable button only when checkbox is checked
+            document.getElementById('blockConfirmCheck').onchange = (e) => {
+                document.getElementById('confirmBlockBtn').disabled = !e.target.checked;
+            };
+
+            currentBlockUserId = userId;
             new bootstrap.Modal(document.getElementById('blockUserConfirmModal')).show();
         }
 
         // Confirm Block User
         async function confirmBlockUser() {
             const reason = document.getElementById('blockReason').value.trim();
-            
+
             if (!reason) {
                 showToast('Please provide a reason for blocking', 'warning');
                 return;
             }
 
             try {
-                const response = await fetch(`/api/v1/compliance/user/${currentTransactionId}/block`, {
+                const response = await fetch(`/api/v1/compliance/user/${currentBlockUserId}/block`, {
                     method: 'POST',
                     headers: securityManager.getSecureHeaders('POST'),
                     body: JSON.stringify({
@@ -1395,7 +1397,7 @@
                 if (response.ok) {
                     showToast('User account blocked successfully', 'success');
                     securityManager.auditLog('user_blocked', 'compliance', {
-                        user_id: currentTransactionId,
+                        user_id: currentBlockUserId,
                         reason,
                         timestamp: new Date().toISOString(),
                         immutable: true

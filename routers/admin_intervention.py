@@ -194,6 +194,19 @@ async def manual_balance_adjustment(
             status="success"
         ))
 
+        # Notify user in-app about the balance adjustment
+        try:
+            adj_dir = "credited" if request.amount >= 0 else "debited"
+            db_session.add(DBNotification(
+                user_id=request.user_id,
+                title=f"Account Balance {adj_dir.title()}",
+                message=f"An administrator {adj_dir} ${abs(request.amount):,.2f} ({request.reason_code}). {request.description} New balance: ${float(new_balance):,.2f}.",
+                notification_type="transaction",
+                is_read=False,
+            ))
+        except Exception:
+            pass
+
         await db_session.commit()
 
         return {
@@ -253,6 +266,18 @@ async def release_hold(
                 if user:
                     user.is_frozen = False
                     db_session.add(user)
+
+        if account and account.owner_id:
+            try:
+                db_session.add(DBNotification(
+                    user_id=account.owner_id,
+                    title="Account Hold Released",
+                    message=f"An active hold on account {account.account_number} has been released." + (f" Notes: {request.approval_notes}" if request.approval_notes else ""),
+                    notification_type="alert",
+                    is_read=False,
+                ))
+            except Exception:
+                pass
 
         await db_session.commit()
 
@@ -327,6 +352,23 @@ async def revoke_session(
             device.user_agent = f"[REVOKED] {ua}".strip()
         device.last_used = datetime.utcnow()
         db_session.add(device)
+
+        # Actually invalidate all active JWT sessions for this user
+        from deps import revoke_all_user_sessions
+        await revoke_all_user_sessions(db_session, device.user_id)
+
+        # Push security alert notification to the user
+        try:
+            db_session.add(DBNotification(
+                user_id=device.user_id,
+                title="Security Alert: Session Revoked",
+                message=f"An administrator revoked your active session (IP: {device.ip_address or 'unknown'}). Reason: {request.reason or 'Security review'}. Please sign in again.",
+                notification_type="security",
+                is_read=False,
+            ))
+        except Exception:
+            pass
+
         await db_session.commit()
 
         return {
@@ -724,6 +766,17 @@ async def approve_kyc(
     from admin_service import admin_service
     try:
         result = await admin_service.approve_kyc(db_session, user_id, notes=f"Approved by admin {request.approved_by}")
+        try:
+            db_session.add(DBNotification(
+                user_id=user_id,
+                title="KYC Verification Approved",
+                message="Your identity verification (KYC) has been approved. Full banking features are now unlocked.",
+                notification_type="kyc",
+                is_read=False,
+            ))
+            await db_session.commit()
+        except Exception:
+            await db_session.rollback()
         return {
             "success": True,
             "message": "KYC approved successfully",
@@ -752,6 +805,17 @@ async def reject_kyc(
     from admin_service import admin_service
     try:
         result = await admin_service.reject_kyc(db_session, user_id, reason=request.rejection_reason)
+        try:
+            db_session.add(DBNotification(
+                user_id=user_id,
+                title="KYC Verification Rejected",
+                message=f"Your identity verification (KYC) requires attention. Reason: {request.rejection_reason}",
+                notification_type="kyc",
+                is_read=False,
+            ))
+            await db_session.commit()
+        except Exception:
+            await db_session.rollback()
         return {
             "success": True,
             "message": "KYC rejected successfully",
@@ -839,6 +903,18 @@ async def create_hold(
             created_at=datetime.utcnow()
         )
         db_session.add(audit_entry)
+
+        # Notify user about the account hold
+        try:
+            db_session.add(DBNotification(
+                user_id=request.user_id,
+                title="Account Hold Placed",
+                message=f"A {request.hold_type} hold has been placed on your account ({request.duration_days} days). Reason: {request.reason}",
+                notification_type="alert",
+                is_read=False,
+            ))
+        except Exception:
+            pass
 
         await db_session.commit()
 

@@ -58,6 +58,58 @@ async def is_token_blacklisted(token: str, db: AsyncSession) -> bool:
         return False
 
 
+async def revoke_all_user_sessions(db: AsyncSession, user_id: int) -> None:
+    """
+    Invalidate all active JWT sessions for a user by recording a user-level revocation timestamp
+    in TokenBlacklist (token='USER_REVOKE:{user_id}'). Any JWT issued prior to this timestamp is rejected.
+    """
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+    sentinel = f"USER_REVOKE:{user_id}"
+    now_utc = datetime.now(timezone.utc)
+    expires_at = now_utc + timedelta(days=30)
+    try:
+        res = await db.execute(select(TokenBlacklist).where(TokenBlacklist.token == sentinel).limit(1))
+        existing = res.scalars().first()
+        if existing:
+            existing.created_at = now_utc
+            existing.expires_at = expires_at
+            db.add(existing)
+        else:
+            db.add(TokenBlacklist(
+                token=sentinel,
+                user_id=user_id,
+                created_at=now_utc,
+                expires_at=expires_at,
+            ))
+        await db.flush()
+    except Exception as exc:
+        logging.warning(f"Failed to record user-level session revocation for user {user_id}: {exc}")
+
+
+async def is_user_session_revoked(user_id: int, token: str, db: AsyncSession) -> bool:
+    """Return True if the user's sessions were revoked after this JWT was issued."""
+    from datetime import timezone
+    from sqlalchemy import select
+    try:
+        sentinel = f"USER_REVOKE:{user_id}"
+        res = await db.execute(select(TokenBlacklist).where(TokenBlacklist.token == sentinel).limit(1))
+        entry = res.scalars().first()
+        if not entry or not entry.created_at:
+            return False
+        revoked_at = entry.created_at
+        if revoked_at.tzinfo is None:
+            revoked_at = revoked_at.replace(tzinfo=timezone.utc)
+        payload = auth_utils.decode_access_token_full(token) or {}
+        token_iat = payload.get("iat")
+        if token_iat is None:
+            # Legacy token without iat: treat as revoked whenever a revocation sentinel exists
+            return True
+        return float(token_iat) < revoked_at.timestamp()
+    except Exception:
+        return False
+
+
 # ------------------------------------------------
 #  FIXED TOKEN HANDLING (COOKIE + BEARER SUPPORT)
 # ------------------------------------------------
@@ -94,9 +146,12 @@ async def get_current_user(
 
     for candidate in (_clean(bearer_token), _clean(cookie_token), _clean(alt_cookie_token)):
         if candidate:
-            decoded_email = auth_utils.decode_access_token(candidate)
-            if decoded_email:
-                email = decoded_email
+            decoded_payload = auth_utils.decode_access_token_full(candidate)
+            if decoded_payload and decoded_payload.get("sub"):
+                # Never accept a short-lived MFA-pending token as a full session
+                if decoded_payload.get("scope") == "mfa_pending":
+                    continue
+                email = decoded_payload.get("sub")
                 token = candidate
                 break
 
@@ -121,9 +176,26 @@ async def get_current_user(
         logging.warning(f"Authentication failed: User {email} not found.")
         raise credentials_exception
 
-    # Refresh user data to ensure is_admin status is current
+    # Refresh user data to ensure is_admin, is_active, and is_suspended status are current
     # This allows admin panel changes to take effect immediately
     await db.refresh(user)
+
+    # Reject sessions invalidated via admin Revoke Session / password reset / block
+    if await is_user_session_revoked(user.id, token, db):
+        logging.warning(f"Authentication failed: Session revoked for user {email}.")
+        raise credentials_exception
+
+    # Block deactivated or suspended non-admin users immediately on active sessions
+    is_admin_user = user.email == settings.ADMIN_EMAIL or bool(getattr(user, "is_admin", False))
+    if not is_admin_user and (
+        not getattr(user, "is_active", True) or getattr(user, "is_suspended", False)
+    ):
+        logging.warning(f"Authentication failed: Inactive or suspended user {email}.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Inactive user: Account is suspended or deactivated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     return user
 

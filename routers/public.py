@@ -168,3 +168,8 @@ async def public_unauthorized():
 @public_router.get("/verify_email.html", response_class=FileResponse)
 async def public_verify_email():
     return get_html_response("verify_email.html")
+
+@public_router.get("/mfa-verify", response_class=FileResponse)
+@public_router.get("/mfa_verify.html", response_class=FileResponse)
+async def public_mfa_verify():
+    return get_html_response("mfa_verify.html")

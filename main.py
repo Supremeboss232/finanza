@@ -1397,6 +1397,44 @@ app.add_middleware(
 
 
 @app.middleware("http")
+async def maintenance_mode_middleware(request: Request, call_next):
+    """Enforce Admin Settings maintenance_mode for non-admin user traffic."""
+    path = request.url.path or ""
+    exempt_prefixes = (
+        "/user/admin", "/api/admin", "/api/v1/admin", "/api/v1/config",
+        "/auth", "/api/v1/auth", "/signin", "/logout", "/user/logout",
+        "/health", "/static", "/css", "/js", "/img", "/lib", "/admin_static",
+        "/favicon.ico", "/manifest.json", "/sw.js",
+    )
+    if not any(path.startswith(p) for p in exempt_prefixes):
+        try:
+            from admin_settings_service import AdminSettingsService
+            if AdminSettingsService._settings_cache.get("maintenance_mode", False):
+                msg = AdminSettingsService._settings_cache.get(
+                    "maintenance_message",
+                    "Finanza is currently undergoing scheduled maintenance. Please check back shortly.",
+                )
+                if path.startswith("/api/"):
+                    return JSONResponse(
+                        status_code=503,
+                        content={"success": False, "detail": msg, "maintenance_mode": True},
+                    )
+                from fastapi.responses import HTMLResponse
+                return HTMLResponse(
+                    status_code=503,
+                    content=f"<!DOCTYPE html><html><head><title>Scheduled Maintenance - Finanza</title></head>"
+                            f"<body style='font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f5f7fa;margin:0;'>"
+                            f"<div style='background:#fff;padding:2.5rem;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,0.08);max-width:480px;text-align:center;'>"
+                            f"<h2 style='color:#4f46e5;margin-top:0;'>Scheduled Maintenance</h2>"
+                            f"<p style='color:#374151;'>{msg}</p>"
+                            f"</div></body></html>",
+                )
+        except Exception:
+            pass
+    return await call_next(request)
+
+
+@app.middleware("http")
 
 async def rate_limit_middleware(request: Request, call_next):
 

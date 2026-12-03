@@ -468,6 +468,36 @@ async def get_bank_product_rates():
     }
 
 
+async def _record_ledger_entry(
+    db_session: SessionDep,
+    txn: Transaction,
+    user_id: int,
+    entry_type: str,
+    amount: Decimal,
+    description: str,
+    reference_number: Optional[str] = None,
+    source_user_id: Optional[int] = None,
+    destination_user_id: Optional[int] = None,
+):
+    """Write a posted Ledger row so BalanceServiceLedger stays in sync with Account.balance."""
+    from models import Ledger
+    await db_session.flush()
+    entry = Ledger(
+        user_id=user_id,
+        entry_type=entry_type,
+        amount=Decimal(str(round(float(amount), 2))),
+        transaction_id=txn.id,
+        source_user_id=source_user_id,
+        destination_user_id=destination_user_id,
+        description=description,
+        reference_number=reference_number,
+        status="posted",
+        posted_at=datetime.utcnow(),
+    )
+    db_session.add(entry)
+    return entry
+
+
 @router.post("/deposits/{deposit_id}/withdraw", response_model=dict)
 async def withdraw_from_deposit(
     deposit_id: int,
@@ -523,6 +553,16 @@ async def withdraw_from_deposit(
         kyc_status_at_time=current_user.kyc_status,
     )
     db_session.add(txn)
+    await _record_ledger_entry(
+        db_session,
+        txn=txn,
+        user_id=current_user.id,
+        entry_type="credit",
+        amount=txn.amount,
+        description=txn.description,
+        reference_number=txn.reference_number,
+        destination_user_id=current_user.id,
+    )
 
     await db_session.commit()
     await db_session.refresh(deposit)
@@ -640,6 +680,27 @@ async def approve_loan(
             kyc_status_at_time=borrower.kyc_status,
         )
         db_session.add(txn)
+        await _record_ledger_entry(
+            db_session,
+            txn=txn,
+            user_id=borrower.id,
+            entry_type="credit",
+            amount=txn.amount,
+            description=txn.description,
+            reference_number=txn.reference_number,
+            destination_user_id=borrower.id,
+        )
+        try:
+            from models import Notification as DBNotification
+            db_session.add(DBNotification(
+                user_id=borrower.id,
+                title="Loan Approved & Disbursed",
+                message=f"Your {loan.loan_type or 'loan'} (#{loan.id}) for ${float(loan.amount or 0):,.2f} has been approved and credited to account {acct.account_number}.",
+                notification_type="transaction",
+                is_read=False,
+            ))
+        except Exception:
+            pass
 
     await db_session.commit()
     await db_session.refresh(loan)
@@ -745,6 +806,27 @@ async def make_loan_payment(
         kyc_status_at_time=current_user.kyc_status,
     )
     db_session.add(txn)
+    await _record_ledger_entry(
+        db_session,
+        txn=txn,
+        user_id=current_user.id,
+        entry_type="debit",
+        amount=txn.amount,
+        description=txn.description,
+        reference_number=txn.reference_number,
+        source_user_id=current_user.id,
+    )
+    try:
+        from models import Notification as DBNotification
+        db_session.add(DBNotification(
+            user_id=current_user.id,
+            title="Loan Payment Processed",
+            message=f"Loan payment of ${amount:,.2f} for Loan #{loan.id} completed. Remaining balance: ${float(loan.remaining_balance or 0):,.2f}.",
+            notification_type="transaction",
+            is_read=False,
+        ))
+    except Exception:
+        pass
 
     await db_session.commit()
     await db_session.refresh(loan)
@@ -870,6 +952,19 @@ async def change_password(
 
     current_user.hashed_password = get_password_hash(new_password)
     db_session.add(current_user)
+    try:
+        from deps import revoke_all_user_sessions
+        from models import Notification as DBNotification
+        await revoke_all_user_sessions(db_session, current_user.id)
+        db_session.add(DBNotification(
+            user_id=current_user.id,
+            title="Security Alert: Password Changed",
+            message="Your account password was changed. All other active sessions have been signed out.",
+            notification_type="security",
+            is_read=False,
+        ))
+    except Exception:
+        pass
     await db_session.commit()
 
     return {"success": True, "message": "Password changed successfully"}
@@ -1307,7 +1402,11 @@ async def execute_user_transfer(
     Validates available balance, debits sender's Account, credits internal recipient if applicable,
     and records full Transaction audit trail.
     """
-    if getattr(current_user, "is_frozen", False) or not getattr(current_user, "is_active", True):
+    if (
+        getattr(current_user, "is_frozen", False)
+        or getattr(current_user, "is_suspended", False)
+        or not getattr(current_user, "is_active", True)
+    ):
         raise HTTPException(status_code=403, detail="Your account is currently restricted from outbound transfers.")
 
     amount = float(payload.get("amount") or 0)
@@ -1339,6 +1438,31 @@ async def execute_user_transfer(
         source_account = None
     if not source_account:
         source_account = await _get_or_create_primary_account(db_session, current_user)
+
+    # Enforce per-account frozen/restricted status and active AccountHold records
+    if (getattr(source_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Account {source_account.account_number} is currently {source_account.status} and cannot send transfers.",
+        )
+    try:
+        from models import AccountHold
+        hold_res = await db_session.execute(
+            select(AccountHold).where(
+                AccountHold.account_id == source_account.id,
+                AccountHold.released_at == None,
+            )
+        )
+        active_hold = hold_res.scalars().first()
+        if active_hold:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Outbound transfers are blocked due to an active account hold: {active_hold.reason}",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
 
     available = float(source_account.balance or 0)
     if available < total_debit:
@@ -1386,6 +1510,17 @@ async def execute_user_transfer(
         kyc_status_at_time=current_user.kyc_status,
     )
     db_session.add(sender_txn)
+    await _record_ledger_entry(
+        db_session,
+        txn=sender_txn,
+        user_id=current_user.id,
+        entry_type="debit",
+        amount=sender_txn.amount,
+        description=sender_txn.description,
+        reference_number=sender_txn.reference_number,
+        source_user_id=current_user.id,
+        destination_user_id=internal_recipient_user.id if internal_recipient_user else None,
+    )
 
     # Credit internal Finanza recipient atomically if matched
     if internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
@@ -1406,6 +1541,17 @@ async def execute_user_transfer(
             kyc_status_at_time=internal_recipient_user.kyc_status,
         )
         db_session.add(rec_txn)
+        await _record_ledger_entry(
+            db_session,
+            txn=rec_txn,
+            user_id=internal_recipient_user.id,
+            entry_type="credit",
+            amount=rec_txn.amount,
+            description=rec_txn.description,
+            reference_number=rec_txn.reference_number,
+            source_user_id=current_user.id,
+            destination_user_id=internal_recipient_user.id,
+        )
 
     # Optionally save recipient to UserSettings
     if save_recipient and recipient_name:
@@ -1421,16 +1567,50 @@ async def execute_user_transfer(
             current_user,
         )
 
+    # Push in-app notifications to sender and internal Finanza recipient
+    try:
+        from models import Notification as DBNotification
+        db_session.add(DBNotification(
+            user_id=current_user.id,
+            title="Transfer Sent",
+            message=f"${total_debit:,.2f} sent to {recipient_name} (Ref: {ref_num}).",
+            notification_type="transaction",
+            is_read=False,
+        ))
+        if internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
+            db_session.add(DBNotification(
+                user_id=internal_recipient_user.id,
+                title="Transfer Received",
+                message=f"You received ${amount:,.2f} from {current_user.full_name or current_user.email} (Ref: {ref_num}-CR).",
+                notification_type="transaction",
+                is_read=False,
+            ))
+    except Exception:
+        pass
+
     await db_session.commit()
     await db_session.refresh(sender_txn)
 
-    # Compute live FX corridor quote & 4-stage Payrail clearing trace for UI transparency
+    # Compute live FX corridor quote (preferring admin-configured ExchangeRate table over fallback)
     fx_rates_fallback = {
         "USD": 1.0, "EUR": 0.9245, "GBP": 0.7890, "NGN": 1585.50,
         "CAD": 1.3620, "CHF": 0.8815, "JPY": 154.80, "AUD": 1.5230,
         "ZAR": 18.450, "USDC": 1.0000,
     }
     fx_rate = fx_rates_fallback.get(currency, 1.0)
+    if currency != "USD":
+        try:
+            from models import ExchangeRate
+            rate_res = await db_session.execute(
+                select(ExchangeRate)
+                .where(ExchangeRate.from_currency == "USD", ExchangeRate.to_currency == currency)
+                .order_by(ExchangeRate.effective_date.desc())
+            )
+            db_rate = rate_res.scalars().first()
+            if db_rate and getattr(db_rate, "rate", None):
+                fx_rate = float(db_rate.rate)
+        except Exception:
+            pass
     converted_amount = round(amount * fx_rate, 2)
 
     # Cross-portal sync: populate BillPayment / CurrencyTransfer tables for Admin consoles
@@ -1834,6 +2014,16 @@ async def create_investment_endpoint(
         kyc_status_at_time=current_user.kyc_status,
     )
     db_session.add(txn)
+    await _record_ledger_entry(
+        db_session,
+        txn=txn,
+        user_id=current_user.id,
+        entry_type="debit",
+        amount=txn.amount,
+        description=txn.description,
+        reference_number=txn.reference_number,
+        source_user_id=current_user.id,
+    )
 
     await db_session.commit()
     await db_session.refresh(investment)
@@ -3044,8 +3234,22 @@ async def enable_user_two_factor(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Enable two-factor authentication for the current user."""
+    """Enable two-factor authentication (TOTP + backup codes) for the current user."""
+    from mfa_service import MFAService
+    from models import Notification as DBNotification
+    import hashlib
+
+    secret = getattr(current_user, "mfa_secret", None)
+    if not secret:
+        secret = MFAService.generate_secret()
+        current_user.mfa_secret = secret
+
+    backup_codes = MFAService.generate_backup_codes(8)
+    hashed_codes = [hashlib.sha256(c.encode()).hexdigest() for c in backup_codes]
+    current_user.mfa_backup_codes = ",".join(hashed_codes)
     current_user.mfa_enabled = True
+    current_user.mfa_enabled_at = datetime.utcnow()
+
     res = await db_session.execute(
         select(UserSettings).where(UserSettings.user_id == current_user.id)
     )
@@ -3054,8 +3258,36 @@ async def enable_user_two_factor(
         settings_obj.two_factor_enabled = True
     else:
         db_session.add(UserSettings(user_id=current_user.id, two_factor_enabled=True))
+
+    try:
+        db_session.add(DBNotification(
+            user_id=current_user.id,
+            title="Two-Factor Authentication Enabled",
+            message="2FA / MFA protection is now active on your account. Future logins will require verification.",
+            notification_type="security",
+            is_read=False,
+        ))
+    except Exception:
+        pass
+
     await db_session.commit()
-    return {"success": True, "two_factor_enabled": True, "message": "Two-factor authentication enabled"}
+
+    qr_code = None
+    provisioning_uri = MFAService.get_provisioning_uri(secret, current_user.email, app_name="Finanza Bank")
+    try:
+        qr_code = MFAService.generate_qr_code(provisioning_uri)
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "two_factor_enabled": True,
+        "secret": secret,
+        "provisioning_uri": provisioning_uri,
+        "qr_code": qr_code,
+        "backup_codes": backup_codes,
+        "message": "Two-factor authentication enabled. Scan the QR code or save your secret key and backup codes.",
+    }
 
 
 @router.post("/2fa/disable")

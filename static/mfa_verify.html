@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Multi-Factor Authentication - Finanza Digital Banking</title>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport">
+    <link href="/static/img/favicon.ico" rel="icon">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
+    <link href="/static/css/style.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+    <div class="container py-5">
+        <div class="row justify-content-center align-items-center" style="min-height: 82vh;">
+            <div class="col-lg-5 col-md-7">
+                <div class="card border-0 shadow-lg rounded-3 p-4">
+                    <div class="card-body">
+                        <div class="text-center mb-4">
+                            <div class="d-inline-flex align-items-center justify-content-center bg-primary bg-opacity-10 text-primary rounded-circle mb-3" style="width:64px;height:64px;">
+                                <i class="fas fa-shield-halved fa-2x"></i>
+                            </div>
+                            <h3 class="fw-bold text-primary mb-1">Two-Step Verification</h3>
+                            <p class="text-muted small mb-0" id="mfaUserSubtitle">Enter the 6-digit code from your authenticator app or use your Biometric Passkey.</p>
+                        </div>
+
+                        <div id="mfaAlert" class="alert d-none" role="alert"></div>
+
+                        <form id="mfaVerifyForm">
+                            <div class="mb-4">
+                                <label class="form-label fw-semibold" for="mfaCodeInput">Authenticator / Backup Code</label>
+                                <input type="text" class="form-control form-control-lg text-center fw-bold" id="mfaCodeInput" maxlength="12" placeholder="000000" style="letter-spacing: 5px;" required autofocus>
+                                <small class="text-muted d-block mt-1">Enter your 6-digit TOTP code or 8-character backup code.</small>
+                            </div>
+                            <button type="submit" class="btn btn-primary w-100 py-3 fw-semibold mb-3" id="mfaSubmitBtn">
+                                <i class="fas fa-lock-open me-2"></i>Verify &amp; Sign In
+                            </button>
+                        </form>
+
+                        <button type="button" class="btn btn-outline-primary w-100 py-2 fw-semibold" id="biometricVerifyBtn">
+                            <i class="fas fa-fingerprint me-2"></i>Verify with Biometric Passkey (FaceID / TouchID)
+                        </button>
+
+                        <div class="text-center mt-4 pt-3 border-top small">
+                            <a href="/signin" class="text-muted text-decoration-none"><i class="fas fa-arrow-left me-1"></i>Back to Sign In</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const alertBox = document.getElementById('mfaAlert');
+        const mfaToken = sessionStorage.getItem('mfa_token') || new URLSearchParams(window.location.search).get('mfa_token') || '';
+        const mfaEmail = sessionStorage.getItem('mfa_email') || new URLSearchParams(window.location.search).get('email') || '';
+
+        if (mfaEmail) {
+            document.getElementById('mfaUserSubtitle').textContent = `Verifying session for ${mfaEmail}`;
+        }
+
+        function showMsg(msg, type = 'danger') {
+            alertBox.className = `alert alert-${type}`;
+            alertBox.textContent = msg;
+            alertBox.classList.remove('d-none');
+        }
+
+        function finalizeLoginSession(data) {
+            if (data.access_token) {
+                localStorage.setItem('token', data.access_token);
+                localStorage.setItem('access_token', data.access_token);
+                localStorage.setItem('token_type', data.token_type || 'bearer');
+                document.cookie = 'access_token=' + encodeURIComponent(data.access_token) + '; path=/; max-age=1209600; SameSite=Lax';
+                document.cookie = 'token=' + encodeURIComponent(data.access_token) + '; path=/; max-age=1209600; SameSite=Lax';
+            }
+            if (data.email) localStorage.setItem('user_email', data.email);
+            if (data.user_id) localStorage.setItem('user_id', String(data.user_id));
+            if (data.full_name) localStorage.setItem('full_name', data.full_name);
+            localStorage.setItem('admin_role', data.admin_role || 'STANDARD');
+            localStorage.setItem('is_admin', data.is_admin ? 'true' : 'false');
+            sessionStorage.removeItem('mfa_token');
+            sessionStorage.removeItem('mfa_email');
+            window.location.href = data.redirect_url || (data.is_admin ? '/user/admin/dashboard' : '/user/dashboard');
+        }
+
+        document.getElementById('mfaVerifyForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const code = document.getElementById('mfaCodeInput').value.trim();
+            const btn = document.getElementById('mfaSubmitBtn');
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/v1/auth/mfa-verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ mfa_token: mfaToken, code, email: mfaEmail })
+                });
+                const data = await res.json();
+                if (res.ok && data.success) {
+                    showMsg('Verification successful! Redirecting...', 'success');
+                    finalizeLoginSession(data);
+                } else {
+                    showMsg(data.detail || 'Invalid verification code.');
+                }
+            } catch (err) {
+                showMsg('Verification request failed. Please try again.');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        function b64urlToBuf(b64url) {
+            const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+            const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes.buffer;
+        }
+
+        function bufToB64url(buf) {
+            const bytes = new Uint8Array(buf);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+
+        document.getElementById('biometricVerifyBtn').addEventListener('click', async () => {
+            if (!window.PublicKeyCredential || !navigator.credentials) {
+                showMsg('This browser/device does not support native WebAuthn biometrics or screen lock.', 'warning');
+                return;
+            }
+            const btn = document.getElementById('biometricVerifyBtn');
+            btn.disabled = true;
+            try {
+                const available = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+                if (!available) {
+                    showMsg('No device biometric sensor (Fingerprint / Face Unlock) or OS screen lock authenticator is configured on this device.', 'warning');
+                    return;
+                }
+                const optRes = await fetch('/api/v1/auth/biometric/login/options', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: mfaEmail, mfa_token: mfaToken })
+                });
+                const opts = await optRes.json();
+                if (!optRes.ok) {
+                    showMsg(opts.detail || 'No biometric passkey enrolled for this account.', 'warning');
+                    return;
+                }
+
+                // Trigger native OS biometric / screenlock prompt (Fingerprint, Face ID, Touch ID, Windows Hello, Device PIN)
+                const assertion = await navigator.credentials.get({
+                    publicKey: {
+                        challenge: b64urlToBuf(opts.challenge),
+                        rpId: opts.rpId,
+                        timeout: opts.timeout || 60000,
+                        userVerification: 'required',
+                        allowCredentials: (opts.allowCredentials || []).map(c => ({
+                            type: c.type || 'public-key',
+                            id: b64urlToBuf(c.id),
+                            transports: c.transports || ['internal']
+                        }))
+                    }
+                });
+
+                const verRes = await fetch('/api/v1/auth/biometric/login/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        email: mfaEmail,
+                        mfa_token: mfaToken,
+                        credential_id: bufToB64url(assertion.rawId),
+                        clientDataJSON: bufToB64url(assertion.response.clientDataJSON),
+                        authenticatorData: bufToB64url(assertion.response.authenticatorData),
+                        signature: bufToB64url(assertion.response.signature)
+                    })
+                });
+                const verData = await verRes.json();
+                if (verRes.ok && verData.success) {
+                    showMsg('Device biometric verified! Redirecting...', 'success');
+                    finalizeLoginSession(verData);
+                } else {
+                    showMsg(verData.detail || 'Biometric verification failed.');
+                }
+            } catch (err) {
+                if (err && err.name === 'NotAllowedError') {
+                    showMsg('Biometric / screen lock prompt was cancelled or timed out.', 'warning');
+                } else {
+                    showMsg('Biometric authentication error: ' + (err.message || 'Unknown error'));
+                }
+            } finally {
+                btn.disabled = false;
+            }
+        });
+    </script>
+</body>
+</html>

@@ -41,12 +41,15 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     import uuid
     
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(minutes=15))
-    
-    # Add JTI (JWT ID) for token revocation tracking
+    now_utc = datetime.now(timezone.utc)
+    expire = now_utc + (expires_delta or timedelta(minutes=15))
+
+    # Add JTI (JWT ID) and IAT (Issued At) for token & user-level session revocation tracking
     if "jti" not in to_encode:
         to_encode["jti"] = str(uuid.uuid4())
-    
+    if "iat" not in to_encode:
+        to_encode["iat"] = int(now_utc.timestamp())
+
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt

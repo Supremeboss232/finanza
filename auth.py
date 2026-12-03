@@ -98,18 +98,21 @@ async def login_for_access_token(
         # Refresh the user object from the database to ensure is_admin is properly set
         await db_session.refresh(user)
     
-    # --- Refresh admin status from database ---
-    # Always refresh the user's is_admin status from the database to reflect any changes
-    # made by admins in the admin panel (e.g., promoting/demoting users)
+    # Refresh user status from database before issuing session
     await db_session.refresh(user)
+
+    # Block suspended or deactivated non-admin users from logging in
+    is_admin = user.email == settings.ADMIN_EMAIL or bool(user.is_admin)
+    if not is_admin and (not getattr(user, "is_active", True) or getattr(user, "is_suspended", False)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been suspended or deactivated. Please contact support.",
+        )
 
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = auth_utils.create_access_token(
         data={"sub": user.email}, expires_delta=access_token_expires
     )
-
-    # Determine if admin
-    is_admin = user.email == settings.ADMIN_EMAIL or user.is_admin
     
     # UNIFIED REDIRECT: Both users and admins go to /user/dashboard
     # The /user/dashboard route checks is_admin and serves appropriate content (no 302 redirect)
@@ -151,6 +154,7 @@ async def login_for_access_token(
         key="access_token",
         value=access_token,
         httponly=False,  # Allow JavaScript to read and backup token to localStorage
+        secure=str(getattr(settings, "ENVIRONMENT", "development")).lower() == "production",
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         samesite="Lax",
         path="/",
@@ -174,6 +178,19 @@ async def register_user(
     user: UserCreate,
     db_session: SessionDep
 ):
+    # Enforce Admin Settings allow_signups flag
+    try:
+        from admin_settings_service import AdminSettingsService
+        if not await AdminSettingsService.get_setting(db_session, "allow_signups", True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="New user registrations are currently disabled by administrator."
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
     # Validate password
     if len(user.password) < 8:
         raise HTTPException(

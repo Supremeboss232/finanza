@@ -1307,13 +1307,15 @@
             state.token = state.token || "cookie-session";
 
             try {
-                await loadComplianceMetrics();
-                await loadChartData();
-                await loadDelinquencies(1);
-                await loadCollectionsActivity();
-                await loadAccountHolds();
-                await loadForbearancePlans();
-                await loadChargeoffs();
+                await Promise.allSettled([
+                    loadComplianceMetrics(),
+                    loadChartData(),
+                    loadDelinquencies(1),
+                    loadCollectionsActivity(),
+                    loadAccountHolds(),
+                    loadForbearancePlans(),
+                    loadChargeoffs()
+                ]);
 
                 await logAuditEvent('dashboard_loaded', 'dashboard');
                 showToast('Lending Compliance dashboard loaded', 'success');

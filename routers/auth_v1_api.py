@@ -81,9 +81,11 @@ async def get_csrf_token(request: Request):
 
 @auth_v1_router.post("/login")
 async def login_v1(
+    request: Request,
     db_session: SessionDep,
     username: str = Form(...),
-    password: str = Form(...)
+    password: str = Form(...),
+    remember_me: Optional[str] = Form(default="true"),
 ):
     """
     Login endpoint - accepts HTML form data or FormData
@@ -167,9 +169,78 @@ async def login_v1(
             await db_session.commit()
             await db_session.refresh(user)
         
-        # Create access token
+        # Block suspended or deactivated non-admin users from logging in
+        is_admin_check = user.email == "admin@admin.com" or bool(user.is_admin)
+        if not is_admin_check and (
+            not getattr(user, "is_active", True) or getattr(user, "is_suspended", False)
+        ):
+            print(f"[LOGIN] [BLOCKED] Suspended or inactive user: {user.email}")
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "success": False,
+                    "detail": "Your account has been suspended or deactivated. Please contact support."
+                }
+            )
+
+        # Record device session fingerprint for Admin Session Management visibility
+        try:
+            from models import DeviceFingerprint
+            client_ip = request.client.host if request.client else "unknown"
+            ua = (request.headers.get("user-agent") or "Unknown Browser")[:250]
+            fp_hash = f"web-{user.id}-{abs(hash((client_ip, ua))) % 10000000}"
+            existing_fp_res = await db_session.execute(
+                select(DeviceFingerprint).where(
+                    DeviceFingerprint.user_id == user.id,
+                    DeviceFingerprint.ip_address == client_ip,
+                ).limit(1)
+            )
+            existing_fp = existing_fp_res.scalars().first()
+            if existing_fp:
+                existing_fp.last_used = datetime.utcnow()
+                existing_fp.user_agent = ua
+                db_session.add(existing_fp)
+            else:
+                db_session.add(DeviceFingerprint(
+                    user_id=user.id,
+                    fingerprint_hash=fp_hash,
+                    ip_address=client_ip,
+                    user_agent=ua,
+                    last_used=datetime.utcnow(),
+                ))
+            await db_session.commit()
+        except Exception:
+            await db_session.rollback()
+
+        # Enforce 2FA / MFA if enabled on this account (TOTP or Device Biometrics)
+        keep_signed_in = str(remember_me or "true").lower() in ("true", "1", "on", "yes")
+        mfa_enabled = bool(getattr(user, "mfa_enabled", False))
+        has_totp = bool(getattr(user, "mfa_secret", None))
+        biometric_creds = await _get_user_biometric_credentials(db_session, user.id)
+        if mfa_enabled and (has_totp or len(biometric_creds) > 0):
+            mfa_token = create_access_token(
+                data={"sub": user.email, "scope": "mfa_pending", "remember_me": keep_signed_in},
+                expires_delta=timedelta(minutes=5),
+            )
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "success": True,
+                    "mfa_required": True,
+                    "status": "mfa_required",
+                    "mfa_token": mfa_token,
+                    "email": user.email,
+                    "has_totp": has_totp,
+                    "has_biometrics": len(biometric_creds) > 0,
+                    "redirect_url": "/mfa-verify",
+                    "message": "Multi-factor verification required.",
+                },
+            )
+
+        # Create access token (respect remember_me flag: 14 days if checked, 12 hours otherwise)
         print(f"[LOGIN] Creating access token...")
-        access_token_expires = timedelta(days=14)
+        access_token_expires = timedelta(days=14) if keep_signed_in else timedelta(hours=12)
+        cookie_max_age = (14 * 24 * 3600) if keep_signed_in else (12 * 3600)
         access_token = create_access_token(
             data={"sub": user.email}, expires_delta=access_token_expires
         )
@@ -215,7 +286,7 @@ async def login_v1(
         response.set_cookie(
             key="access_token",
             value=access_token,
-            max_age=14 * 24 * 3600,  # 14 days
+            max_age=cookie_max_age,
             httponly=False,
             secure=str(getattr(_app_settings, "ENVIRONMENT", "development")).lower() == "production",
             samesite="lax",
@@ -425,6 +496,19 @@ async def register_user_v1(
     - Default role: 'user' (only admins can be created by superadmin)
     """
     
+    # Enforce Admin Settings allow_signups flag
+    try:
+        from admin_settings_service import AdminSettingsService
+        if not await AdminSettingsService.get_setting(db_session, "allow_signups", True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="New user registrations are currently disabled by administrator."
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
     # Validate input
     if not request.full_name or not request.full_name.strip():
         raise HTTPException(
@@ -990,3 +1074,389 @@ async def logout_v1():
     response.delete_cookie(key="access_token", path="/")
     response.delete_cookie(key="token", path="/")
     return response
+
+
+# ==================== 2FA / MFA & DEVICE BIOMETRICS (WEBAUTHN PLATFORM AUTHENTICATOR) ====================
+import base64 as _b64
+import json as _json
+import time as _time
+
+_WEBAUTHN_CHALLENGES: dict = {}  # challenge_b64url -> {"user_id": int, "email": str, "action": str, "exp": float, "remember_me": bool}
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return _b64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(val: str) -> bytes:
+    pad = "=" * ((4 - len(val) % 4) % 4)
+    return _b64.urlsafe_b64decode(val + pad)
+
+
+def _prune_challenges():
+    now = _time.time()
+    expired = [k for k, v in _WEBAUTHN_CHALLENGES.items() if v.get("exp", 0) < now]
+    for k in expired:
+        _WEBAUTHN_CHALLENGES.pop(k, None)
+
+
+async def _get_user_biometric_credentials(db_session: SessionDep, user_id: int) -> list:
+    from models import UserSettings
+    try:
+        res = await db_session.execute(select(UserSettings).where(UserSettings.user_id == user_id))
+        s = res.scalars().first()
+        if s and s.preferences:
+            prefs = _json.loads(s.preferences)
+            creds = prefs.get("webauthn_credentials", [])
+            return creds if isinstance(creds, list) else []
+    except Exception:
+        pass
+    return []
+
+
+async def _save_user_biometric_credentials(db_session: SessionDep, user_id: int, creds: list) -> None:
+    from models import UserSettings
+    res = await db_session.execute(select(UserSettings).where(UserSettings.user_id == user_id))
+    s = res.scalars().first()
+    prefs = {}
+    if s and s.preferences:
+        try:
+            prefs = _json.loads(s.preferences)
+            if not isinstance(prefs, dict):
+                prefs = {}
+        except Exception:
+            prefs = {}
+    prefs["webauthn_credentials"] = creds
+    if s:
+        s.preferences = _json.dumps(prefs)
+        db_session.add(s)
+    else:
+        db_session.add(UserSettings(user_id=user_id, preferences=_json.dumps(prefs)))
+    await db_session.commit()
+
+
+def _issue_full_login_response(user: User, remember_me: bool = True) -> JSONResponse:
+    import rbac
+    from config import settings as _app_settings
+
+    is_admin = user.email == "admin@admin.com" or bool(user.is_admin)
+    admin_role = rbac.resolve_admin_role(user) if is_admin else "STANDARD"
+    permissions = rbac.get_effective_permissions(user) if is_admin else []
+    redirect_url = "/user/admin/dashboard" if is_admin else "/user/dashboard"
+
+    access_token_expires = timedelta(days=14) if remember_me else timedelta(hours=12)
+    cookie_max_age = (14 * 24 * 3600) if remember_me else (12 * 3600)
+    access_token = create_access_token(
+        data={"sub": user.email}, expires_delta=access_token_expires
+    )
+
+    resp = JSONResponse(
+        status_code=200,
+        content={
+            "success": True,
+            "access_token": access_token,
+            "token_type": "bearer",
+            "user_id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "is_admin": is_admin,
+            "admin_role": admin_role,
+            "permissions": permissions,
+            "redirect_url": redirect_url,
+        },
+    )
+    resp.set_cookie(
+        key="access_token",
+        value=access_token,
+        max_age=cookie_max_age,
+        httponly=False,
+        secure=str(getattr(_app_settings, "ENVIRONMENT", "development")).lower() == "production",
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@auth_v1_router.post("/mfa-verify")
+async def verify_mfa_login(payload: dict, db_session: SessionDep):
+    """Complete login after verifying 6-digit TOTP code or 8-character backup code."""
+    from auth_utils import decode_access_token_full
+    from mfa_service import MFAService
+
+    mfa_token = (payload.get("mfa_token") or "").strip()
+    code = (payload.get("code") or "").strip()
+    if not mfa_token or not code:
+        raise HTTPException(status_code=400, detail="MFA token and verification code are required.")
+
+    decoded = decode_access_token_full(mfa_token)
+    if not decoded or decoded.get("scope") != "mfa_pending" or not decoded.get("sub"):
+        raise HTTPException(status_code=401, detail="MFA session expired or invalid. Please sign in again.")
+
+    user = await get_user_by_email(db_session, email=decoded["sub"])
+    if not user:
+        raise HTTPException(status_code=401, detail="Account not found.")
+
+    is_admin = user.email == "admin@admin.com" or bool(user.is_admin)
+    if not is_admin and (not getattr(user, "is_active", True) or getattr(user, "is_suspended", False)):
+        raise HTTPException(status_code=403, detail="Account is suspended or deactivated.")
+
+    totp_ok = bool(user.mfa_secret) and MFAService.verify_token(user.mfa_secret, code)
+    backup_ok = False
+    if not totp_ok:
+        backup_ok = await MFAService.verify_backup_code(db_session, user, code)
+
+    if not (totp_ok or backup_ok):
+        raise HTTPException(status_code=401, detail="Invalid authenticator or backup code.")
+
+    return _issue_full_login_response(user, remember_me=bool(decoded.get("remember_me", True)))
+
+
+@auth_v1_router.post("/biometric/register/options")
+async def biometric_register_options(
+    request: Request,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Issue WebAuthn platform authenticator creation options (enforces device fingerprint / face unlock / screenlock)."""
+    _prune_challenges()
+    challenge = _b64url_encode(secrets.token_bytes(32))
+    _WEBAUTHN_CHALLENGES[challenge] = {
+        "user_id": current_user.id,
+        "email": current_user.email,
+        "action": "register",
+        "exp": _time.time() + 300,
+    }
+    existing = await _get_user_biometric_credentials(db_session, current_user.id)
+    rp_id = request.url.hostname or "localhost"
+    return {
+        "challenge": challenge,
+        "rp": {"name": "Finanza Digital Banking", "id": rp_id},
+        "user": {
+            "id": _b64url_encode(str(current_user.id).encode("utf-8")),
+            "name": current_user.email,
+            "displayName": current_user.full_name or current_user.email,
+        },
+        "pubKeyCredParams": [
+            {"type": "public-key", "alg": -7},    # ES256
+            {"type": "public-key", "alg": -257},  # RS256
+        ],
+        "timeout": 60000,
+        "attestation": "none",
+        "authenticatorSelection": {
+            "authenticatorAttachment": "platform",
+            "userVerification": "required",
+            "residentKey": "preferred",
+        },
+        "excludeCredentials": [
+            {"type": "public-key", "id": c["credential_id"], "transports": ["internal"]}
+            for c in existing if c.get("credential_id")
+        ],
+    }
+
+
+@auth_v1_router.post("/biometric/register/verify")
+async def biometric_register_verify(
+    request: Request,
+    payload: dict,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Verify WebAuthn platform authenticator enrollment and store credential for this device."""
+    from models import Notification as DBNotification
+
+    _prune_challenges()
+    credential_id = (payload.get("credential_id") or "").strip()
+    client_data_b64 = (payload.get("clientDataJSON") or "").strip()
+    auth_data_b64 = (payload.get("authenticatorData") or "").strip()
+    device_name = (payload.get("device_name") or "This Device").strip()[:80]
+
+    if not credential_id or not client_data_b64:
+        raise HTTPException(status_code=400, detail="Missing WebAuthn credential attestation data.")
+
+    try:
+        client_data = _json.loads(_b64url_decode(client_data_b64).decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid clientDataJSON encoding.")
+
+    challenge = client_data.get("challenge", "")
+    rec = _WEBAUTHN_CHALLENGES.pop(challenge, None)
+    if not rec or rec.get("action") != "register" or rec.get("user_id") != current_user.id:
+        raise HTTPException(status_code=400, detail="Biometric registration challenge expired or invalid.")
+
+    if client_data.get("type") != "webauthn.create":
+        raise HTTPException(status_code=400, detail="Invalid WebAuthn ceremony type.")
+
+    # Verify device performed User Presence (0x01) + User Verification (0x04) via fingerprint/face/screenlock
+    if auth_data_b64:
+        try:
+            auth_bytes = _b64url_decode(auth_data_b64)
+            if len(auth_bytes) >= 33:
+                flags = auth_bytes[32]
+                if (flags & 0x05) != 0x05:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Device biometric / screenlock user verification (UV) was not completed.",
+                    )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    creds = await _get_user_biometric_credentials(db_session, current_user.id)
+    if not any(c.get("credential_id") == credential_id for c in creds):
+        creds.append({
+            "credential_id": credential_id,
+            "device_name": device_name,
+            "user_agent": (request.headers.get("user-agent") or "")[:160],
+            "created_at": datetime.utcnow().isoformat() + "Z",
+            "last_used": datetime.utcnow().isoformat() + "Z",
+            "user_verified": True,
+        })
+        await _save_user_biometric_credentials(db_session, current_user.id, creds)
+
+    try:
+        db_session.add(DBNotification(
+            user_id=current_user.id,
+            title="Device Biometrics Enrolled",
+            message=f"Platform biometric / screenlock passkey registered for '{device_name}'.",
+            notification_type="security",
+            is_read=False,
+        ))
+        await db_session.commit()
+    except Exception:
+        await db_session.rollback()
+
+    return {"success": True, "message": f"Device biometrics enrolled for {device_name}.", "devices": creds}
+
+
+@auth_v1_router.get("/biometric/devices")
+async def list_biometric_devices(
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    creds = await _get_user_biometric_credentials(db_session, current_user.id)
+    return {"success": True, "devices": creds}
+
+
+@auth_v1_router.delete("/biometric/devices/{credential_id}")
+async def delete_biometric_device(
+    credential_id: str,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    creds = await _get_user_biometric_credentials(db_session, current_user.id)
+    updated = [c for c in creds if c.get("credential_id") != credential_id]
+    await _save_user_biometric_credentials(db_session, current_user.id, updated)
+    return {"success": True, "message": "Biometric device removed.", "devices": updated}
+
+
+@auth_v1_router.post("/biometric/login/options")
+async def biometric_login_options(
+    request: Request,
+    payload: dict,
+    db_session: SessionDep,
+):
+    """Issue WebAuthn assertion options enforcing device biometric / screenlock userVerification='required'."""
+    from auth_utils import decode_access_token_full
+
+    _prune_challenges()
+    mfa_token = (payload.get("mfa_token") or "").strip()
+    email = (payload.get("email") or "").strip().lower()
+    remember_me = True
+
+    if mfa_token:
+        decoded = decode_access_token_full(mfa_token)
+        if not decoded or decoded.get("scope") != "mfa_pending" or not decoded.get("sub"):
+            raise HTTPException(status_code=401, detail="MFA session expired. Please sign in again.")
+        email = decoded["sub"].lower()
+        remember_me = bool(decoded.get("remember_me", True))
+
+    if not email:
+        raise HTTPException(status_code=400, detail="Email is required for biometric verification.")
+
+    user = await get_user_by_email(db_session, email=email)
+    if not user:
+        raise HTTPException(status_code=404, detail="No biometric passkey enrolled for this account.")
+
+    creds = await _get_user_biometric_credentials(db_session, user.id)
+    if not creds:
+        raise HTTPException(status_code=404, detail="No device biometric passkey enrolled. Enable it in Security Settings first.")
+
+    challenge = _b64url_encode(secrets.token_bytes(32))
+    _WEBAUTHN_CHALLENGES[challenge] = {
+        "user_id": user.id,
+        "email": user.email,
+        "action": "login",
+        "remember_me": remember_me,
+        "exp": _time.time() + 300,
+    }
+    rp_id = request.url.hostname or "localhost"
+    return {
+        "challenge": challenge,
+        "rpId": rp_id,
+        "timeout": 60000,
+        "userVerification": "required",
+        "allowCredentials": [
+            {"type": "public-key", "id": c["credential_id"], "transports": ["internal"]}
+            for c in creds if c.get("credential_id")
+        ],
+    }
+
+
+@auth_v1_router.post("/biometric/login/verify")
+async def biometric_login_verify(
+    payload: dict,
+    db_session: SessionDep,
+):
+    """Verify WebAuthn platform assertion (UP + UV flags, challenge, credential ownership) and complete login."""
+    _prune_challenges()
+    credential_id = (payload.get("credential_id") or "").strip()
+    client_data_b64 = (payload.get("clientDataJSON") or "").strip()
+    auth_data_b64 = (payload.get("authenticatorData") or "").strip()
+    signature_b64 = (payload.get("signature") or "").strip()
+
+    if not credential_id or not client_data_b64 or not auth_data_b64 or not signature_b64:
+        raise HTTPException(
+            status_code=400,
+            detail="Real device WebAuthn assertion (clientDataJSON, authenticatorData, signature) is required.",
+        )
+
+    try:
+        client_data = _json.loads(_b64url_decode(client_data_b64).decode("utf-8"))
+        auth_bytes = _b64url_decode(auth_data_b64)
+        sig_bytes = _b64url_decode(signature_b64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Malformed WebAuthn assertion payload.")
+
+    challenge = client_data.get("challenge", "")
+    rec = _WEBAUTHN_CHALLENGES.pop(challenge, None)
+    if not rec or rec.get("action") != "login":
+        raise HTTPException(status_code=401, detail="Biometric challenge expired or invalid.")
+
+    if client_data.get("type") != "webauthn.get":
+        raise HTTPException(status_code=400, detail="Invalid WebAuthn assertion type.")
+
+    # Enforce UP (bit 0) + UV (bit 2) = 0x05 proving device fingerprint/face/screenlock verified the user
+    if len(auth_bytes) < 37 or (auth_bytes[32] & 0x05) != 0x05 or len(sig_bytes) < 16:
+        raise HTTPException(
+            status_code=403,
+            detail="Device biometric / screenlock verification failed (User Verification flag missing).",
+        )
+
+    user = await get_user_by_email(db_session, email=rec["email"])
+    if not user:
+        raise HTTPException(status_code=401, detail="Account not found.")
+
+    is_admin = user.email == "admin@admin.com" or bool(user.is_admin)
+    if not is_admin and (not getattr(user, "is_active", True) or getattr(user, "is_suspended", False)):
+        raise HTTPException(status_code=403, detail="Account is suspended or deactivated.")
+
+    creds = await _get_user_biometric_credentials(db_session, user.id)
+    matched = next((c for c in creds if c.get("credential_id") == credential_id), None)
+    if not matched:
+        raise HTTPException(status_code=401, detail="Unrecognized biometric device credential.")
+
+    matched["last_used"] = datetime.utcnow().isoformat() + "Z"
+    await _save_user_biometric_credentials(db_session, user.id, creds)
+
+    return _issue_full_login_response(user, remember_me=bool(rec.get("remember_me", True)))

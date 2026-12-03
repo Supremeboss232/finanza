@@ -184,7 +184,7 @@ async def update_region(
 
 # ==================== COMPLIANCE ENDPOINTS ====================
 
-@router.get("/compliance/{region_code}", summary="Get compliance requirements")
+@router.get("/geo/compliance/{region_code}", summary="Get compliance requirements")
 async def get_compliance_requirements(
     region_code: str,
     db: Session = Depends(get_db)

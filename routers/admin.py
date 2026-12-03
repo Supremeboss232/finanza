@@ -2346,11 +2346,22 @@ async def reset_user_password(
         
         # Hash the password (admin never sees plaintext)
         user.hashed_password = get_password_hash(new_password)
-        
-        # RULE: Force password change on next login
-        # (This would require a new column in User model - optional for now)
-        # user.force_password_change = True
-        
+
+        # Invalidate all existing sessions for this user and send security alert
+        try:
+            from deps import revoke_all_user_sessions
+            from models import Notification as DBNotification
+            await revoke_all_user_sessions(db_session, user_id)
+            db_session.add(DBNotification(
+                user_id=user_id,
+                title="Security Alert: Password Reset by Administrator",
+                message=f"Your password was reset by an administrator ({reason}). All prior sessions have been signed out.",
+                notification_type="security",
+                is_read=False,
+            ))
+        except Exception:
+            pass
+
         await db_session.commit()
         
         # LOG THE ACTION: Create audit trail

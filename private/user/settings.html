@@ -63,6 +63,31 @@
                             Disable 2FA
                         </button>
                     </div>
+                    <div id="totpSetupBox" class="mt-3 p-3 bg-light rounded border d-none">
+                        <div class="fw-semibold small mb-2"><i class="fas fa-qrcode me-1 text-primary"></i> Scan with Authenticator App (Google Authenticator / Authy)</div>
+                        <div id="totpQrWrap" class="mb-2"></div>
+                        <div class="small mb-2">Secret Key: <code id="totpSecretText"></code></div>
+                        <div class="small text-muted">Backup Codes (save securely): <div id="totpBackupCodes" class="mt-1 d-flex flex-wrap gap-1"></div></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Device Biometrics & Screen Lock (WebAuthn Platform Authenticator) -->
+            <div class="fb-card mb-4">
+                <div class="fb-card-header">
+                    <h2 class="fb-card-title"><i class="fas fa-fingerprint text-primary"></i> Device Biometrics &amp; Screen Lock</h2>
+                    <span class="fb-badge fb-badge-info" id="biometricStatusBadge">Checking device...</span>
+                </div>
+                <div class="fb-card-body">
+                    <p class="small text-muted mb-3">
+                        Uses your device's native security (Fingerprint, Face Unlock / Face ID, Touch ID, Windows Hello, or OS Screen Lock) via WebAuthn Platform Authenticator.
+                    </p>
+                    <div class="mb-3">
+                        <button type="button" class="btn btn-primary btn-sm" id="enrollBiometricBtn" onclick="enrollDeviceBiometrics()">
+                            <i class="fas fa-fingerprint me-1"></i> Register This Device's Biometrics / Screen Lock
+                        </button>
+                    </div>
+                    <div id="biometricDevicesList" class="small text-muted">Loading enrolled devices...</div>
                 </div>
             </div>
 
@@ -202,9 +227,144 @@ async function toggleTwoFactor(enable) {
         const url = enable ? '/api/user/2fa/enable' : '/api/user/2fa/disable';
         const res = await FinanzaShell.api(url, { method: 'POST' });
         FinanzaShell.toast(res.message || '2FA updated!', 'success');
+        const box = document.getElementById('totpSetupBox');
+        if (enable && res && res.secret && box) {
+            box.classList.remove('d-none');
+            document.getElementById('totpSecretText').textContent = res.secret;
+            const qrWrap = document.getElementById('totpQrWrap');
+            qrWrap.innerHTML = res.qr_code
+                ? `<img src="${res.qr_code}" alt="2FA QR Code" style="max-width:160px;border:1px solid #e5e7eb;border-radius:6px;padding:4px;background:#fff;">`
+                : '';
+            const codesWrap = document.getElementById('totpBackupCodes');
+            codesWrap.innerHTML = (res.backup_codes || []).map(c => `<code class="px-2 py-1 bg-white border rounded">${c}</code>`).join('');
+        } else if (!enable && box) {
+            box.classList.add('d-none');
+        }
         await loadSecuritySettings();
     } catch (err) {
         FinanzaShell.toast(err.message, 'error');
+    }
+}
+
+function _b64urlToBuf(b64url) {
+    const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+    const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+}
+
+function _bufToB64url(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function loadBiometricDevices() {
+    const badge = document.getElementById('biometricStatusBadge');
+    const listEl = document.getElementById('biometricDevicesList');
+    const enrollBtn = document.getElementById('enrollBiometricBtn');
+    let supported = false;
+    try {
+        supported = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+    } catch (_) { supported = false; }
+
+    if (badge) {
+        badge.textContent = supported ? 'Device Biometrics Ready' : 'No Platform Sensor';
+        badge.className = supported ? 'fb-badge fb-badge-success' : 'fb-badge fb-badge-warning';
+    }
+    if (enrollBtn && !supported) {
+        enrollBtn.title = 'This device/browser does not expose a platform biometric or OS screenlock authenticator.';
+    }
+
+    try {
+        const res = await FinanzaShell.api('/api/v1/auth/biometric/devices');
+        const devices = (res && res.devices) || [];
+        if (!devices.length) {
+            listEl.innerHTML = '<span class="text-muted">No biometric devices enrolled yet.</span>';
+            return;
+        }
+        listEl.innerHTML = devices.map(d => `
+            <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
+                <div>
+                    <div class="fw-semibold text-dark"><i class="fas fa-mobile-screen-button me-1 text-primary"></i> ${FinanzaShell.escapeHtml ? FinanzaShell.escapeHtml(d.device_name || 'Enrolled Device') : (d.device_name || 'Enrolled Device')}</div>
+                    <div class="text-muted" style="font-size:0.75rem;">Added: ${d.created_at ? new Date(d.created_at).toLocaleDateString() : 'N/A'}</div>
+                </div>
+                <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeBiometricDevice('${encodeURIComponent(d.credential_id)}')">Remove</button>
+            </div>
+        `).join('');
+    } catch (err) {
+        listEl.innerHTML = '<span class="text-muted">Unable to load enrolled biometric devices.</span>';
+    }
+}
+
+async function enrollDeviceBiometrics() {
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+        FinanzaShell.toast('This browser does not support WebAuthn device biometrics.', 'warning');
+        return;
+    }
+    const available = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false);
+    if (!available) {
+        FinanzaShell.toast('No device fingerprint, face unlock, or OS screen lock authenticator detected on this device.', 'warning');
+        return;
+    }
+    try {
+        const opts = await FinanzaShell.api('/api/v1/auth/biometric/register/options', { method: 'POST' });
+        const cred = await navigator.credentials.create({
+            publicKey: {
+                challenge: _b64urlToBuf(opts.challenge),
+                rp: opts.rp,
+                user: {
+                    id: _b64urlToBuf(opts.user.id),
+                    name: opts.user.name,
+                    displayName: opts.user.displayName
+                },
+                pubKeyCredParams: opts.pubKeyCredParams,
+                timeout: opts.timeout || 60000,
+                attestation: opts.attestation || 'none',
+                authenticatorSelection: {
+                    authenticatorAttachment: 'platform',
+                    userVerification: 'required',
+                    residentKey: 'preferred'
+                },
+                excludeCredentials: (opts.excludeCredentials || []).map(c => ({
+                    type: c.type || 'public-key',
+                    id: _b64urlToBuf(c.id),
+                    transports: c.transports || ['internal']
+                }))
+            }
+        });
+        const authData = cred.response.getAuthenticatorData ? _bufToB64url(cred.response.getAuthenticatorData()) : '';
+        const deviceName = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || 'This Device';
+        const res = await FinanzaShell.api('/api/v1/auth/biometric/register/verify', {
+            method: 'POST',
+            body: {
+                credential_id: _bufToB64url(cred.rawId),
+                clientDataJSON: _bufToB64url(cred.response.clientDataJSON),
+                authenticatorData: authData,
+                device_name: deviceName
+            }
+        });
+        FinanzaShell.toast(res.message || 'Device biometrics enrolled!', 'success');
+        await loadBiometricDevices();
+    } catch (err) {
+        if (err && err.name === 'NotAllowedError') {
+            FinanzaShell.toast('Biometric / screen lock verification was cancelled.', 'warning');
+        } else {
+            FinanzaShell.toast(err.message || 'Failed to enroll device biometrics.', 'error');
+        }
+    }
+}
+
+async function removeBiometricDevice(encodedCredId) {
+    try {
+        await FinanzaShell.api(`/api/v1/auth/biometric/devices/${encodedCredId}`, { method: 'DELETE' });
+        FinanzaShell.toast('Biometric device removed.', 'info');
+        await loadBiometricDevices();
+    } catch (err) {
+        FinanzaShell.toast(err.message || 'Failed to remove device.', 'error');
     }
 }
 
@@ -260,7 +420,10 @@ document.getElementById('closeAccountForm').addEventListener('submit', async (e)
     }
 });
 
-document.addEventListener('DOMContentLoaded', loadSecuritySettings);
+document.addEventListener('DOMContentLoaded', () => {
+    loadSecuritySettings();
+    loadBiometricDevices();
+});
 </script>
 </body>
 </html>

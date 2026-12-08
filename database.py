@@ -78,15 +78,29 @@ if "postgresql" in SQLALCHEMY_DATABASE_URL:
 
     if _ssl_required:
         ca_cert = getattr(settings, "DB_SSL_CA_CERT", None)
+        ssl_verify_full = bool(
+            parts.query and any(
+                k == "sslmode" and v.lower() in ("verify-full", "verify-ca")
+                for k, v in parse_qsl(parts.query)
+            )
+        )
         if ca_cert and Path(ca_cert).exists():
             ssl_context = ssl.create_default_context(cafile=ca_cert)
-        else:
+            ssl_context.check_hostname = ssl_verify_full
+            ssl_context.verify_mode = ssl.CERT_REQUIRED
+        elif ssl_verify_full:
             ssl_context = ssl.create_default_context()
-            if getattr(settings, "ENVIRONMENT", "development") != "production":
-                # Allow self-signed pooler certificates only outside strict production CA verification
-                ssl_context.check_hostname = False
-                ssl_context.verify_mode = ssl.CERT_NONE
+            ssl_context.check_hostname = True
+            ssl_context.verify_mode = ssl.CERT_REQUIRED
+        else:
+            # Standard sslmode=require (encrypts TLS without requiring custom Supabase pooler CA bundle)
+            ssl_context = ssl.create_default_context()
+            ssl_context.check_hostname = False
+            ssl_context.verify_mode = ssl.CERT_NONE
         connect_args["ssl"] = ssl_context
+
+    if parts.port == 6543 or "pooler.supabase.com" in (parts.hostname or "").lower():
+        connect_args["statement_cache_size"] = 0
 elif "sqlite" in SQLALCHEMY_DATABASE_URL:
     # SQLite-specific settings
     connect_args = {

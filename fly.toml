@@ -11,6 +11,8 @@ primary_region = 'iad'
 [env]
   API_URL = 'https://bankfinanza.fly.dev'
   FRONTEND_URL = 'https://bankfinanza.fly.dev'
+  ENVIRONMENT = 'production'
+  USE_LOCAL_DB = 'false'
 
 [http_service]
   internal_port = 8000

@@ -216,7 +216,7 @@ async def login_v1(
             else:
                 db_session.add(DeviceFingerprint(
                     user_id=user_id,
-                    fingerprint_hash=fp_hash,
+                    device_id=fp_hash,
                     ip_address=client_ip,
                     user_agent=ua,
                     last_used=datetime.utcnow(),

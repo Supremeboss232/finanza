@@ -1604,7 +1604,7 @@ async def execute_user_transfer(
             rate_res = await db_session.execute(
                 select(ExchangeRate)
                 .where(ExchangeRate.from_currency == "USD", ExchangeRate.to_currency == currency)
-                .order_by(ExchangeRate.effective_date.desc())
+                .order_by(ExchangeRate.updated_at.desc())
             )
             db_rate = rate_res.scalars().first()
             if db_rate and getattr(db_rate, "rate", None):

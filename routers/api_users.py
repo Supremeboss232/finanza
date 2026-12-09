@@ -468,6 +468,18 @@ async def get_bank_product_rates():
     }
 
 
+def _require_kyc_approved(current_user: User) -> None:
+    """Enforce KYC verification before allowing live banking operations for non-admin customers."""
+    if getattr(current_user, "is_admin", False):
+        return
+    kyc_st = (getattr(current_user, "kyc_status", "") or "not_started").strip().lower()
+    if kyc_st != "approved":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Identity verification (KYC) approval is required before performing this banking operation (current status: {kyc_st}).",
+        )
+
+
 async def _record_ledger_entry(
     db_session: SessionDep,
     txn: Transaction,
@@ -507,6 +519,7 @@ async def withdraw_from_deposit(
     amount: Optional[float] = None,
 ):
     """Withdraw funds from a deposit vault back into the user's primary checking/savings account."""
+    _require_kyc_approved(current_user)
     from crud import get_deposit
 
     if amount is None:
@@ -595,6 +608,7 @@ async def request_loan(
     loan_type: Optional[str] = "personal",
 ):
     """Submit a loan request using official bank APR tiers."""
+    _require_kyc_approved(current_user)
     if amount is None:
         try:
             body = await request.json()
@@ -1409,9 +1423,13 @@ async def execute_user_transfer(
     ):
         raise HTTPException(status_code=403, detail="Your account is currently restricted from outbound transfers.")
 
+    _require_kyc_approved(current_user)
+
     amount = float(payload.get("amount") or 0)
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Transfer amount must be greater than $0.00")
+    if not getattr(current_user, "is_admin", False) and amount > 250000.0:
+        raise HTTPException(status_code=400, detail="Single outbound transfer limit is $250,000.00. Contact Treasury Desk for larger settlements.")
 
     transfer_type = (payload.get("transfer_type") or "domestic_transfer").strip().lower()
     from_account_id = payload.get("from_account_id")
@@ -1497,6 +1515,9 @@ async def execute_user_transfer(
     if memo:
         desc += f" — {memo}"
 
+    requires_compliance_review = (not getattr(current_user, "is_admin", False)) and (amount >= 10000.0)
+    txn_status = "pending_compliance" if requires_compliance_review else "completed"
+
     sender_txn = Transaction(
         user_id=current_user.id,
         account_id=source_account.id,
@@ -1504,7 +1525,7 @@ async def execute_user_transfer(
         amount=Decimal(str(total_debit)),
         transaction_type=transfer_type,
         direction="debit",
-        status="completed",
+        status=txn_status,
         description=desc,
         reference_number=ref_num,
         kyc_status_at_time=current_user.kyc_status,
@@ -1522,8 +1543,21 @@ async def execute_user_transfer(
         destination_user_id=internal_recipient_user.id if internal_recipient_user else None,
     )
 
-    # Credit internal Finanza recipient atomically if matched
-    if internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
+    if requires_compliance_review:
+        try:
+            from models import FlaggedTransaction
+            db_session.add(FlaggedTransaction(
+                transaction_id=sender_txn.id,
+                user_id=current_user.id,
+                status="pending",
+                risk_level="high" if amount >= 25000.0 else "medium",
+                reason=f"High-value {transfer_type} (${amount:,.2f}) flagged for CTR/AML compliance review",
+            ))
+        except Exception:
+            pass
+
+    # Credit internal Finanza recipient atomically if matched and cleared
+    if not requires_compliance_review and internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
         rec_bal = float(internal_recipient_account.balance or 0)
         internal_recipient_account.balance = Decimal(str(round(rec_bal + amount, 2)))
         db_session.add(internal_recipient_account)
@@ -1572,12 +1606,16 @@ async def execute_user_transfer(
         from models import Notification as DBNotification
         db_session.add(DBNotification(
             user_id=current_user.id,
-            title="Transfer Sent",
-            message=f"${total_debit:,.2f} sent to {recipient_name} (Ref: {ref_num}).",
-            notification_type="transaction",
+            title="Transfer Held for Compliance Review" if requires_compliance_review else "Transfer Sent",
+            message=(
+                f"Your ${total_debit:,.2f} transfer to {recipient_name} (Ref: {ref_num}) is held for high-value AML/CTR compliance review."
+                if requires_compliance_review
+                else f"${total_debit:,.2f} sent to {recipient_name} (Ref: {ref_num})."
+            ),
+            notification_type="alert" if requires_compliance_review else "transaction",
             is_read=False,
         ))
-        if internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
+        if not requires_compliance_review and internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
             db_session.add(DBNotification(
                 user_id=internal_recipient_user.id,
                 title="Transfer Received",
@@ -1734,8 +1772,10 @@ async def create_card_endpoint(
     current_user: User = Depends(get_current_user),
     db_session: SessionDep = None,
 ):
-    """Issue a new Virtual/Physical Debit, Credit, or Savings card linked to the user's account."""
+    """Issue a Debit/Savings card or submit a Credit Card application for underwriting approval."""
+    _require_kyc_approved(current_user)
     from card_processing_service import CardProcessingService
+    from models import Notification as DBNotification
     from datetime import timedelta
 
     card_type = (card_data.get("card_type") or "debit").lower()
@@ -1743,8 +1783,11 @@ async def create_card_endpoint(
     expiry_date = (datetime.utcnow() + timedelta(days=365 * 4)).strftime("%m/%y")
     account = await _get_or_create_primary_account(db_session, current_user)
 
-    credit_limit = 10000.0 if card_type == "credit" else 0.0
+    # Credit cards require underwriting approval (no instant $10,000 auto-grant)
+    is_credit = card_type == "credit"
+    credit_limit = 0.0
     initial_bal = float(account.balance or 0) if card_type in ("debit", "savings") else 0.0
+    card_status = "pending_approval" if is_credit else "active"
 
     new_card = Card(
         user_id=current_user.id,
@@ -1755,9 +1798,23 @@ async def create_card_endpoint(
         balance=Decimal(str(round(initial_bal, 2))),
         credit_limit=Decimal(str(credit_limit)),
         transaction_limit=Decimal("5000.00"),
-        status="active",
+        status=card_status,
     )
     db_session.add(new_card)
+    try:
+        db_session.add(DBNotification(
+            user_id=current_user.id,
+            title="Credit Card Application Submitted" if is_credit else "New Card Issued",
+            message=(
+                "Your credit card application has been submitted for underwriting and admin approval."
+                if is_credit
+                else f"Your {card_type} card ending in {card_number[-4:]} is now active."
+            ),
+            notification_type="alert",
+            is_read=False,
+        ))
+    except Exception:
+        pass
     await db_session.commit()
     await db_session.refresh(new_card)
 
@@ -1788,6 +1845,7 @@ async def create_deposit_endpoint(
     - If funding_source == 'account_balance' (default): verifies and deducts from user's primary Account.balance.
     - If funding_source == 'external_gateway': creates a 'pending_payment' deposit awaiting gateway webhook confirmation.
     """
+    _require_kyc_approved(current_user)
     from datetime import timedelta
 
     amount = float(deposit_data.get("amount") or 0)
@@ -1875,6 +1933,7 @@ async def create_loan_endpoint(
     db_session: SessionDep = None,
 ):
     """Submit a new loan application using official bank APR tiers."""
+    _require_kyc_approved(current_user)
     amount = float(loan_data.get("amount") or 0)
     term_months = int(loan_data.get("term_months") or 12)
     loan_type = (loan_data.get("loan_type") or "personal").lower()
@@ -2296,18 +2355,43 @@ async def list_support_tickets(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Return user's support tickets stored in UserSettings.preferences."""
+    """Return user's support tickets from the authoritative support_tickets SQL table (plus any legacy JSON tickets)."""
+    from models import SupportTicket as DBSupportTicket
+
+    sql_res = await db_session.execute(
+        select(DBSupportTicket)
+        .where(DBSupportTicket.user_id == current_user.id)
+        .order_by(DBSupportTicket.created_at.desc())
+    )
+    tickets = [
+        {
+            "id": t.ticket_number or f"TKT-{t.id}",
+            "db_id": t.id,
+            "subject": t.subject,
+            "category": "general",
+            "priority": t.priority or "normal",
+            "message": t.message,
+            "status": t.status or "open",
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+            "resolved_at": t.resolved_at.isoformat() if t.resolved_at else None,
+        }
+        for t in sql_res.scalars().all()
+    ]
+
+    # Include any legacy tickets stored in UserSettings.preferences
     res = await db_session.execute(
         select(UserSettings).where(UserSettings.user_id == current_user.id)
     )
     settings_row = res.scalar_one_or_none()
-    tickets = []
     if settings_row and settings_row.preferences:
         try:
             prefs = json.loads(settings_row.preferences)
-            tickets = prefs.get("support_tickets", [])
+            seen = {t["id"] for t in tickets}
+            for legacy in prefs.get("support_tickets", []):
+                if legacy.get("id") not in seen:
+                    tickets.append(legacy)
         except Exception:
-            tickets = []
+            pass
     return tickets
 
 
@@ -2317,7 +2401,9 @@ async def create_support_ticket(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Create a priority support or transaction dispute ticket."""
+    """Create a support or transaction dispute ticket in the authoritative support_tickets SQL table for Admin visibility."""
+    from models import SupportTicket as DBSupportTicket, Notification as DBNotification
+
     subject = (payload.get("subject") or "Account Inquiry").strip()
     category = (payload.get("category") or "general").strip()
     priority = (payload.get("priority") or "normal").strip()
@@ -2327,33 +2413,46 @@ async def create_support_ticket(
     if not message:
         raise HTTPException(status_code=400, detail="Please provide a message describing your request.")
 
-    res = await db_session.execute(
-        select(UserSettings).where(UserSettings.user_id == current_user.id)
-    )
-    settings_row = res.scalar_one_or_none()
-    if settings_row is None:
-        settings_row = UserSettings(user_id=current_user.id)
-        db_session.add(settings_row)
-    try:
-        prefs = json.loads(settings_row.preferences) if settings_row.preferences else {}
-    except Exception:
-        prefs = {}
+    full_message = message
+    if category and category != "general":
+        full_message = f"[{category.upper()}] {full_message}"
+    if transaction_ref:
+        full_message = f"{full_message} (Ref: {transaction_ref})"
 
-    tickets = prefs.get("support_tickets", [])
-    ticket = {
-        "id": f"TKT-{1000 + len(tickets) + 1}",
-        "subject": subject,
-        "category": category,
-        "priority": priority,
-        "message": message,
-        "transaction_ref": transaction_ref,
-        "status": "open",
-        "created_at": datetime.utcnow().isoformat(),
-    }
-    tickets.insert(0, ticket)
-    prefs["support_tickets"] = tickets
-    settings_row.preferences = json.dumps(prefs)
+    ticket_num = f"TKT-{uuid.uuid4().hex[:8].upper()}"
+    db_ticket = DBSupportTicket(
+        ticket_number=ticket_num,
+        user_id=current_user.id,
+        subject=subject,
+        message=full_message,
+        status="open",
+        priority=priority,
+    )
+    db_session.add(db_ticket)
+    try:
+        db_session.add(DBNotification(
+            user_id=current_user.id,
+            title="Support Ticket Opened",
+            message=f"Ticket {ticket_num} ('{subject}') has been submitted to our support team.",
+            notification_type="alert",
+            is_read=False,
+        ))
+    except Exception:
+        pass
     await db_session.commit()
+    await db_session.refresh(db_ticket)
+
+    ticket = {
+        "id": db_ticket.ticket_number,
+        "db_id": db_ticket.id,
+        "subject": db_ticket.subject,
+        "category": category,
+        "priority": db_ticket.priority,
+        "message": db_ticket.message,
+        "transaction_ref": transaction_ref,
+        "status": db_ticket.status,
+        "created_at": db_ticket.created_at.isoformat() if db_ticket.created_at else datetime.utcnow().isoformat(),
+    }
 
     return {
         "success": True,

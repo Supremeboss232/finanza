@@ -4,7 +4,8 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
-from deps import get_current_admin_user, SessionDep
+from deps import get_current_admin_user, get_optional_current_user, SessionDep
+from models import User
 from schemas import FormSubmission as PydanticFormSubmission, FormSubmissionCreate
 from crud import get_form_submission, create_form_submission
 
@@ -15,14 +16,14 @@ forms_router = APIRouter(prefix="/api/v1/forms", tags=["forms"])
 async def submit_form(
     form_submission: FormSubmissionCreate,
     db_session: SessionDep,
-    current_user: Optional[PydanticFormSubmission] = Depends(get_current_admin_user)  # use admin user
+    current_user: Optional[User] = Depends(get_optional_current_user)
 ):
     """
     Submit a new form. Optional admin user for authentication.
     """
     user_id = current_user.id if current_user else None
     return await create_form_submission(
-        db_session=db_session,
+        db=db_session,
         submission=form_submission,
         user_id=user_id
     )

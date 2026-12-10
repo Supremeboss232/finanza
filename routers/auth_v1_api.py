@@ -288,7 +288,7 @@ async def login_v1(
             key="access_token",
             value=access_token,
             max_age=cookie_max_age,
-            httponly=False,
+            httponly=True,
             secure=str(getattr(_app_settings, "ENVIRONMENT", "development")).lower() == "production",
             samesite="lax",
             path="/"
@@ -613,7 +613,7 @@ async def register_user_v1(
         response.set_cookie(
             key="access_token",
             value=access_token,
-            httponly=False,  # Allow JS to read for localStorage backup
+            httponly=True,  # Allow JS to read for localStorage backup
             max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
             samesite="Lax",
             path="/",
@@ -1173,7 +1173,7 @@ def _issue_full_login_response(user: User, remember_me: bool = True) -> JSONResp
         key="access_token",
         value=access_token,
         max_age=cookie_max_age,
-        httponly=False,
+        httponly=True,
         secure=str(getattr(_app_settings, "ENVIRONMENT", "development")).lower() == "production",
         samesite="lax",
         path="/",

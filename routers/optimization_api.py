@@ -9,7 +9,7 @@ from typing import Optional
 from datetime import datetime
 import logging
 
-from deps import get_sync_db as get_db
+from deps import get_sync_db as get_db, get_current_admin_user
 from performance_optimization_service import (
     CacheOptimizationService,
     QueryOptimizationService,
@@ -18,7 +18,7 @@ from performance_optimization_service import (
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/optimization", tags=["optimization"])
+router = APIRouter(prefix="/api/v1/optimization", tags=["optimization"], dependencies=[Depends(get_current_admin_user)])
 
 
 @router.post("/cache/enable", summary="Enable Redis Cache")

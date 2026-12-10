@@ -1,9 +1,10 @@
-from fastapi import APIRouter
+from deps import get_current_user
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from services.loan_origination_service import LoanOriginationService
 
-router = APIRouter(prefix="/api/v1/loan-origination", tags=["loan-origination"])
+router = APIRouter(prefix="/api/v1/loan-origination", tags=["loan-origination"], dependencies=[Depends(get_current_user)])
 
 
 class LoanQuoteRequest(BaseModel):

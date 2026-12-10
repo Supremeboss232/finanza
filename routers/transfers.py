@@ -32,7 +32,7 @@ class TransferRequest(BaseModel):
     amount: float
     description: Optional[str] = None
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post("/transfers", status_code=status.HTTP_201_CREATED)
 async def create_transfer(
     transfer_data: TransferRequest = Body(...),
     current_user: DBUser = Depends(get_current_user),
@@ -58,13 +58,18 @@ async def create_transfer(
     """
     try:
         # Extract data
+        from decimal import InvalidOperation
         recipient_id = transfer_data.recipient_id
-        amount = float(transfer_data.amount)
-        description = transfer_data.description or "Transfer between users"
-        
-        # Basic amount validation
-        if amount <= 0:
+        if recipient_id == current_user.id:
+            raise HTTPException(status_code=400, detail="Cannot transfer to yourself")
+        try:
+            amount_dec = Decimal(str(transfer_data.amount))
+        except (InvalidOperation, ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid transfer amount")
+        if not amount_dec.is_finite() or amount_dec <= Decimal("0"):
             raise HTTPException(status_code=400, detail="Amount must be greater than 0")
+        amount = float(amount_dec)
+        description = (transfer_data.description or "Transfer between users")[:255]
         
         if amount > 10000:
             raise HTTPException(status_code=400, detail="Amount exceeds maximum transfer limit")
@@ -82,7 +87,7 @@ async def create_transfer(
         
         # Get sender's account
         sender_account_result = await db_session.execute(
-            select(DBAccount).where(DBAccount.owner_id == current_user.id).limit(1)
+            select(DBAccount).where(DBAccount.owner_id == current_user.id).limit(1).with_for_update()
         )
         sender_account = sender_account_result.scalar_one_or_none()
         
@@ -109,7 +114,7 @@ async def create_transfer(
         
         # Get recipient's account
         recipient_account_result = await db_session.execute(
-            select(DBAccount).where(DBAccount.owner_id == recipient_id).limit(1)
+            select(DBAccount).where(DBAccount.owner_id == recipient_id).limit(1).with_for_update()
         )
         recipient_account = recipient_account_result.scalar_one_or_none()
         
@@ -245,7 +250,7 @@ async def create_transfer(
         await db_session.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create transfer: {str(e)}"
+            detail="Failed to process transfer"
         )
 
 

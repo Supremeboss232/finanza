@@ -13,9 +13,10 @@ class Settings(BaseSettings):
     DATABASE_URL: str = ""
     ALEMBIC_DATABASE_URL: Optional[str] = None
     ADMIN_EMAIL: str = "admin@admin.com"
-    ADMIN_PASSWORD: str = "Finanza@Admin2026!"  # Override via ADMIN_PASSWORD env var
-    # SECRET_KEY must be set via environment variable — never hardcode in production
-    SECRET_KEY: str = "CHANGE_ME_SET_SECRET_KEY_ENV_VAR"  # 512-bit key via: python -c "import secrets; print(secrets.token_hex(64))"
+    ADMIN_PASSWORD: str = ""  # Must be set via ADMIN_PASSWORD env var in production
+    SYSTEM_RESERVE_EMAIL: str = "sysreserve@finanza.com"
+    SYSTEM_RESERVE_PASSWORD: str = ""  # Set via env var or generated securely
+    SECRET_KEY: str = ""  # Must be set via SECRET_KEY env var in production
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     
@@ -114,10 +115,10 @@ class Settings(BaseSettings):
     # SSH Tunnel Configuration (for accessing non-public RDS through EC2 bastion)
     # We no longer use SSH tunneling by default; prefer direct DB connections (Supabase)
     USE_SSH_TUNNEL: bool = False
-    SSH_KEY_PATH: str = "Super.pem"
-    SSH_HOST: str = "13.60.249.107"
-    SSH_USER: str = "Administrator"
-    RDS_REMOTE_HOST: str = "database-1.cf2w2gwcmvc8.eu-north-1.rds.amazonaws.com"
+    SSH_KEY_PATH: str = ""
+    SSH_HOST: str = ""
+    SSH_USER: str = ""
+    RDS_REMOTE_HOST: str = ""
     RDS_REMOTE_PORT: int = 5432
     
     # Application Environment & API Configuration
@@ -231,9 +232,13 @@ class Settings(BaseSettings):
         )
         if use_local:
             self.USE_LOCAL_DB = "true"
-            db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "finanza.db")
-            self.DATABASE_URL = f"sqlite+aiosqlite:///{db_path}"
-            self.ALEMBIC_DATABASE_URL = f"sqlite:///{db_path}"
+            if not self.DATABASE_URL or not self.DATABASE_URL.startswith("sqlite"):
+                db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "finanza.db")
+                self.DATABASE_URL = f"sqlite+aiosqlite:///{db_path}"
+                self.ALEMBIC_DATABASE_URL = f"sqlite:///{db_path}"
+            elif not self.ALEMBIC_DATABASE_URL:
+                self.ALEMBIC_DATABASE_URL = self.DATABASE_URL.replace("sqlite+aiosqlite://", "sqlite://", 1)
+            self._validate_security_settings()
             return self
 
         # Multi-Database Resolution Order:
@@ -283,7 +288,23 @@ class Settings(BaseSettings):
         if self.DATABASE_URL and not self.ALEMBIC_DATABASE_URL:
             self.ALEMBIC_DATABASE_URL = self.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://", 1).replace("?ssl=disable", "")
 
+        self._validate_security_settings()
         return self
+
+    def _validate_security_settings(self) -> None:
+        import os, secrets as _secrets
+        env = (self.ENVIRONMENT or os.environ.get("ENVIRONMENT", "development")).lower()
+        weak_keys = {"", "CHANGE_ME_SET_SECRET_KEY_ENV_VAR", "secret", "changeme"}
+        if env == "production":
+            if (self.SECRET_KEY or "").strip() in weak_keys or len(self.SECRET_KEY.strip()) < 32:
+                raise RuntimeError("SECURITY ERROR: SECRET_KEY must be set (>= 32 chars) in production")
+            if not (self.ADMIN_PASSWORD or "").strip() or self.ADMIN_PASSWORD in ("admin", "admin123", "Finanza@Admin2026!"):
+                raise RuntimeError("SECURITY ERROR: ADMIN_PASSWORD must be explicitly configured in production")
+        else:
+            if (self.SECRET_KEY or "").strip() in weak_keys:
+                self.SECRET_KEY = os.environ.get("DEV_EPHEMERAL_SECRET_KEY") or _secrets.token_hex(32)
+            if not (self.ADMIN_PASSWORD or "").strip():
+                self.ADMIN_PASSWORD = os.environ.get("DEV_ADMIN_PASSWORD") or _secrets.token_urlsafe(18)
 
 settings = Settings()
 

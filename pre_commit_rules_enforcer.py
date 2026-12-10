@@ -136,7 +136,7 @@ class PreCommitRuleEnforcer:
 
         # RULE 2: Both must have accounts
         sender_result = await db.execute(
-            select(Account).where(Account.user_id == sender_id).limit(1)
+            select(Account).where(Account.owner_id == sender_id).limit(1)
         )
         sender_account = sender_result.scalar_one_or_none()
         if not sender_account:
@@ -148,7 +148,7 @@ class PreCommitRuleEnforcer:
             return False, "Sender has no account", violation
 
         recipient_result = await db.execute(
-            select(Account).where(Account.user_id == recipient_id).limit(1)
+            select(Account).where(Account.owner_id == recipient_id).limit(1)
         )
         recipient_account = recipient_result.scalar_one_or_none()
         if not recipient_account:

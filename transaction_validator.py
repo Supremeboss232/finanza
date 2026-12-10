@@ -116,9 +116,11 @@ class TransactionValidator:
         Returns:
             (is_valid: bool, reason: str)
         """
-        # 1. Check amount is positive
+        # 1. Check amount is positive & prevent self-transfer
         if not amount or amount <= 0:
             return False, f"Transfer amount must be positive. Got: {amount}"
+        if sender_id == recipient_id:
+            return False, "Cannot transfer to yourself"
 
         # 2. Check sender exists and is active
         sender = await db.get(User, sender_id)
@@ -136,7 +138,7 @@ class TransactionValidator:
 
         # 4. Check both have accounts (RULE 1)
         sender_result = await db.execute(
-            select(Account).where(Account.user_id == sender_id)
+            select(Account).where(Account.owner_id == sender_id).limit(1)
         )
         sender_account = sender_result.scalar_one_or_none()
         if not sender_account:
@@ -150,7 +152,7 @@ class TransactionValidator:
             return False, f"Sender account validation failed: {reason}"
 
         recipient_result = await db.execute(
-            select(Account).where(Account.user_id == recipient_id)
+            select(Account).where(Account.owner_id == recipient_id).limit(1)
         )
         recipient_account = recipient_result.scalar_one_or_none()
         if not recipient_account:

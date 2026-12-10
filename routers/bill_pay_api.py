@@ -9,10 +9,10 @@ from datetime import datetime, timedelta
 from typing import Optional
 import logging
 
-from deps import get_db
+from deps import get_db, get_current_user
 from models import Account, Payee, Biller, BillPayment, User as DBUser
 
-router = APIRouter(prefix="/api/v1/bill-pay", tags=["Bill Pay"])
+router = APIRouter(prefix="/api/v1/bill-pay", tags=["Bill Pay"], dependencies=[Depends(get_current_user)])
 log = logging.getLogger(__name__)
 
 

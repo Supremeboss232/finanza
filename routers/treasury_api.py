@@ -11,10 +11,10 @@ from typing import Dict, Any, List, Optional
 import logging
 
 from models import Investment, Account, User, AuditLog
-from deps import get_db
+from deps import get_db, get_current_admin_user
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/treasury", tags=["treasury"])
+router = APIRouter(prefix="/api/v1/treasury", tags=["treasury"], dependencies=[Depends(get_current_admin_user)])
 
 _RISK_PARAMETERS: Dict[str, Any] = {
     "max_concentration": 20.0,

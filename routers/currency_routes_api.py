@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from typing import Optional
 from pydantic import BaseModel
-from deps import get_sync_db as get_db
+from deps import get_sync_db as get_db, get_current_user
 from currency_exchange_service import (
     CurrencyService, ExchangeRateService, CurrencyConversionService
 )
@@ -15,7 +15,7 @@ import logging
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1", tags=["currency-exchange"])
+router = APIRouter(prefix="/api/v1", tags=["currency-exchange"], dependencies=[Depends(get_current_user)])
 
 
 # ==================== PYDANTIC MODELS ====================

@@ -723,7 +723,7 @@ function updateBadge(cat,configured){
 }
 
 function updateAllWebhookUrls(){
-    const b=baseUrl||'http://localhost:8000';
+    const b=baseUrl||window.location.origin;
     Object.entries(WEBHOOK_PATHS).forEach(([cat,path])=>{const el=document.getElementById('wh-'+cat);if(el)el.value=b+path;});
     const pgMeta = PG_PROVIDER_META[selectedProviders.payment_gateway] || PG_PROVIDER_META.stripe;
     const whPg = document.getElementById('wh-payment_gateway');
@@ -731,7 +731,7 @@ function updateAllWebhookUrls(){
 }
 
 function buildWebhookTable(){
-    const b=baseUrl||'http://localhost:8000';
+    const b=baseUrl||window.location.origin;
     const tbody=document.getElementById('webhookTableBody');
     if(!tbody)return;
     const allRows = [...WEBHOOK_TABLE_DATA];
@@ -779,7 +779,7 @@ function selectProvider(category,provider,clickedBtn){
     if(category==='payment_gateway'){
         const meta = PG_PROVIDER_META[provider] || PG_PROVIDER_META.stripe;
         const wh=document.getElementById('wh-payment_gateway');
-        if(wh) wh.value=(baseUrl||'http://localhost:8000')+meta.path;
+        if(wh) wh.value=(baseUrl||window.location.origin)+meta.path;
         const lbl=document.getElementById('pgProviderLabel');
         if(lbl) lbl.textContent=meta.label;
         const hdr=document.getElementById('pgWebhookHeaderBadge');
@@ -993,7 +993,7 @@ function copyWebhook(category){
 }
 
 function copyAllWebhooks(){
-    const b=baseUrl||'http://localhost:8000';
+    const b=baseUrl||window.location.origin;
     const obj={};
     WEBHOOK_TABLE_DATA.forEach(row=>{obj[row.vendor]=b+row.path;});
     customSlotsCache.forEach(s=>{obj[s.name]=s.webhook_url;});

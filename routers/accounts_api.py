@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 from typing import Optional, List
 from datetime import datetime, timedelta
 from pydantic import BaseModel
-from deps import get_sync_db as get_db
+from deps import get_sync_db as get_db, get_current_user, get_current_admin_user
+from models import Account, User
 from account_management_service import (
     AccountManagementService,
     StatementGenerationService,
@@ -41,10 +42,20 @@ class CloseAccountRequest(BaseModel):
 
 router = APIRouter(
     prefix="/api/v1/accounts",
+    dependencies=[Depends(get_current_user)],
     tags=["accounts"],
     responses={404: {"description": "Not found"}}
 )
 
+
+
+def _assert_account_access(db: Session, account_id: int, current_user: User) -> Account:
+    acc = db.query(Account).filter(Account.id == account_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if acc.owner_id != current_user.id and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Not authorized to access this account")
+    return acc
 
 # ==================== HEALTH ====================
 
@@ -59,7 +70,8 @@ async def health() -> dict:
 @router.post("/")
 async def create_account(
     request: AccountCreateRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ) -> dict:
     """
     Open a new account
@@ -68,6 +80,8 @@ async def create_account(
     - **account_type_name**: Type of account (Checking, Savings, etc.)
     - **initial_deposit**: Initial deposit amount
     """
+    if request.owner_id != current_user.id and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Cannot create account for another user")
     try:
         result = await AccountManagementService.open_account(
             db=db,
@@ -92,11 +106,13 @@ async def create_account(
 @router.get("/{account_id}")
 async def get_account(
     account_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ) -> dict:
     """
     Get account details including balance and status
     """
+    _assert_account_access(db, account_id, current_user)
     try:
         balance_result = await AccountManagementService.get_account_balance(db, account_id)
         available_result = await AccountManagementService.get_available_balance(db, account_id)
@@ -116,11 +132,13 @@ async def get_account(
 @router.get("/{account_id}/balance")
 async def get_balance(
     account_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ) -> dict:
     """
     Get real-time account balance
     """
+    _assert_account_access(db, account_id, current_user)
     try:
         result = await AccountManagementService.get_account_balance(db, account_id)
         return result
@@ -131,11 +149,13 @@ async def get_balance(
 @router.get("/{account_id}/available-balance")
 async def get_available_balance(
     account_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ) -> dict:
     """
     Get available balance (excluding holds)
     """
+    _assert_account_access(db, account_id, current_user)
     try:
         result = await AccountManagementService.get_available_balance(db, account_id)
         return result
@@ -143,7 +163,7 @@ async def get_available_balance(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/{account_id}/close")
+@router.post("/{account_id}/close", dependencies=[Depends(get_current_admin_user)])
 async def close_account(
     account_id: int,
     request: CloseAccountRequest,
@@ -175,7 +195,7 @@ async def close_account(
 
 # ==================== ACCOUNT HOLDS ====================
 
-@router.post("/{account_id}/holds")
+@router.post("/{account_id}/holds", dependencies=[Depends(get_current_admin_user)])
 async def place_hold(
     account_id: int,
     request: HoldRequest,
@@ -208,7 +228,7 @@ async def place_hold(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/{account_id}/holds")
+@router.get("/{account_id}/holds", dependencies=[Depends(get_current_admin_user)])
 async def list_holds(
     account_id: int,
     db: Session = Depends(get_db)
@@ -242,7 +262,7 @@ async def list_holds(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/{account_id}/holds/{hold_id}")
+@router.delete("/{account_id}/holds/{hold_id}", dependencies=[Depends(get_current_admin_user)])
 async def release_hold(
     account_id: int,
     hold_id: int,
@@ -274,7 +294,7 @@ async def release_hold(
 
 # ==================== STATEMENTS ====================
 
-@router.post("/{account_id}/statements")
+@router.post("/{account_id}/statements", dependencies=[Depends(get_current_admin_user)])
 async def generate_statement(
     account_id: int,
     days: int = Query(30, ge=1, le=365),
@@ -307,7 +327,7 @@ async def generate_statement(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/{account_id}/statements/{statement_id}")
+@router.get("/{account_id}/statements/{statement_id}", dependencies=[Depends(get_current_admin_user)])
 async def get_statement(
     account_id: int,
     statement_id: int,
@@ -325,7 +345,7 @@ async def get_statement(
 
 # ==================== TRANSACTIONS ====================
 
-@router.get("/{account_id}/transactions")
+@router.get("/{account_id}/transactions", dependencies=[Depends(get_current_admin_user)])
 async def get_transactions(
     account_id: int,
     days: int = Query(90, ge=1, le=365),
@@ -347,7 +367,7 @@ async def get_transactions(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/{account_id}/transactions/export")
+@router.get("/{account_id}/transactions/export", dependencies=[Depends(get_current_admin_user)])
 async def export_transactions(
     account_id: int,
     format_type: str = Query("csv", pattern="^(csv|json)$"),
@@ -371,7 +391,7 @@ async def export_transactions(
 
 # ==================== INTEREST ====================
 
-@router.post("/{account_id}/interest/accrue")
+@router.post("/{account_id}/interest/accrue", dependencies=[Depends(get_current_admin_user)])
 async def accrue_interest(
     account_id: int,
     db: Session = Depends(get_db)
@@ -395,7 +415,7 @@ async def accrue_interest(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/{account_id}/interest/post")
+@router.post("/{account_id}/interest/post", dependencies=[Depends(get_current_admin_user)])
 async def post_interest(
     account_id: int,
     db: Session = Depends(get_db)

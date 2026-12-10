@@ -54,8 +54,9 @@ async def is_token_blacklisted(token: str, db: AsyncSession) -> bool:
             select(TokenBlacklist).where(TokenBlacklist.token == token).limit(1)
         )
         return result.scalars().first() is not None
-    except Exception:
-        return False
+    except Exception as exc:
+        logging.error(f'Fail-closed auth check error: {exc}')
+        return True
 
 
 async def revoke_all_user_sessions(db: AsyncSession, user_id: int) -> None:
@@ -106,8 +107,9 @@ async def is_user_session_revoked(user_id: int, token: str, db: AsyncSession) ->
             # Legacy token without iat: treat as revoked whenever a revocation sentinel exists
             return True
         return float(token_iat) < revoked_at.timestamp()
-    except Exception:
-        return False
+    except Exception as exc:
+        logging.error(f'Fail-closed auth check error: {exc}')
+        return True
 
 
 # ------------------------------------------------
@@ -238,3 +240,21 @@ def validate_password_length(password: Annotated[constr(min_length=8), Form()]) 
     Validates that the password meets minimum requirements.
     """
     return password
+
+
+async def get_optional_current_user(
+    db: SessionDep,
+    cookie_token: Annotated[Optional[str], Cookie(alias="access_token")] = None,
+    alt_cookie_token: Annotated[Optional[str], Cookie(alias="token")] = None,
+    bearer_token: Annotated[Optional[str], Depends(oauth2_scheme)] = None,
+) -> Optional[User]:
+    """Return authenticated user if valid credentials are provided, otherwise None."""
+    try:
+        return await get_current_user(
+            db=db,
+            cookie_token=cookie_token,
+            alt_cookie_token=alt_cookie_token,
+            bearer_token=bearer_token,
+        )
+    except HTTPException:
+        return None

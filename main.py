@@ -926,8 +926,6 @@ async def create_default_admin_roles():
 
                 print(f"   Email: {config['email']}")
 
-                print(f"   Password: {config['password']}")
-
                 print(f"   Permissions: {config['permissions']}")
 
 
@@ -966,7 +964,7 @@ async def create_system_reserve_account():
 
     - Email: sysreserve@finanza.com
 
-    - Password: Supposedbe5
+    - Password: <configured via env or generated>
 
     - Role: admin / system
 
@@ -1014,7 +1012,7 @@ async def create_system_reserve_account():
 
             # Step 1: Create or verify system user (ID = 1)
 
-            result = await db.execute(select(User).filter(User.id == 1))
+            result = await db.execute(select(User).filter((User.email == settings.SYSTEM_RESERVE_EMAIL) | (User.id == 1)))
 
             system_user = result.scalars().first()
 
@@ -1030,9 +1028,9 @@ async def create_system_reserve_account():
 
                     full_name="System Reserve / Treasury",
 
-                    email="sysreserve@finanza.com",
+                    email=settings.SYSTEM_RESERVE_EMAIL,
 
-                    hashed_password=get_password_hash("Supposedbe5"),  # Exact password from spec
+                    hashed_password=get_password_hash(settings.SYSTEM_RESERVE_PASSWORD or __import__("secrets").token_urlsafe(32)),
 
                     is_active=True,
 
@@ -1086,7 +1084,7 @@ async def create_system_reserve_account():
 
                 reserve_account = Account(
 
-                    owner_id=1,  # Owned by system user
+                    owner_id=system_user.id,  # Owned by system user
 
                     account_number="SYS-RESERVE-0001",
 
@@ -1124,7 +1122,7 @@ async def create_system_reserve_account():
 
                 seed_transaction = Transaction(
 
-                    user_id=1,  # System user
+                    user_id=system_user.id,  # System user
 
                     account_id=reserve_account.id,
 
@@ -1148,7 +1146,7 @@ async def create_system_reserve_account():
 
                 seed_ledger = Ledger(
 
-                    user_id=1,  # System user
+                    user_id=system_user.id,  # System user
 
                     entry_type="credit",  # Money coming into the system
 
@@ -1314,7 +1312,13 @@ fraud_alert_manager = ConnectionManager()
 
 
 
-app = FastAPI()
+_is_production = (settings.ENVIRONMENT or "development").lower() == "production"
+app = FastAPI(
+    title="Finanza Bank API",
+    docs_url=None if _is_production else "/docs",
+    redoc_url=None if _is_production else "/redoc",
+    openapi_url=None if _is_production else "/openapi.json",
+)
 
 
 
@@ -1364,18 +1368,6 @@ def get_allowed_origins() -> list:
 
 
 
-    # Keep these for backward compatibility / debugging
-
-    origins.extend([
-
-        "http://51.20.190.13:8000",  # EC2 instance (legacy)
-
-        "http://51.20.190.13",        # EC2 instance without port (legacy)
-
-    ])
-
-
-
     return list(set(origins))  # Remove duplicates
 
 
@@ -1393,6 +1385,33 @@ app.add_middleware(
     allow_headers=["*"],
 
 )
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    """Attach standard HTTP security headers and support HEAD on public pages."""
+    if request.method == "HEAD":
+        request.scope["method"] = "GET"
+        response = await call_next(request)
+        response.body = b""
+        if hasattr(response, "body_iterator"):
+            async def _empty_iter():
+                if False:
+                    yield b""
+            response.body_iterator = _empty_iter()
+    else:
+        response = await call_next(request)
+
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'none'; base-uri 'self';"
+    )
+    if (settings.ENVIRONMENT or "development").lower() == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 
@@ -1716,21 +1735,14 @@ async def startup_event():
 
         # ISSUE #3 FIX: Create admin user and system reserve account
 
-        print("[*] Setting up admin and system accounts...")
+        print("[*] Creating System Reserve Account...")
+        await create_system_reserve_account()
 
+        print("[*] Setting up admin and system accounts...")
         await create_admin_user()
 
-
-
         print("[*] Creating default admin role accounts...")
-
         await create_default_admin_roles()
-
-
-
-        print("[*] Creating System Reserve Account...")
-
-        await create_system_reserve_account()
 
 
 
@@ -2275,7 +2287,8 @@ try:
 
     app.include_router(credit_router)
 
-    app.include_router(sandbox_payments_router)
+    if (settings.ENVIRONMENT or "development").lower() != "production":
+        app.include_router(sandbox_payments_router)
 
     app.include_router(loan_origination_router)
 
@@ -5779,304 +5792,118 @@ async def get_admin_fund_summary(
 
 # ============================================================================
 
+async def _authenticate_websocket(websocket: WebSocket, require_admin: bool = False):
+    """Validate JWT from query, header, or cookie and verify active user/admin status."""
+    from deps import is_token_blacklisted, is_user_session_revoked
+    raw_token = (
+        websocket.query_params.get("token")
+        or websocket.cookies.get("access_token")
+        or websocket.cookies.get("token")
+        or ""
+    )
+    if not raw_token:
+        auth_hdr = websocket.headers.get("authorization", "")
+        if auth_hdr.lower().startswith("bearer "):
+            raw_token = auth_hdr[7:].strip()
+    if not raw_token:
+        return None
+    payload = auth_utils.decode_access_token_full(raw_token)
+    if not payload or not payload.get("sub") or payload.get("scope") == "mfa_pending":
+        return None
+    async with SessionLocal() as db:
+        if await is_token_blacklisted(raw_token, db):
+            return None
+        user = await crud.get_user_by_email(db, email=payload["sub"])
+        if not user or not getattr(user, "is_active", True) or getattr(user, "is_suspended", False):
+            return None
+        if await is_user_session_revoked(user.id, raw_token, db):
+            return None
+        if require_admin and not (user.email == settings.ADMIN_EMAIL or getattr(user, "is_admin", False)):
+            return None
+        return user
+
+
 @app.websocket("/ws/fraud-alerts")
-
 async def websocket_fraud_alerts(websocket: WebSocket):
-
-    """
-
-    WebSocket endpoint for real-time fraud alert streaming.
-
-
-
-    Accepts client connections and broadcasts fraud alerts to all connected clients.
-
-
-
-    Connection Protocol:
-
-    1. Client connects to ws://localhost:8000/ws/fraud-alerts
-
-    2. Client sends authentication message: {"type": "auth", "token": "jwt_token"}
-
-    3. Server validates JWT token and maintains connection
-
-    4. Server broadcasts fraud alerts as they occur
-
-    5. Client receives messages in format:
-
-       {
-
-           "type": "fraud_alert",
-
-           "transaction_id": "txn_abc123",
-
-           "threat_type": "suspicious_activity",
-
-           "risk_score": 92,
-
-           "description": "Multiple failed login attempts"
-
-       }
-
-    6. Client can disconnect anytime
-
-
-
-    Expected Message Format (from server):
-
-    {
-
-        "type": "fraud_alert",
-
-        "transaction_id": "txn_12345",
-
-        "threat_type": "high_value_transaction|unusual_location|velocity_check|device_mismatch|suspicious_activity",
-
-        "risk_score": 0-100,  # 0-30: Low, 31-70: Medium, 71-100: High
-
-        "description": "Brief description of the threat"
-
-    }
-
-
-
-    Error Handling:
-
-    - Invalid JWT: Connection rejected
-
-    - Client disconnect: Automatically removed from connection pool
-
-    - Broadcast failure: Client is disconnected and removed
-
-    """
-
-
-
-    await fraud_alert_manager.connect(websocket)
-
-
+    """Admin-only WebSocket endpoint for real-time fraud alert streaming."""
+    user = await _authenticate_websocket(websocket, require_admin=True)
+    if not user:
+        # Allow one initial auth frame if no cookie/query token was sent on handshake
+        await websocket.accept()
+        try:
+            data = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+        except Exception:
+            await websocket.close(code=1008)
+            return
+        token = data.get("token") if isinstance(data, dict) and data.get("type") == "auth" else None
+        payload = auth_utils.decode_access_token_full(token) if token else None
+        if not payload or not payload.get("sub"):
+            await websocket.close(code=1008)
+            return
+        async with SessionLocal() as db:
+            from deps import is_token_blacklisted, is_user_session_revoked
+            if await is_token_blacklisted(token, db):
+                await websocket.close(code=1008)
+                return
+            user = await crud.get_user_by_email(db, email=payload["sub"])
+            if not user or await is_user_session_revoked(user.id, token, db):
+                await websocket.close(code=1008)
+                return
+            if not (user.email == settings.ADMIN_EMAIL or getattr(user, "is_admin", False)):
+                await websocket.close(code=1008)
+                return
+        fraud_alert_manager.active_connections.append(websocket)
+        await websocket.send_json({"type": "auth_success", "message": "Connected to fraud alert stream"})
+    else:
+        await fraud_alert_manager.connect(websocket)
 
     try:
-
         while True:
-
-            # Keep connection alive and receive messages
-
-            data = await websocket.receive_json()
-
-
-
-            # Example: Handle authentication message
-
-            if data.get("type") == "auth":
-
-                token = data.get("token")
-
-                # TODO: Validate JWT token here
-
-                # For now, just acknowledge connection
-
-                await websocket.send_json({
-
-                    "type": "auth_success",
-
-                    "message": "Connected to fraud alert stream"
-
-                })
-
-
-
-            # Handle other message types as needed
-
-
-
+            await websocket.receive_json()
     except WebSocketDisconnect:
-
-        fraud_alert_manager.disconnect(websocket)
-
-        print("🔌 WebSocket client disconnected gracefully")
-
-    except Exception as e:
-
-        print(f"[FAIL] WebSocket error: {e}")
-
-        try:
-
+        if websocket in fraud_alert_manager.active_connections:
+            fraud_alert_manager.disconnect(websocket)
+    except Exception:
+        if websocket in fraud_alert_manager.active_connections:
             fraud_alert_manager.disconnect(websocket)
 
-        except:
-
-            pass
-
-
-
-
-
-# Function to broadcast fraud alerts from anywhere in the application
 
 async def broadcast_fraud_alert(alert: dict):
-
-    """
-
-    Broadcast a fraud alert to all connected WebSocket clients.
-
-
-
-    Usage:
-
-        await broadcast_fraud_alert({
-
-            "type": "fraud_alert",
-
-            "transaction_id": "txn_abc123",
-
-            "threat_type": "suspicious_activity",
-
-            "risk_score": 92,
-
-            "description": "Multiple failed attempts detected"
-
-        })
-
-
-
-    Args:
-
-        alert (dict): Alert message with required keys:
-
-            - type: Must be "fraud_alert"
-
-            - transaction_id: Unique transaction identifier
-
-            - threat_type: Category of threat detected
-
-            - risk_score: Risk level 0-100
-
-            - description: Human-readable description
-
-    """
-
     await fraud_alert_manager.broadcast(alert)
 
 
-
-
-
-# ==================== FUND UPDATES WEBSOCKET ====================
-
-
-
 @app.websocket("/ws/fund-updates")
-
 async def websocket_fund_updates(websocket: WebSocket):
-
-    """
-
-    WebSocket endpoint for real-time fund management updates.
-
-
-
-    Broadcasts:
-
-    - balance_updated: User balance changed
-
-    - approval_needed: Operation requires second admin approval
-
-    - approval_completed: Approval decision made (approved/rejected)
-
-    - fund_completed: Funding operation completed
-
-    - transaction_ref: Transaction reference for audit trail
-
-
-
-    Connection Protocol:
-
-    1. Client connects to ws://localhost:8000/ws/fund-updates
-
-    2. Client subscribes to channels: {"type": "subscribe", "channels": ["user:123", "approval", "balance"]}
-
-    3. Server broadcasts updates matching subscription
-
-    4. Client receives messages
-
-
-
-    Expected Message Format:
-
-    {
-
-        "type": "balance_updated",
-
-        "user_id": 123,
-
-        "new_balance": 5000.50,
-
-        "transaction_ref": "TXN-ABC123",
-
-        "timestamp": "2026-04-07T14:30:00Z"
-
-    }
-
-    """
-
+    """Authenticated WebSocket endpoint for real-time fund management updates."""
     from ws_manager import manager as ws_manager
-
-
-
-    user_id = None
-
+    user = await _authenticate_websocket(websocket, require_admin=False)
+    if not user:
+        await websocket.close(code=1008)
+        return
+    is_admin = (user.email == settings.ADMIN_EMAIL or bool(getattr(user, "is_admin", False)))
+    user_id = user.id
     device_id = None
-
-
-
     try:
-
         await ws_manager.connect(websocket, user_id, device_id)
-
-
-
         while True:
-
             data = await websocket.receive_json()
-
-
-
             if data.get("type") == "subscribe":
-
                 channels = data.get("channels", [])
-
                 for channel in channels:
-
-                    await ws_manager.subscribe(websocket, channel)
-
-
-
+                    if is_admin or channel == f"user:{user_id}":
+                        await ws_manager.subscribe(websocket, channel)
+                    else:
+                        await websocket.send_json({"type": "error", "detail": f"Forbidden channel: {channel}"})
             elif data.get("type") == "ping":
-
                 await websocket.send_json({"type": "pong", "timestamp": datetime.utcnow().isoformat()})
-
-
-
     except WebSocketDisconnect:
-
         await ws_manager.disconnect(websocket)
-
     except Exception as e:
-
         log.error(f"WebSocket error: {e}")
-
         try:
-
             await ws_manager.disconnect(websocket)
-
-        except:
-
+        except Exception:
             pass
-
-
-
 
 
 # --- Static Files Mount ---

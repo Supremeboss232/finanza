@@ -153,7 +153,7 @@ async def login_for_access_token(
     response.set_cookie(
         key="access_token",
         value=access_token,
-        httponly=False,  # Allow JavaScript to read and backup token to localStorage
+        httponly=True,  # Allow JavaScript to read and backup token to localStorage
         secure=str(getattr(settings, "ENVIRONMENT", "development")).lower() == "production",
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         samesite="Lax",

@@ -8,7 +8,8 @@ from typing import Optional
 import logging
 
 from database import get_sync_db as get_db
-from models import Account, MobileDeposit
+from deps import get_current_user
+from models import Account, MobileDeposit, User
 from mobile_check_deposit_service import (
     MobileDepositService,
     CheckProcessingService,
@@ -17,7 +18,7 @@ from mobile_check_deposit_service import (
 )
 from audit_service import AuditService
 
-router = APIRouter(prefix="/api/v1/mobile-deposit", tags=["Mobile Deposit"])
+router = APIRouter(prefix="/api/v1/mobile-deposit", tags=["Mobile Deposit"], dependencies=[Depends(get_current_user)])
 log = logging.getLogger(__name__)
 
 
@@ -28,7 +29,7 @@ async def initiate_deposit(
     account_id: int = Query(..., gt=0),
     check_amount: float = Query(..., gt=0),
     check_number: str = Query(...),
-    current_user_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -40,6 +41,9 @@ async def initiate_deposit(
         account = db.query(Account).filter(Account.id == account_id).first()
         if not account:
             raise HTTPException(status_code=404, detail="Account not found")
+        if account.owner_id != current_user.id and not getattr(current_user, 'is_admin', False):
+            raise HTTPException(status_code=403, detail="Not authorized for this account")
+        current_user_id = current_user.id
         
         result = await MobileDepositService.initiate_deposit(
             db=db,
@@ -75,7 +79,7 @@ async def initiate_deposit(
 async def upload_check_front(
     deposit_id: int = Path(..., gt=0),
     file: UploadFile = File(...),
-    current_user_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Upload front side of check image"""
@@ -122,7 +126,7 @@ async def upload_check_front(
 async def upload_check_back(
     deposit_id: int = Path(..., gt=0),
     file: UploadFile = File(...),
-    current_user_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Upload back side of check image"""
@@ -170,7 +174,7 @@ async def upload_check_back(
 @router.post("/{deposit_id}/verify")
 async def verify_check_images(
     deposit_id: int = Path(..., gt=0),
-    current_user_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Verify check images and extract OCR data"""
@@ -252,7 +256,7 @@ async def verify_check_images(
 @router.post("/{deposit_id}/submit")
 async def submit_deposit(
     deposit_id: int = Path(..., gt=0),
-    current_user_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Submit deposit for processing after verification"""
@@ -476,7 +480,7 @@ async def get_deposit_exceptions(
 
 @router.post("/process-batch")
 async def process_deposits_batch(
-    current_user_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """

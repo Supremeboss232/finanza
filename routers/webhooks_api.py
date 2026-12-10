@@ -9,12 +9,12 @@ from typing import List, Optional
 from datetime import datetime
 import logging
 
-from deps import get_db
+from deps import get_db, get_current_admin_user
 from webhook_service import WebhookManager, WebhookEventQueue, WebhookEventType
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/webhooks", tags=["webhooks"])
+router = APIRouter(prefix="/api/v1/webhooks", tags=["webhooks"], dependencies=[Depends(get_current_admin_user)])
 
 
 class WebhookRequest:

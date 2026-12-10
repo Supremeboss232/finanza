@@ -7,13 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from typing import Optional, List
 from pydantic import BaseModel
-from deps import get_sync_db as get_db
+from deps import get_sync_db as get_db, get_current_user, get_current_admin_user
 from geo_expansion_service import RegionService, ComplianceService, RegionRoutingService
 import logging
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1", tags=["geographic-expansion"])
+router = APIRouter(prefix="/api/v1", tags=["geographic-expansion"], dependencies=[Depends(get_current_user)])
 
 
 # ==================== PYDANTIC MODELS ====================
@@ -58,7 +58,7 @@ class TransactionRoutingRequest(BaseModel):
 
 # ==================== REGIONS ENDPOINTS ====================
 
-@router.post("/regions", summary="Create a new geographic region")
+@router.post("/regions", summary="Create a new geographic region", dependencies=[Depends(get_current_admin_user)])
 async def create_region(
     region_data: RegionCreate,
     db: Session = Depends(get_db),
@@ -148,7 +148,7 @@ async def get_region(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.put("/regions/{region_code}", summary="Update region configuration")
+@router.put("/regions/{region_code}", summary="Update region configuration", dependencies=[Depends(get_current_admin_user)])
 async def update_region(
     region_code: str,
     region_data: RegionUpdate,
@@ -211,7 +211,7 @@ async def get_compliance_requirements(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/compliance/check", summary="Check account compliance")
+@router.post("/compliance/check", summary="Check account compliance", dependencies=[Depends(get_current_admin_user)])
 async def check_account_compliance(
     request: ComplianceCheckRequest,
     db: Session = Depends(get_db)
@@ -239,7 +239,7 @@ async def check_account_compliance(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/compliance/enforce-residency", summary="Enforce data residency")
+@router.post("/compliance/enforce-residency", summary="Enforce data residency", dependencies=[Depends(get_current_admin_user)])
 async def enforce_data_residency(
     request: DataResidencyRequest,
     db: Session = Depends(get_db),
@@ -298,7 +298,7 @@ async def get_account_region(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/routing/route-transaction", summary="Route transaction to processor")
+@router.post("/routing/route-transaction", summary="Route transaction to processor", dependencies=[Depends(get_current_admin_user)])
 async def route_transaction(
     request: TransactionRoutingRequest,
     db: Session = Depends(get_db)

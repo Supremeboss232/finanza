@@ -1,10 +1,11 @@
-from fastapi import APIRouter
+from deps import get_current_user
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from typing import List, Dict
 
 from services.investment_portfolio_service import InvestmentPortfolioService
 
-router = APIRouter(prefix="/investments", tags=["investments"])
+router = APIRouter(prefix="/investments", tags=["investments"], dependencies=[Depends(get_current_user)])
 
 
 class PositionInput(BaseModel):

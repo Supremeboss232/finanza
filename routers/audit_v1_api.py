@@ -10,7 +10,7 @@ import logging
 from typing import List, Optional
 from datetime import datetime
 
-from deps import SessionDep
+from deps import SessionDep, get_current_user
 
 # ==================== SCHEMAS ====================
 class DashboardAction(BaseModel):
@@ -27,7 +27,7 @@ class DashboardSessionPayload(BaseModel):
     sessionDuration: int
 
 # ==================== ROUTER ====================
-audit_v1_router = APIRouter(prefix="/api/v1/audit", tags=["audit_v1"])
+audit_v1_router = APIRouter(prefix="/api/v1/audit", tags=["audit_v1"], dependencies=[Depends(get_current_user)])
 
 @audit_v1_router.post("/dashboard-session")
 async def log_dashboard_session(

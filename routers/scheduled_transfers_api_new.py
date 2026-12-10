@@ -47,12 +47,12 @@ async def create_scheduled_transfer(
     # Validate user owns both accounts
     from_account = db.query(Account).filter(
         Account.id == request.from_account_id,
-        Account.user_id == current_user.id
+        Account.owner_id == current_user.id
     ).first()
     
     to_account = db.query(Account).filter(
         Account.id == request.to_account_id,
-        Account.user_id == current_user.id
+        Account.owner_id == current_user.id
     ).first()
     
     if not from_account:

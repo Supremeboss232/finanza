@@ -16,10 +16,10 @@ from fraud_detection_service import (
     TransactionValidator,
     RiskScorer,
 )
-from deps import get_db
+from deps import get_db, get_current_admin_user
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/fraud", tags=["fraud-detection"])
+router = APIRouter(prefix="/api/v1/fraud", tags=["fraud-detection"], dependencies=[Depends(get_current_admin_user)])
 
 # ============================================================================
 # STATEFUL IN-MEMORY STORES (BACKED BY DB AUDIT LOGS & TRANSACTIONS)

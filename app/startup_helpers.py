@@ -24,7 +24,7 @@ async def ensure_system_reserve_account(db: AsyncSession) -> bool:
                 id=1,
                 full_name="System Reserve / Treasury",
                 email="sysreserve@finanza.com",
-                hashed_password=get_password_hash("Supposedbe5"),
+                hashed_password=get_password_hash(__import__("secrets").token_urlsafe(32)),
                 is_active=True,
                 is_admin=True,
                 is_verified=True,

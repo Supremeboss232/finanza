@@ -421,7 +421,13 @@ async def webhook_card_issuer(
     secret = _get_secret("CARD_ISSUER_WEBHOOK_SECRET")
     sig = x_webhook_signature or x_marqeta_signature or ""
 
-    if secret and sig and not _verify_hmac(body, sig, secret):
+    if not secret:
+        logger.error("Webhook secret not configured")
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not sig:
+        logger.warning("Card issuer webhook: signature verification failed")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
+    if not _verify_hmac(body, sig, secret):
         logger.warning("Card issuer webhook: signature verification failed")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
@@ -471,7 +477,13 @@ async def webhook_ach_payment(
     secret = _get_secret("ACH_WEBHOOK_SECRET")
     sig = x_webhook_signature or x_column_signature or ""
 
-    if secret and sig and not _verify_hmac(body, sig, secret):
+    if not secret:
+        logger.error("Webhook secret not configured")
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not sig:
+        logger.warning("ACH webhook: signature verification failed")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
+    if not _verify_hmac(body, sig, secret):
         logger.warning("ACH webhook: signature verification failed")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
@@ -522,7 +534,13 @@ async def webhook_ofac_screening(
     secret = _get_secret("OFAC_WEBHOOK_SECRET")
     sig = x_webhook_signature or x_complyadvantage_signature or ""
 
-    if secret and sig and not _verify_hmac(body, sig, secret):
+    if not secret:
+        logger.error("Webhook secret not configured")
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not sig:
+        logger.warning("OFAC webhook: signature verification failed")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
+    if not _verify_hmac(body, sig, secret):
         logger.warning("OFAC webhook: signature verification failed")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
@@ -571,7 +589,13 @@ async def webhook_credit_bureau(
     secret = _get_secret("CREDIT_BUREAU_WEBHOOK_SECRET")
     sig = x_webhook_signature or ""
 
-    if secret and sig and not _verify_hmac(body, sig, secret):
+    if not secret:
+        logger.error("Webhook secret not configured")
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not sig:
+        logger.warning("Credit bureau webhook: signature verification failed")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
+    if not _verify_hmac(body, sig, secret):
         logger.warning("Credit bureau webhook: signature verification failed")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
@@ -620,7 +644,13 @@ async def webhook_crypto_provider(
     secret = _get_secret("CRYPTO_WEBHOOK_SECRET")
     sig = x_webhook_signature or x_fireblocks_signature or ""
 
-    if secret and sig and not _verify_hmac(body, sig, secret):
+    if not secret:
+        logger.error("Webhook secret not configured")
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not sig:
+        logger.warning("Crypto webhook: signature verification failed")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
+    if not _verify_hmac(body, sig, secret):
         logger.warning("Crypto webhook: signature verification failed")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
@@ -670,7 +700,13 @@ async def webhook_fx_provider(
     secret = _get_secret("FX_PROVIDER_WEBHOOK_SECRET")
     sig = x_webhook_signature or ""
 
-    if secret and sig and not _verify_hmac(body, sig, secret):
+    if not secret:
+        logger.error("Webhook secret not configured")
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not sig:
+        logger.warning("FX webhook: signature verification failed")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
+    if not _verify_hmac(body, sig, secret):
         logger.warning("FX webhook: signature verification failed")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
@@ -778,7 +814,9 @@ async def webhook_dynamic_payment_gateway(
         or request.headers.get("x-webhook-signature")
         or ""
     )
-    if secret:
+    if not secret:
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if True:
         if not sig:
             logger.warning(f"Payment gateway webhook ({slug}): missing signature header")
             raise HTTPException(status_code=401, detail="Missing webhook signature")
@@ -808,9 +846,10 @@ async def webhook_custom_vendor_slot(
     slug = slot_id.strip().lower()
     secret = os.environ.get(f"CUSTOM_SLOT_{slug.upper()}_WEBHOOK_SECRET", "")
     sig = request.headers.get("x-webhook-signature") or ""
-    if secret:
-        if not sig or not _verify_hmac(body, sig, secret):
-            raise HTTPException(status_code=401, detail="Invalid or missing webhook signature")
+    if not secret:
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not sig or not _verify_hmac(body, sig, secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing webhook signature")
     try:
         event = json.loads(body) if body else {}
         event_type = event.get("event") or event.get("type") or "custom.event"

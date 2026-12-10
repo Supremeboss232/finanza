@@ -34,7 +34,6 @@ window.DEFAULT_ROLE_MATRIX = {
     SUPER_ADMIN: {
         role: "SUPER_ADMIN",
         title: "Super Administrator",
-        default_account: "admin@admin.com",
         badge_color: "#dc2626",
         summary: "Unrestricted executive authority across all users, treasury, compliance, payment rails, vendor gateways, and admin governance.",
         can_do: [
@@ -56,7 +55,6 @@ window.DEFAULT_ROLE_MATRIX = {
     ADMIN: {
         role: "ADMIN",
         title: "Operations Administrator",
-        default_account: "admin@finanza.com",
         badge_color: "#2563eb",
         summary: "Day-to-day banking operations across customer accounts, KYC verification, lending, deposits, cards, and support.",
         can_do: [
@@ -100,7 +98,6 @@ window.DEFAULT_ROLE_MATRIX = {
     TREASURY: {
         role: "TREASURY",
         title: "Treasury & Settlement Officer",
-        default_account: "treasury@finanza.com",
         badge_color: "#059669",
         summary: "Controls institutional liquidity, customer balance funding/adjustments, ACH/Wire/FedNow settlement, FX rates, and investments.",
         can_do: [
@@ -143,7 +140,6 @@ window.DEFAULT_ROLE_MATRIX = {
     COMPLIANCE: {
         role: "COMPLIANCE",
         title: "Compliance & AML Officer",
-        default_account: "compliance@finanza.com",
         badge_color: "#d97706",
         summary: "Oversees KYC/KYB verification, OFAC sanctions screening, fraud detection, HMDA/lending compliance, and regulatory reporting.",
         can_do: [
@@ -182,7 +178,6 @@ window.DEFAULT_ROLE_MATRIX = {
     SUPPORT: {
         role: "SUPPORT",
         title: "Customer Support Specialist",
-        default_account: "support@finanza.com",
         badge_color: "#7c3aed",
         summary: "Read-only customer service access across profiles, balances, transactions, and KYC status, plus customer password/lockout assistance.",
         can_do: [

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import datetime
 from pydantic import BaseModel
-from deps import get_sync_db as get_db
+from deps import get_sync_db as get_db, get_current_admin_user
 from payment_returns_service import (
     ACHReturnService,
     NSFService,
@@ -60,7 +60,7 @@ router = APIRouter(
     prefix="/api/v1/returns",
     tags=["returns"],
     responses={404: {"description": "Not found"}}
-)
+, dependencies=[Depends(get_current_admin_user)])
 
 
 # ==================== ACH RETURNS ====================

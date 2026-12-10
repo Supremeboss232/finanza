@@ -1,9 +1,10 @@
-from fastapi import APIRouter, HTTPException
+from deps import get_current_user
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from services.card_processing_service import CardProcessingService
 
-router = APIRouter(prefix="/cards", tags=["cards"])
+router = APIRouter(prefix="/cards", tags=["cards"], dependencies=[Depends(get_current_user)])
 
 
 class CardValidationRequest(BaseModel):

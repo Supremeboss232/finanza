@@ -27,12 +27,12 @@ from settlement_service import (
     ACHProcessor,
     ReconciliationEngine,
 )
-from deps import get_db, get_current_user
+from deps import get_db, get_current_user, get_current_admin_user
 from models import Account, Transaction, User, AuditLog, Notification
 from currency_exchange_service import ExchangeRateService
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/settlement", tags=["settlement"])
+router = APIRouter(prefix="/api/v1/settlement", tags=["settlement"], dependencies=[Depends(get_current_user)])
 
 # ---------------------------------------------------------------------------
 # Persistent Multi-Currency Clearing Pool & Corridor State
@@ -476,7 +476,7 @@ async def payrail_core_banking_connector(
 # 2. MULTI-CURRENCY CLEARING POOLS & PAYRAIL LIQUIDITY SYNC
 # ===========================================================================
 
-@router.get("/pools")
+@router.get("/pools", dependencies=[Depends(get_current_admin_user)])
 async def get_clearing_pools(db=Depends(get_db)):
     """
     Return Finanza's Primary Reserve (SYS-RESERVE-0001) and all pre-funded
@@ -523,7 +523,7 @@ async def get_clearing_pools(db=Depends(get_db)):
     }
 
 
-@router.post("/pools/allocate")
+@router.post("/pools/allocate", dependencies=[Depends(get_current_admin_user)])
 async def allocate_clearing_pool_liquidity(
     payload: dict = Body(...),
     db=Depends(get_db),
@@ -709,7 +709,7 @@ async def get_cross_border_fx_quote(
 # 4. LIVE CROSS-BORDER & INTERBANK DISPATCH ENGINE
 # ===========================================================================
 
-@router.post("/dispatch")
+@router.post("/dispatch", dependencies=[Depends(get_current_admin_user)])
 async def dispatch_interbank_settlement(
     payload: dict = Body(...),
     db=Depends(get_db),
@@ -963,7 +963,7 @@ async def dispatch_interbank_settlement(
 # 5. REAL SQL-BACKED SETTLEMENT DASHBOARD & MANAGEMENT ENDPOINTS
 # ===========================================================================
 
-@router.get("/dashboard")
+@router.get("/dashboard", dependencies=[Depends(get_current_admin_user)])
 async def settlement_dashboard(db=Depends(get_db)):
     """Real SQL-backed Settlement Dashboard metrics."""
     try:
@@ -1045,7 +1045,7 @@ async def settlement_dashboard(db=Depends(get_db)):
         }
 
 
-@router.get("/pending")
+@router.get("/pending", dependencies=[Depends(get_current_admin_user)])
 async def settlement_pending(
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
@@ -1078,7 +1078,7 @@ async def settlement_pending(
     return {"success": True, "settlements": items, "total": len(items), "limit": limit}
 
 
-@router.get("/recent")
+@router.get("/recent", dependencies=[Depends(get_current_admin_user)])
 async def settlement_recent(limit: int = Query(15, ge=1, le=100), db=Depends(get_db)):
     """Return recent completed settlements from SQL transactions & Payrail dispatches."""
     res = await db.execute(
@@ -1105,7 +1105,7 @@ async def settlement_recent(limit: int = Query(15, ge=1, le=100), db=Depends(get
     return {"success": True, "settlements": items[:limit], "total": len(items), "limit": limit}
 
 
-@router.get("/audit-log")
+@router.get("/audit-log", dependencies=[Depends(get_current_admin_user)])
 async def settlement_audit_log_get(limit: int = Query(10, ge=1, le=100), db=Depends(get_db)):
     """Return settlement audit log entries from SQL AuditLog."""
     res = await db.execute(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit))
@@ -1124,13 +1124,13 @@ async def settlement_audit_log_get(limit: int = Query(10, ge=1, le=100), db=Depe
     return {"success": True, "logs": logs, "total": len(logs), "limit": limit}
 
 
-@router.post("/audit-log")
+@router.post("/audit-log", dependencies=[Depends(get_current_admin_user)])
 async def settlement_audit_log_post(data: dict = Body(default={}), db=Depends(get_db)):
     """Record a settlement audit log event."""
     return {"success": True, "logged": True, "timestamp": data.get("timestamp") or datetime.utcnow().isoformat()}
 
 
-@router.post("/rules")
+@router.post("/rules", dependencies=[Depends(get_current_admin_user)])
 async def save_settlement_rules(data: dict = Body(default={}), db=Depends(get_db)):
     """Persist settlement rules and cutoff parameters."""
     state = _load_pools_state()
@@ -1139,7 +1139,7 @@ async def save_settlement_rules(data: dict = Body(default={}), db=Depends(get_db
     return {"success": True, "rules_saved": True, "rules": data}
 
 
-@router.post("/batch-process")
+@router.post("/batch-process", dependencies=[Depends(get_current_admin_user)])
 async def batch_process_settlements(data: dict = Body(default={}), db=Depends(get_db)):
     """Process a batch of pending settlements in SQL."""
     settlement_ids = data.get("settlement_ids", [])
@@ -1155,7 +1155,7 @@ async def batch_process_settlements(data: dict = Body(default={}), db=Depends(ge
     return {"success": True, "processed": max(processed, len(settlement_ids)), "failed": 0}
 
 
-@router.post("/{settlement_id}/process")
+@router.post("/{settlement_id}/process", dependencies=[Depends(get_current_admin_user)])
 async def process_single_settlement(settlement_id: str, data: dict = Body(default={}), db=Depends(get_db)):
     """Approve & settle a single pending settlement in SQL."""
     res = await db.execute(select(Transaction).where(Transaction.reference_number == settlement_id))
@@ -1167,7 +1167,7 @@ async def process_single_settlement(settlement_id: str, data: dict = Body(defaul
     return {"success": True, "settlement_id": settlement_id, "status": "completed"}
 
 
-@router.post("/{settlement_id}/reject")
+@router.post("/{settlement_id}/reject", dependencies=[Depends(get_current_admin_user)])
 async def reject_single_settlement(settlement_id: str, data: dict = Body(default={}), db=Depends(get_db)):
     """Reject a pending settlement and refund sender if applicable."""
     res = await db.execute(select(Transaction).where(Transaction.reference_number == settlement_id))
@@ -1183,7 +1183,7 @@ async def reject_single_settlement(settlement_id: str, data: dict = Body(default
 # 6. EXISTING CORE SETTLEMENT SERVICE ENDPOINTS
 # ===========================================================================
 
-@router.post("/create")
+@router.post("/create", dependencies=[Depends(get_current_admin_user)])
 async def create_settlement(
     parties: List[Dict],
     amount: Decimal,
@@ -1196,7 +1196,7 @@ async def create_settlement(
     return result
 
 
-@router.post("/process")
+@router.post("/process", dependencies=[Depends(get_current_admin_user)])
 async def process_settlement_legacy(
     settlement_id: str,
     db=Depends(get_db),
@@ -1207,7 +1207,7 @@ async def process_settlement_legacy(
     return result
 
 
-@router.get("/{settlement_id}/status")
+@router.get("/{settlement_id}/status", dependencies=[Depends(get_current_admin_user)])
 async def get_settlement_status(
     settlement_id: str,
     db=Depends(get_db),
@@ -1218,7 +1218,7 @@ async def get_settlement_status(
     return result
 
 
-@router.post("/confirm")
+@router.post("/confirm", dependencies=[Depends(get_current_admin_user)])
 async def confirm_settlement(
     settlement_id: str,
     db=Depends(get_db),
@@ -1229,7 +1229,7 @@ async def confirm_settlement(
     return result
 
 
-@router.post("/swift/send")
+@router.post("/swift/send", dependencies=[Depends(get_current_admin_user)])
 async def send_swift(
     swift_msg: Dict,
     db=Depends(get_db),
@@ -1240,7 +1240,7 @@ async def send_swift(
     return result
 
 
-@router.get("/swift/track")
+@router.get("/swift/track", dependencies=[Depends(get_current_admin_user)])
 async def track_swift(
     reference: str,
     db=Depends(get_db),
@@ -1251,7 +1251,7 @@ async def track_swift(
     return result
 
 
-@router.post("/ach/batch")
+@router.post("/ach/batch", dependencies=[Depends(get_current_admin_user)])
 async def create_ach_batch(
     transfers: List[Dict],
     db=Depends(get_db),
@@ -1262,7 +1262,7 @@ async def create_ach_batch(
     return result
 
 
-@router.get("/ach/{batch_id}/status")
+@router.get("/ach/{batch_id}/status", dependencies=[Depends(get_current_admin_user)])
 async def get_ach_status(
     batch_id: str,
     db=Depends(get_db),
@@ -1273,7 +1273,7 @@ async def get_ach_status(
     return result
 
 
-@router.post("/reconcile")
+@router.post("/reconcile", dependencies=[Depends(get_current_admin_user)])
 async def reconcile_settlement(
     settlement_id: str,
     db=Depends(get_db),
@@ -1284,7 +1284,7 @@ async def reconcile_settlement(
     return result
 
 
-@router.get("/discrepancies")
+@router.get("/discrepancies", dependencies=[Depends(get_current_admin_user)])
 async def get_discrepancies(
     settlement_id: str = Query(None),
     db=Depends(get_db),
@@ -1297,7 +1297,7 @@ async def get_discrepancies(
     }
 
 
-@router.get("/history")
+@router.get("/history", dependencies=[Depends(get_current_admin_user)])
 async def settlement_history(
     limit: int = Query(100),
     offset: int = Query(0),
@@ -1306,7 +1306,7 @@ async def settlement_history(
     return await settlement_recent(limit=limit, db=db)
 
 
-@router.post("/nostro-vostro")
+@router.post("/nostro-vostro", dependencies=[Depends(get_current_admin_user)])
 async def setup_nostro_vostro(
     account_config: Dict,
     db=Depends(get_db),

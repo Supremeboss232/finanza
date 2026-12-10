@@ -75,3 +75,8 @@ alembic/versions/__pycache__/
 
 # Do not ignore frontend library assets
 !static/lib/
+# Backups & local runtime state
+*.db.backup
+*.backup
+*_state.json
+*tokens*.json

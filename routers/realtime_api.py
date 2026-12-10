@@ -10,7 +10,7 @@ from datetime import datetime
 import logging
 import json
 
-from deps import get_db
+from deps import get_db, get_current_user
 from realtime_service import (
     WebSocketManager,
     StreamingRates,
@@ -20,7 +20,7 @@ from realtime_service import (
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/realtime", tags=["realtime"])
+router = APIRouter(prefix="/api/v1/realtime", tags=["realtime"], dependencies=[Depends(get_current_user)])
 
 
 @router.websocket("/ws/{client_id}")

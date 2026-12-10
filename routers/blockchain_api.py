@@ -16,10 +16,10 @@ from blockchain_service import (
     SmartContractManager,
     SettlementTracker
 )
-from deps import get_db
+from deps import get_db, get_current_user, get_current_admin_user
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/blockchain", tags=["blockchain"])
+router = APIRouter(prefix="/api/v1/blockchain", tags=["blockchain"], dependencies=[Depends(get_current_user)])
 
 
 @router.post("/wallet/create")
@@ -151,7 +151,7 @@ async def get_crypto_balance(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/settlement/track")
+@router.post("/settlement/track", dependencies=[Depends(get_current_admin_user)])
 async def track_settlement(
     tx_hash: str,
     db: Session = Depends(get_db)
@@ -191,7 +191,7 @@ async def get_contract_info(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/deploy-contract")
+@router.post("/deploy-contract", dependencies=[Depends(get_current_admin_user)])
 async def deploy_contract(
     contract_code: str,
     contract_name: str,

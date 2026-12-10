@@ -180,7 +180,7 @@
             btn.dataset.fzWired = '1';
             btn.addEventListener('click', function (e) {
                 const form = btn.closest('form');
-                if (form && (form.id === 'signInForm' || form.id === 'signupForm' || form.id === 'forgotPasswordForm' || form.id === 'resetPasswordForm')) {
+                if (form && (form.id === 'signInForm' || form.id === 'signUpForm' || form.id === 'forgotPasswordForm' || form.id === 'resetPasswordForm')) {
                     return;
                 }
                 e.preventDefault();
@@ -194,8 +194,32 @@
                     showPublicToast('Please enter your contact details before submitting.', 'danger');
                     return;
                 }
-                inputs.forEach(inp => { inp.value = ''; });
-                showPublicToast('Thank you! A Finanza relationship specialist has received your request.', 'success');
+                const payloadData = {};
+                inputs.forEach((inp, idx) => {
+                    const key = inp.name || inp.id || inp.placeholder || ('field_' + idx);
+                    payloadData[key] = inp.value ? inp.value.trim() : '';
+                });
+                const formType = container && container.classList.contains('footer') ? 'newsletter' : 'callback';
+                btn.disabled = true;
+                fetch('/api/v1/forms/', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        form_type: formType,
+                        data: JSON.stringify(payloadData)
+                    })
+                }).then(async (resp) => {
+                    if (!resp.ok) {
+                        const err = await resp.json().catch(() => ({}));
+                        throw new Error(err.detail || 'Submission failed');
+                    }
+                    inputs.forEach(inp => { inp.value = ''; });
+                    showPublicToast('Thank you! A Finanza relationship specialist has received your request.', 'success');
+                }).catch((err) => {
+                    showPublicToast(err.message || 'Unable to submit right now. Please try again.', 'danger');
+                }).finally(() => {
+                    btn.disabled = false;
+                });
             });
         });
     }

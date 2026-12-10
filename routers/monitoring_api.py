@@ -10,13 +10,13 @@ from typing import Optional, Dict, Any, List
 from datetime import datetime, timedelta
 import logging
 
-from deps import get_db
+from deps import get_db, get_current_admin_user
 from monitoring_service import MetricsCollector, PerformanceMonitor
 import models
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/monitoring", tags=["monitoring"])
+router = APIRouter(prefix="/api/v1/monitoring", tags=["monitoring"], dependencies=[Depends(get_current_admin_user)])
 
 _INFRA_SERVICES: List[Dict[str, Any]] = [
     {

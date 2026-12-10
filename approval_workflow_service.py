@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from decimal import Decimal
 import logging
+import json
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -95,11 +96,13 @@ class MultiAdminApprovalService:
                 deadline = datetime.utcnow() + timedelta(hours=self.APPROVAL_EXPIRY_HOURS)
             
             approval_id = str(uuid.uuid4())
+            req_by_int = int(requested_by) if str(requested_by).isdigit() else requested_by
+            data_str = json.dumps(data) if isinstance(data, (dict, list)) else str(data)
             request = ApprovalRequest(
                 id=approval_id,
                 action_type=action_type,
-                requested_by=requested_by,
-                data=data,
+                requested_by=req_by_int,
+                data=data_str,
                 status=ApprovalStatus.PENDING,
                 required_approvals=required_approvals,
                 current_approvals=0,
@@ -163,15 +166,16 @@ class MultiAdminApprovalService:
                 logger.warning(f"Request {request_id} has expired")
                 return False
             
-            if approved_by == request.requested_by:
+            app_by_int = int(approved_by) if str(approved_by).isdigit() else approved_by
+            if str(app_by_int) == str(request.requested_by):
                 logger.warning(f"Cannot self-approve request {request_id}")
                 return False
-            
+
             # Record approval vote
             vote = ApprovalVote(
                 id=str(uuid.uuid4()),
                 request_id=request_id,
-                voted_by=approved_by,
+                voted_by=app_by_int,
                 vote='APPROVE',
                 comments=comments,
                 voted_at=datetime.utcnow(),
@@ -221,7 +225,7 @@ class MultiAdminApprovalService:
             vote = ApprovalVote(
                 id=str(uuid.uuid4()),
                 request_id=request_id,
-                voted_by=rejected_by,
+                voted_by=(int(rejected_by) if str(rejected_by).isdigit() else rejected_by),
                 vote='REJECT',
                 comments=reason,
                 voted_at=datetime.utcnow(),
@@ -230,7 +234,7 @@ class MultiAdminApprovalService:
             
             # Update request status
             request.status = ApprovalStatus.REJECTED
-            request.rejected_by = rejected_by
+            request.rejected_by = (int(rejected_by) if str(rejected_by).isdigit() else rejected_by)
             request.rejected_at = datetime.utcnow()
             
             await db.commit()

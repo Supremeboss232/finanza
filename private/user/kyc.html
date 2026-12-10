@@ -78,6 +78,35 @@
                                     <div class="form-text small">Back of ID, Utility Bill, or Bank Statement</div>
                                     <div id="backPreviewWrap" class="mt-2 d-none">
                                         <img id="backPreviewImg" src="" alt="Back ID Preview" class="img-thumbnail" style="max-height:110px;">
+        
+    
+
+                                <div class="col-12">
+                                    <div class="border rounded p-3 bg-light">
+                                        <div class="d-flex justify-content-between align-items-center mb-2">
+                                            <label class="form-label fw-semibold mb-0">
+                                                <i class="fas fa-user-check text-primary me-1"></i>Live Selfie &amp; Liveness Verification
+                                            </label>
+                                            <span class="badge bg-info text-dark" id="livenessChallengeBadge">Loading liveness prompt...</span>
+                                        </div>
+                                        <p class="small text-muted mb-2" id="livenessPromptText">Take a live selfie or upload a clear headshot matching your government ID.</p>
+                                        <input type="hidden" name="liveness_token" id="kycLivenessToken" value="">
+                                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                                            <button type="button" class="btn btn-sm btn-outline-primary" id="startCameraBtn">
+                                                <i class="fas fa-camera me-1"></i>Capture Live Selfie
+                                            </button>
+                                            <input type="file" class="form-control form-control-sm" style="max-width:260px;" name="selfie" id="kycSelfieInput" accept="image/*" capture="user">
+                                        </div>
+                                        <div id="selfieCameraWrap" class="mt-2 d-none">
+                                            <video id="selfieVideo" autoplay playsinline class="rounded border" style="max-height:180px;"></video>
+                                            <div class="mt-1">
+                                                <button type="button" class="btn btn-sm btn-success" id="snapSelfieBtn">Take Snapshot</button>
+                                                <button type="button" class="btn btn-sm btn-secondary" id="stopCameraBtn">Cancel</button>
+                                            </div>
+                                        </div>
+                                        <div id="selfiePreviewWrap" class="mt-2 d-none">
+                                            <img id="selfiePreviewImg" src="" alt="Selfie Preview" class="img-thumbnail" style="max-height:110px;">
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -321,9 +350,69 @@ document.getElementById('kycSubmitForm').addEventListener('submit', async (e) =>
     }
 });
 
+
+let _selfieStream = null;
+async function initLivenessChallenge() {
+    try {
+        const res = await FinanzaShell.api('/api/v1/kyc/liveness/challenge');
+        if (res && res.liveness_token) {
+            document.getElementById('kycLivenessToken').value = res.liveness_token;
+            document.getElementById('livenessPromptText').textContent = 'Prompt: ' + res.prompt;
+            document.getElementById('livenessChallengeBadge').textContent = 'Active Challenge Ready';
+        }
+    } catch (_) {
+        const badge = document.getElementById('livenessChallengeBadge');
+        if (badge) badge.textContent = 'Selfie Upload Ready';
+    }
+}
+document.getElementById('startCameraBtn')?.addEventListener('click', async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        FinanzaShell.toast('Camera access unavailable; please use the file/camera upload input.', 'warning');
+        return;
+    }
+    try {
+        _selfieStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+        const video = document.getElementById('selfieVideo');
+        video.srcObject = _selfieStream;
+        document.getElementById('selfieCameraWrap').classList.remove('d-none');
+    } catch (err) {
+        FinanzaShell.toast('Could not access camera: ' + err.message, 'warning');
+    }
+});
+document.getElementById('stopCameraBtn')?.addEventListener('click', () => {
+    if (_selfieStream) {
+        _selfieStream.getTracks().forEach(t => t.stop());
+        _selfieStream = null;
+    }
+    document.getElementById('selfieCameraWrap').classList.add('d-none');
+});
+document.getElementById('snapSelfieBtn')?.addEventListener('click', () => {
+    const video = document.getElementById('selfieVideo');
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 480;
+    canvas.height = video.videoHeight || 360;
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+        if (!blob) return;
+        const file = new File([blob], 'live_selfie.jpg', { type: 'image/jpeg' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        document.getElementById('kycSelfieInput').files = dt.files;
+        document.getElementById('selfiePreviewImg').src = URL.createObjectURL(blob);
+        document.getElementById('selfiePreviewWrap').classList.remove('d-none');
+        if (_selfieStream) {
+            _selfieStream.getTracks().forEach(t => t.stop());
+            _selfieStream = null;
+        }
+        document.getElementById('selfieCameraWrap').classList.add('d-none');
+    }, 'image/jpeg', 0.92);
+});
+
 document.addEventListener('DOMContentLoaded', () => {
     bindImagePreview('kycDocFront', 'frontPreviewWrap', 'frontPreviewImg');
     bindImagePreview('kycDocBack', 'backPreviewWrap', 'backPreviewImg');
+    bindImagePreview('kycSelfieInput', 'selfiePreviewWrap', 'selfiePreviewImg');
+    initLivenessChallenge();
     loadKycCenter();
 });
 </script>

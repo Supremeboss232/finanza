@@ -51,6 +51,7 @@ class ManualBalanceAdjustmentRequest(BaseModel):
     reason_code: str  # MANUAL_CORRECTION, DISPUTE_SETTLEMENT, SYSTEM_ERROR, PROMOTION, REFUND
     description: str
     created_by: Optional[int] = 1  # Admin user ID
+    approval_request_id: Optional[str] = None
 
 class ReleaseHoldRequest(BaseModel):
     hold_id: int
@@ -121,6 +122,54 @@ async def manual_balance_adjustment(
 
         if request.amount == 0:
             raise HTTPException(status_code=400, detail="Adjustment amount cannot be zero")
+
+        # Dual-control (Maker-Checker) gate for high-value balance adjustments >= threshold
+        from config import settings as _ai_settings
+        from models import ApprovalRequest as _ApprovalReq
+        from fastapi.responses import JSONResponse as _JSONResp
+        if _ai_settings.APPROVAL_ENABLED and abs(float(request.amount)) >= float(_ai_settings.APPROVAL_THRESHOLD_BALANCE_ADJUSTMENT):
+            admin_actor = str(current_admin.id) if current_admin else str(request.created_by or 1)
+            if not request.approval_request_id:
+                from approval_workflow_service import MultiAdminApprovalService, ApprovalActionType
+                approval_svc = MultiAdminApprovalService()
+                req_info = await approval_svc.request_approval(
+                    db=db_session,
+                    action_type=ApprovalActionType.BALANCE_ADJUSTMENT,
+                    requested_by=admin_actor,
+                    data={
+                        "user_id": request.user_id,
+                        "amount": request.amount,
+                        "reason_code": request.reason_code,
+                        "description": request.description,
+                    },
+                    required_approvals=1,
+                )
+                db_session.add(AuditLog(
+                    admin_id=current_admin.id if current_admin else 1,
+                    user_id=request.user_id,
+                    action_type="BALANCE_ADJUSTMENT_APPROVAL_REQUESTED",
+                    reason=request.reason_code,
+                    details=f"Dual-control required for ${request.amount:+,.2f} (request {req_info['id']})",
+                    status="pending",
+                ))
+                await db_session.commit()
+                return _JSONResp(
+                    status_code=202,
+                    content={
+                        "success": True,
+                        "approval_required": True,
+                        "message": "High-value balance adjustment queued for second-admin approval.",
+                        "approval_request": req_info,
+                    },
+                )
+            app_res = await db_session.execute(
+                select(_ApprovalReq).where(_ApprovalReq.id == request.approval_request_id)
+            )
+            app_req = app_res.scalar_one_or_none()
+            if not app_req or app_req.status != "APPROVED":
+                raise HTTPException(status_code=403, detail="Approval request is missing or has not been approved by a second admin.")
+            if str(app_req.requested_by) == admin_actor and _ai_settings.APPROVAL_SELF_APPROVAL_PREVENTED:
+                raise HTTPException(status_code=403, detail="Requester cannot execute their own high-value adjustment without independent sign-off.")
 
         # Get or create user's primary account
         acc_res = await db_session.execute(
@@ -279,6 +328,14 @@ async def release_hold(
             except Exception:
                 pass
 
+        db_session.add(AuditLog(
+            admin_id=current_admin.id if current_admin else 1,
+            user_id=account.owner_id if account else (hold.user_id if hasattr(hold, "user_id") else 1),
+            account_id=account.id if account else None,
+            action_type="HOLD_RELEASED",
+            reason=request.approval_notes,
+            status="success",
+        ))
         await db_session.commit()
 
         return {
@@ -451,6 +508,18 @@ async def get_kyc_documents(
             or "/img/logo.png"
         )
         poa_path = (kyc_info.proof_of_address_path if kyc_info and kyc_info.proof_of_address_path else None) or front_path
+        selfie_path = back_path
+        try:
+            from models import UserSettings as _US
+            import json as _ajs
+            us_res = await db_session.execute(select(_US).where(_US.user_id == user_id))
+            us_obj = us_res.scalars().first()
+            if us_obj and us_obj.preferences:
+                up = _ajs.loads(us_obj.preferences)
+                if up.get("kyc_selfie_url"):
+                    selfie_path = up["kyc_selfie_url"]
+        except Exception:
+            pass
         doc_type = (
             (kyc.document_type if kyc and kyc.document_type else None)
             or (kyc_info.document_type if kyc_info and kyc_info.document_type else None)
@@ -481,7 +550,7 @@ async def get_kyc_documents(
                 "id_front": front_path,
                 "id_back": back_path,
                 "proof_of_address": poa_path,
-                "selfie": back_path,
+                "selfie": selfie_path,
             },
             "user_info": {
                 "document_type": doc_type,

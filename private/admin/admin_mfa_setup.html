@@ -1386,6 +1386,9 @@
                     }
                 });
                 const authData = cred.response.getAuthenticatorData ? _bufToB64url(cred.response.getAuthenticatorData()) : '';
+                const attestationObject = cred.response.attestationObject ? _bufToB64url(cred.response.attestationObject) : '';
+                const spkiKey = cred.response.getPublicKey ? _bufToB64url(cred.response.getPublicKey()) : '';
+                const pubAlg = cred.response.getPublicKeyAlgorithm ? cred.response.getPublicKeyAlgorithm() : -7;
                 const deviceName = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || 'Admin Device';
                 const verResp = await fetch('/api/v1/auth/biometric/register/verify', {
                     method: 'POST',
@@ -1395,6 +1398,9 @@
                         credential_id: _bufToB64url(cred.rawId),
                         clientDataJSON: _bufToB64url(cred.response.clientDataJSON),
                         authenticatorData: authData,
+                        attestationObject: attestationObject,
+                        publicKey: spkiKey,
+                        publicKeyAlgorithm: pubAlg,
                         device_name: deviceName
                     })
                 });

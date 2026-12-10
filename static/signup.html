@@ -572,8 +572,9 @@
                     5000
                 );
                 
-                if (response.status === 409) {
-                    setFieldError('email', 'This email is already registered. Please sign in or use a different email.');
+                const checkData = await response.json().catch(() => ({}));
+                if (response.ok && checkData.available === false) {
+                    setFieldError('email', checkData.reason || 'Please use a valid non-disposable email address.');
                     return false;
                 }
                 
@@ -916,7 +917,7 @@
                         showAlert('✓ Account created successfully! Redirecting to email verification...', 'success');
 
                         // Redirect to deferred verification page
-                        const redirectUrl = data.redirect_url || '/verify-email';
+                        const redirectUrl = (data.redirect_url || '/verify-email') + '?email=' + encodeURIComponent(data.email || email);
                         setTimeout(() => {
                             window.location.href = redirectUrl;
                         }, 1500);
@@ -925,11 +926,17 @@
                     }
 
                     // ==================== ERROR PATH ====================
-                    if (response.status === 409) {
-                        // Email already exists
-                        setFieldError('email', 'This email is already registered');
-                        showAlert('✗ This email is already registered. Please sign in or use a different email.', 'danger');
-                        break; // Don't retry on 409
+                    if (response.status === 400 || response.status === 409) {
+                        const detail = data.detail || 'Unable to register with these details.';
+                        if (String(detail).toLowerCase().includes('email')) {
+                            setFieldError('email', detail);
+                        }
+                        showAlert(`✗ ${detail}`, 'danger');
+                        break;
+                    }
+                    if (response.status === 429) {
+                        showAlert('✗ Too many registration attempts. Please wait a minute and try again.', 'warning');
+                        break;
                     }
 
                     if (response.status === 422) {

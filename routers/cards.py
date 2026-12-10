@@ -3,7 +3,7 @@ from typing import List
 from sqlalchemy.ext.asyncio import AsyncSession
 from decimal import Decimal
 
-from deps import CurrentUserDep, SessionDep
+from deps import CurrentUserDep, VerifiedUserDep, SessionDep
 from card_processing_service import CardProcessingService
 
 router = APIRouter(prefix="/api/v1/cards", tags=["cards"])
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api/v1/cards", tags=["cards"])
 async def request_card(
     card_type: str,
     billing_address: str,
-    current_user: CurrentUserDep = None,
+    current_user: VerifiedUserDep = None,
     db_session: SessionDep = None,
 ):
     """Request a new card."""

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Verify Your Email - Finanza</title>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport">
+    <link href="/img/favicon.ico" rel="icon">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css" rel="stylesheet">
+    <link href="/css/bootstrap.min.css" rel="stylesheet">
+    <link href="/css/style.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+    <div class="container py-5">
+        <div class="row justify-content-center">
+            <div class="col-md-6 col-lg-5">
+                <div class="card shadow border-0 rounded-3 p-4">
+                    <div class="text-center mb-4">
+                        <div class="d-inline-flex align-items-center justify-content-center bg-primary bg-opacity-10 rounded-circle mb-3" style="width:64px;height:64px;">
+                            <i class="fas fa-envelope-open-text fa-2x text-primary"></i>
+                        </div>
+                        <h3 class="fw-bold mb-1">Verify Your Email Address</h3>
+                        <p class="text-muted small mb-0" id="verifySubtitle">Enter the 6-digit verification code sent to your email.</p>
+                    </div>
+
+                    <div id="verifyAlert" class="alert d-none" role="alert"></div>
+
+                    <form id="verifyEmailForm">
+                        <div class="mb-3">
+                            <label for="verifyEmailInput" class="form-label small fw-semibold">Email Address</label>
+                            <input type="email" class="form-control" id="verifyEmailInput" required placeholder="you@example.com">
+                        </div>
+                        <div class="mb-3">
+                            <label for="verifyCodeInput" class="form-label small fw-semibold">6-Digit Verification Code</label>
+                            <input type="text" class="form-control text-center fw-bold fs-4" id="verifyCodeInput"
+                                   maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="000000" required
+                                   style="letter-spacing: 0.4rem;">
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100 py-2 fw-semibold" id="verifyBtn">
+                            Verify Email &amp; Continue
+                        </button>
+                    </form>
+
+                    <div class="d-flex justify-content-between align-items-center mt-4 pt-3 border-top">
+                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" id="resendBtn">
+                            Resend Verification Code
+                        </button>
+                        <a href="/signin" class="small text-muted text-decoration-none">Back to Sign In</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const emailInput = document.getElementById('verifyEmailInput');
+        const codeInput = document.getElementById('verifyCodeInput');
+        const alertBox = document.getElementById('verifyAlert');
+        const resendBtn = document.getElementById('resendBtn');
+
+        const params = new URLSearchParams(window.location.search);
+        const initialEmail = params.get('email') || localStorage.getItem('user_email') || '';
+        if (initialEmail) {
+            emailInput.value = initialEmail;
+            document.getElementById('verifySubtitle').textContent = `Enter the 6-digit verification code sent to ${initialEmail}.`;
+        }
+
+        function showAlert(msg, type = 'danger') {
+            alertBox.className = `alert alert-${type}`;
+            alertBox.textContent = msg;
+            alertBox.classList.remove('d-none');
+        }
+
+        document.getElementById('verifyEmailForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('verifyBtn');
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/v1/auth/verify-email', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        email: emailInput.value.trim(),
+                        code: codeInput.value.trim()
+                    })
+                });
+                const data = await res.json();
+                if (res.ok && data.success) {
+                    showAlert('Email verified! Redirecting to onboarding...', 'success');
+                    setTimeout(() => { window.location.href = data.redirect_url || '/user/kyc'; }, 900);
+                } else {
+                    showAlert(data.detail || 'Invalid or expired verification code.');
+                }
+            } catch (_) {
+                showAlert('Network error while verifying email. Please try again.');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        let cooldownTimer = null;
+        resendBtn.addEventListener('click', async () => {
+            const email = emailInput.value.trim();
+            if (!email) {
+                showAlert('Please enter your email address first.', 'warning');
+                return;
+            }
+            resendBtn.disabled = true;
+            try {
+                const res = await fetch('/api/v1/auth/resend-verification-code', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    showAlert(data.message || 'Verification code sent.', 'info');
+                    let secs = 60;
+                    resendBtn.textContent = `Resend in ${secs}s`;
+                    cooldownTimer = setInterval(() => {
+                        secs -= 1;
+                        if (secs <= 0) {
+                            clearInterval(cooldownTimer);
+                            resendBtn.disabled = false;
+                            resendBtn.textContent = 'Resend Verification Code';
+                        } else {
+                            resendBtn.textContent = `Resend in ${secs}s`;
+                        }
+                    }, 1000);
+                } else {
+                    showAlert(data.detail || 'Please wait before requesting another code.', 'warning');
+                    resendBtn.disabled = false;
+                }
+            } catch (_) {
+                showAlert('Could not resend verification code.', 'danger');
+                resendBtn.disabled = false;
+            }
+        });
+    </script>
+</body>
+</html>

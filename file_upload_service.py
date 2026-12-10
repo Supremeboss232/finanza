@@ -140,16 +140,24 @@ class FileUploadService:
             filename = f"user_{user_id}_{document_type}_{int(datetime.utcnow().timestamp())}.{ext}"
             filepath = os.path.join(KYC_DOCS_DIR, filename)
 
-            # Read and save file
-            contents = await file.read()
+            from security_validators import sanitize_kyc_upload
+            from sqlalchemy import select as _sel
+            raw_contents = await file.read()
+            ok, err_msg, contents, safe_ext = sanitize_kyc_upload(
+                raw_contents, file.filename or f"doc.{ext}", allow_pdf=True, min_image_dim=100
+            )
+            if not ok:
+                return {"success": False, "error": err_msg}
+            filename = f"user_{user_id}_{document_type}_{int(datetime.utcnow().timestamp())}{safe_ext}"
+            filepath = os.path.join(KYC_DOCS_DIR, filename)
             file_hash = hashlib.sha256(contents).hexdigest()
             with open(filepath, "wb") as f:
                 f.write(contents)
 
             logger.info(f"KYC document uploaded for user {user_id} ({document_type}): {filepath}")
 
-            # Update KYC info record
-            kyc_info = await db.get(KYCInfo, user_id)
+            res_k = await db.execute(_sel(KYCInfo).where(KYCInfo.user_id == user_id))
+            kyc_info = res_k.scalars().first()
             if not kyc_info:
                 kyc_info = KYCInfo(user_id=user_id)
                 db.add(kyc_info)

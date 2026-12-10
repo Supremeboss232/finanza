@@ -1473,70 +1473,44 @@ async def rate_limit_middleware(request: Request, call_next):
 
 
 
-        # Skip rate limiting for non-API endpoints
-
-        if not request.url.path.startswith("/api/"):
-
+        # Rate-limit /api/ and /auth/ endpoints
+        endpoint = request.url.path
+        if not (endpoint.startswith("/api/") or endpoint.startswith("/auth/")):
             return await call_next(request)
 
-
-
-        # Determine identifier (user ID from token or IP address)
-
-        identifier = "anonymous"
-
-        identifier_type = "ip"
-
-        try:
-
-            # Try to get user from Authorization header
-
-            auth_header = request.headers.get("Authorization", "")
-
-            if auth_header.startswith("Bearer "):
-
-                identifier = auth_header[7:]  # Use token as identifier
-
-                identifier_type = "token"
-
-        except:
-
-            pass
-
-
-
-        if identifier_type == "ip":
-
-            identifier = request.client.host if request.client else "unknown"
-
-
-
-        # Determine endpoint for rate limit config
-
-        endpoint = request.url.path
-
-
-
-        # Get rate limit config from settings
-
+        from security_validators import extract_client_ip
+        from auth_utils import decode_access_token_full
         from config import settings
 
+        client_ip = extract_client_ip(request)
+        is_sensitive_auth = any(
+            seg in endpoint
+            for seg in (
+                "/login", "/register", "/verify-email", "/resend-verification-code",
+                "/forgot-password", "/reset-password", "/check-email",
+                "/biometric/login", "/mfa-verify", "/auth/token", "/auth/register",
+            )
+        )
+
+        identifier = client_ip
+        identifier_type = "ip"
+        if not is_sensitive_auth:
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                raw_tok = auth_header[7:].strip()
+                decoded = decode_access_token_full(raw_tok)
+                if decoded and decoded.get("sub"):
+                    identifier = decoded["sub"]
+                    identifier_type = "user"
+
         if "/admin" in endpoint:
-
             per_minute = settings.RATE_LIMIT_ADMIN_ENDPOINTS_PER_MIN
-
             per_hour = settings.RATE_LIMIT_ADMIN_ENDPOINTS_PER_HOUR
-
-        elif "/auth" in endpoint or "/login" in endpoint:
-
+        elif is_sensitive_auth:
             per_minute = settings.RATE_LIMIT_AUTH_PER_MIN
-
             per_hour = settings.RATE_LIMIT_AUTH_PER_HOUR
-
         else:
-
             per_minute = settings.RATE_LIMIT_API_ENDPOINTS_PER_MIN
-
             per_hour = settings.RATE_LIMIT_API_ENDPOINTS_PER_HOUR
 
 

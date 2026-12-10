@@ -3019,7 +3019,14 @@ async def handle_unified_kyc_submission(
     import time
     from pathlib import Path as _KycPath
 
-    upload_dir = _KycPath("static") / "uploads" / "kyc"
+    import secrets as _ksec
+    from security_validators import (
+        sanitize_kyc_upload, mask_document_number, hash_document_fingerprint
+    )
+    from config import settings as _app_settings
+    from otp_service import otp_service as _otp_svc
+
+    upload_dir = _KycPath("private") / "uploads" / "kyc"
     upload_dir.mkdir(parents=True, exist_ok=True)
 
     full_name = ""
@@ -3029,6 +3036,8 @@ async def handle_unified_kyc_submission(
     address = ""
     front_url = None
     back_url = None
+    selfie_url = None
+    liveness_verified = False
 
     content_type = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
@@ -3038,32 +3047,51 @@ async def handle_unified_kyc_submission(
         document_type = str(form.get("document_type") or "passport").strip()
         document_number = str(form.get("document_number") or "").strip()
         address = str(form.get("address") or "").strip()
+        liveness_token = str(form.get("liveness_token") or "").strip()
 
         doc_front = form.get("document_front") or form.get("file") or form.get("id_front")
         doc_back = form.get("document_back") or form.get("id_back") or form.get("proof_of_address")
+        doc_selfie = form.get("selfie") or form.get("selfie_liveness")
 
         ts = int(time.time())
         if doc_front and hasattr(doc_front, "read") and getattr(doc_front, "filename", None):
-            ext = os.path.splitext(doc_front.filename)[1].lower() or ".jpg"
-            if ext not in (".jpg", ".jpeg", ".png", ".webp", ".pdf"):
-                ext = ".jpg"
-            fname = f"kyc_u{current_user.id}_front_{ts}{ext}"
-            fpath = upload_dir / fname
-            content = await doc_front.read()
-            if content:
-                fpath.write_bytes(content)
-                front_url = f"/static/uploads/kyc/{fname}"
+            raw_c = await doc_front.read()
+            if raw_c:
+                ok_f, err_f, clean_f, ext_f = sanitize_kyc_upload(raw_c, doc_front.filename, allow_pdf=True, min_image_dim=100)
+                if not ok_f:
+                    raise HTTPException(status_code=400, detail=f"Front ID rejected: {err_f}")
+                fname = f"kyc_u{current_user.id}_front_{ts}_{_ksec.token_hex(4)}{ext_f}"
+                (upload_dir / fname).write_bytes(clean_f)
+                front_url = f"/api/v1/kyc/files/{current_user.id}/{fname}"
 
         if doc_back and hasattr(doc_back, "read") and getattr(doc_back, "filename", None):
-            ext = os.path.splitext(doc_back.filename)[1].lower() or ".jpg"
-            if ext not in (".jpg", ".jpeg", ".png", ".webp", ".pdf"):
-                ext = ".jpg"
-            fname = f"kyc_u{current_user.id}_back_{ts}{ext}"
-            fpath = upload_dir / fname
-            content = await doc_back.read()
-            if content:
-                fpath.write_bytes(content)
-                back_url = f"/static/uploads/kyc/{fname}"
+            raw_b = await doc_back.read()
+            if raw_b:
+                ok_b, err_b, clean_b, ext_b = sanitize_kyc_upload(raw_b, doc_back.filename, allow_pdf=True, min_image_dim=100)
+                if not ok_b:
+                    raise HTTPException(status_code=400, detail=f"Back ID / Proof rejected: {err_b}")
+                fname = f"kyc_u{current_user.id}_back_{ts}_{_ksec.token_hex(4)}{ext_b}"
+                (upload_dir / fname).write_bytes(clean_b)
+                back_url = f"/api/v1/kyc/files/{current_user.id}/{fname}"
+
+        if doc_selfie and hasattr(doc_selfie, "read") and getattr(doc_selfie, "filename", None):
+            raw_s = await doc_selfie.read()
+            if raw_s:
+                ok_s, err_s, clean_s, ext_s = sanitize_kyc_upload(raw_s, doc_selfie.filename, allow_pdf=False, min_image_dim=120)
+                if not ok_s:
+                    raise HTTPException(status_code=400, detail=f"Selfie liveness image rejected: {err_s}")
+                if liveness_token:
+                    l_raw = _otp_svc._get(f"finanza:liveness:{liveness_token}")
+                    if not l_raw:
+                        raise HTTPException(status_code=400, detail="Liveness challenge expired. Please recapture selfie.")
+                    l_rec = json.loads(l_raw)
+                    if l_rec.get("user_id") != current_user.id:
+                        raise HTTPException(status_code=403, detail="Invalid liveness challenge token.")
+                    _otp_svc._delete(f"finanza:liveness:{liveness_token}")
+                    liveness_verified = True
+                fname = f"kyc_u{current_user.id}_selfie_{ts}_{_ksec.token_hex(4)}{ext_s}"
+                (upload_dir / fname).write_bytes(clean_s)
+                selfie_url = f"/api/v1/kyc/files/{current_user.id}/{fname}"
     else:
         try:
             body = await request.json()
@@ -3076,6 +3104,7 @@ async def handle_unified_kyc_submission(
         address = str(body.get("address") or getattr(current_user, "address", "") or "").strip()
         front_url = body.get("document_front_url") or body.get("id_front_path")
         back_url = body.get("document_back_url") or body.get("id_back_path")
+        selfie_url = body.get("selfie_url")
 
     if not document_type:
         document_type = "passport"
@@ -3087,8 +3116,23 @@ async def handle_unified_kyc_submission(
     if date_of_birth_str:
         try:
             parsed_dob = datetime.fromisoformat(date_of_birth_str[:10])
+            age_years = (now - parsed_dob).days / 365.25
+            if age_years < 18:
+                raise HTTPException(status_code=400, detail="Applicants must be at least 18 years old.")
+        except HTTPException:
+            raise
         except Exception:
             parsed_dob = None
+
+    doc_fp = hash_document_fingerprint(document_type, document_number, _app_settings.SECRET_KEY)
+    dup_res = await db_session.execute(
+        select(KYCInfo).where(
+            KYCInfo.document_number == document_number,
+            KYCInfo.user_id != current_user.id,
+        )
+    )
+    if dup_res.scalars().first():
+        raise HTTPException(status_code=409, detail="This identity document number is already associated with another account.")
 
     # 1. Update User record
     if full_name:
@@ -3115,7 +3159,11 @@ async def handle_unified_kyc_submission(
     if date_of_birth_str:
         prefs["date_of_birth"] = date_of_birth_str
     prefs["id_type"] = document_type
-    prefs["id_number"] = document_number
+    prefs["id_number"] = mask_document_number(document_number)
+    prefs["doc_fingerprint"] = doc_fp
+    if selfie_url:
+        prefs["kyc_selfie_url"] = selfie_url
+        prefs["kyc_liveness_verified"] = liveness_verified
     user_settings.preferences = json.dumps(prefs)
     db_session.add(user_settings)
 
@@ -3207,9 +3255,11 @@ async def handle_unified_kyc_submission(
         "submission_timestamp": now.isoformat(),
         "user_email": current_user.email,
         "document_type": document_type,
-        "document_number": document_number,
+        "document_number": mask_document_number(document_number),
         "document_front_url": kyc_sub.document_file_path,
         "document_back_url": kyc_info.id_back_path,
+        "selfie_url": selfie_url,
+        "liveness_verified": liveness_verified,
     }
 
 
@@ -3252,7 +3302,7 @@ async def get_user_kyc_submissions(
                 "id": s.id,
                 "user_id": s.user_id,
                 "document_type": s.document_type or (kyc_info.document_type if kyc_info else "Government ID"),
-                "document_number": (kyc_info.document_number if kyc_info else "") or f"DOC-{s.id:06d}",
+                "document_number": ("*" * max(0, len(kyc_info.document_number) - 4) + kyc_info.document_number[-4:]) if (kyc_info and kyc_info.document_number) else f"DOC-{s.id:06d}",
                 "status": s.status or "pending",
                 "rejection_reason": (kyc_info.rejection_reason if kyc_info and s.status == "rejected" else None),
                 "submitted_at": s.submitted_at.isoformat() if s.submitted_at else datetime.utcnow().isoformat(),

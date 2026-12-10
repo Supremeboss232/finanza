@@ -191,16 +191,17 @@ async def register_user(
     except Exception:
         pass
 
-    # Validate password
-    if len(user.password) < 8:
+    from security_validators import is_disposable_email, validate_banking_password
+    if is_disposable_email(user.email):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Password must be at least 8 characters long."
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Disposable or temporary email addresses are not permitted."
         )
-    if len(user.password.encode('utf-8')) > 72:
+    pwd_ok, pwd_msg = validate_banking_password(user.password, email=user.email, full_name=user.full_name)
+    if not pwd_ok:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Password is too long."
+            detail=pwd_msg
         )
     
     # The username is the email

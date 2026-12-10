@@ -258,3 +258,31 @@ async def get_optional_current_user(
         )
     except HTTPException:
         return None
+
+
+async def get_current_verified_user(current_user: ActiveUserDep) -> User:
+    """Require verified email (or admin) before performing financial operations."""
+    is_admin_user = current_user.email == settings.ADMIN_EMAIL or bool(getattr(current_user, "is_admin", False))
+    if not is_admin_user and not bool(getattr(current_user, "is_verified", False)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification is required before using banking features. Please verify your email at /verify-email.",
+        )
+    return current_user
+
+
+VerifiedUserDep = Annotated[User, Depends(get_current_verified_user)]
+
+
+async def get_current_kyc_approved_user(current_user: VerifiedUserDep) -> User:
+    """Require verified email AND approved KYC (or admin) for regulated transactions."""
+    is_admin_user = current_user.email == settings.ADMIN_EMAIL or bool(getattr(current_user, "is_admin", False))
+    if not is_admin_user and getattr(current_user, "kyc_status", "pending") != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Completed KYC identity verification is required for this banking action.",
+        )
+    return current_user
+
+
+KYCApprovedUserDep = Annotated[User, Depends(get_current_kyc_approved_user)]

@@ -69,8 +69,6 @@
                 localStorage.setItem('token', data.access_token);
                 localStorage.setItem('access_token', data.access_token);
                 localStorage.setItem('token_type', data.token_type || 'bearer');
-                document.cookie = 'access_token=' + encodeURIComponent(data.access_token) + '; path=/; max-age=1209600; SameSite=Lax';
-                document.cookie = 'token=' + encodeURIComponent(data.access_token) + '; path=/; max-age=1209600; SameSite=Lax';
             }
             if (data.email) localStorage.setItem('user_email', data.email);
             if (data.user_id) localStorage.setItem('user_id', String(data.user_id));

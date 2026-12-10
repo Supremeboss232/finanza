@@ -101,10 +101,14 @@ async def test_kyc_document_upload_creates_kyc_info(db_session):
     await db_session.commit()
     await db_session.refresh(user)
 
-    # Create a mock file
+    # Create a valid JPEG image payload (sanitization enforces magic bytes & dimensions)
+    from PIL import Image
+    img_buf = io.BytesIO()
+    Image.new("RGB", (160, 160), color=(40, 80, 120)).save(img_buf, format="JPEG")
+    img_bytes = img_buf.getvalue()
     mock_file = UploadFile(
-        file=io.BytesIO(b"id front content"),
-        size=16,
+        file=io.BytesIO(img_bytes),
+        size=len(img_bytes),
         filename="id_front.jpg"
     )
 

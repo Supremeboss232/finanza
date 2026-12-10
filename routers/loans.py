@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Annotated
 from decimal import Decimal
 
-from deps import CurrentUserDep, SessionDep
+from deps import CurrentUserDep, VerifiedUserDep, SessionDep
 from models import User
 from loan_origination_service import LoanOriginationService
 from rbac import require_permission
@@ -18,7 +18,7 @@ async def apply_for_loan(
     amount: float,
     term_months: int,
     purpose: str,
-    current_user: CurrentUserDep,
+    current_user: VerifiedUserDep,
     db_session: SessionDep,
 ):
     """Submit a loan application."""

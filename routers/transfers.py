@@ -1,6 +1,7 @@
 """Transfers and money movement API routes."""
 
-from fastapi import APIRouter, Depends, HTTPException, status, Body
+from fastapi import APIRouter, Depends, Header, HTTPException, status, Body
+import hashlib
 from typing import List, Optional
 from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +36,8 @@ class TransferRequest(BaseModel):
 @router.post("/transfers", status_code=status.HTTP_201_CREATED)
 async def create_transfer(
     transfer_data: TransferRequest = Body(...),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    x_step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
     current_user: DBUser = Depends(get_current_user),
     db_session: SessionDep = None
 ):
@@ -57,23 +60,56 @@ async def create_transfer(
     4. Both synced atomically
     """
     try:
-        # Extract data
         from decimal import InvalidOperation
+        from config import settings as _tr_settings
+        from otp_service import otp_service as _otp_svc
+        import webauthn_service as _wa
+
+        is_admin_user = current_user.email == _tr_settings.ADMIN_EMAIL or bool(getattr(current_user, "is_admin", False))
+        if not is_admin_user and not bool(getattr(current_user, "is_verified", False)):
+            raise HTTPException(
+                status_code=403,
+                detail="Email verification is required before initiating transfers. Please verify your email first."
+            )
+
         recipient_id = transfer_data.recipient_id
         if recipient_id == current_user.id:
             raise HTTPException(status_code=400, detail="Cannot transfer to yourself")
         try:
-            amount_dec = Decimal(str(transfer_data.amount))
+            amount_dec = Decimal(str(transfer_data.amount)).quantize(Decimal("0.01"))
         except (InvalidOperation, ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid transfer amount")
         if not amount_dec.is_finite() or amount_dec <= Decimal("0"):
             raise HTTPException(status_code=400, detail="Amount must be greater than 0")
         amount = float(amount_dec)
         description = (transfer_data.description or "Transfer between users")[:255]
-        
-        if amount > 10000:
+
+        if amount_dec > Decimal("10000.00"):
             raise HTTPException(status_code=400, detail="Amount exceeds maximum transfer limit")
-        
+
+        # Require MFA / Biometric Step-Up on high-value transfers (>= $2,500) if user has MFA or biometrics enrolled
+        if amount_dec >= Decimal("2500.00") and bool(getattr(current_user, "mfa_enabled", False)):
+            if not x_step_up_token or not _wa.consume_step_up_token(x_step_up_token, current_user.id, "transfer"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Step-up MFA or biometric verification required for transfers of $2,500 or more."
+                )
+
+        # Idempotency check (24h window) to prevent duplicate transfers on retries
+        idem_store_key = None
+        idem_req_hash = hashlib.sha256(
+            f"{current_user.id}:{recipient_id}:{amount_dec}:{description}".encode("utf-8")
+        ).hexdigest()
+        if idempotency_key:
+            clean_idem = idempotency_key.strip()[:128]
+            idem_store_key = f"finanza:idem:tr:{current_user.id}:{clean_idem}"
+            cached_raw = _otp_svc._get(idem_store_key)
+            if cached_raw:
+                cached = json.loads(cached_raw)
+                if cached.get("req_hash") != idem_req_hash:
+                    raise HTTPException(status_code=409, detail="Idempotency-Key reused with different transfer parameters.")
+                return cached["response"]
+
         # Validate transfer using TransactionValidator
         is_valid, reason = await TransactionValidator.validate_transfer(
             db=db_session,
@@ -81,20 +117,42 @@ async def create_transfer(
             recipient_id=recipient_id,
             amount=amount
         )
-        
         if not is_valid:
             raise HTTPException(status_code=400, detail=reason)
-        
-        # Get sender's account
-        sender_account_result = await db_session.execute(
-            select(DBAccount).where(DBAccount.owner_id == current_user.id).limit(1).with_for_update()
+
+        # Look up account IDs first, then acquire FOR UPDATE locks in ascending Account.id order (deadlock-free)
+        sender_id_res = await db_session.execute(
+            select(DBAccount.id).where(DBAccount.owner_id == current_user.id).order_by(DBAccount.id.asc()).limit(1)
         )
-        sender_account = sender_account_result.scalar_one_or_none()
-        
+        sender_acc_id = sender_id_res.scalar_one_or_none()
+        if not sender_acc_id:
+            raise HTTPException(status_code=400, detail="Sender has no account")
+
+        recipient_result = await db_session.execute(
+            select(DBUser).where(DBUser.id == recipient_id)
+        )
+        recipient = recipient_result.scalar_one_or_none()
+        if not recipient:
+            raise HTTPException(status_code=404, detail="Recipient not found")
+
+        recipient_id_res = await db_session.execute(
+            select(DBAccount.id).where(DBAccount.owner_id == recipient_id).order_by(DBAccount.id.asc()).limit(1)
+        )
+        recipient_acc_id = recipient_id_res.scalar_one_or_none()
+        if not recipient_acc_id:
+            raise HTTPException(status_code=400, detail="Recipient has no account")
+
+        ordered_ids = sorted({sender_acc_id, recipient_acc_id})
+        locked_res = await db_session.execute(
+            select(DBAccount).where(DBAccount.id.in_(ordered_ids)).order_by(DBAccount.id.asc()).with_for_update()
+        )
+        locked_map = {a.id: a for a in locked_res.scalars().all()}
+        sender_account = locked_map.get(sender_acc_id)
+        recipient_account = locked_map.get(recipient_acc_id)
+
         if not sender_account:
             raise HTTPException(status_code=400, detail="Sender has no account")
-        
-        # [FIX] ENFORCEMENT: Validate account ownership before proceeding
+
         is_valid, reason = await account_id_enforcement.validate_account_ownership(
             db=db_session,
             user_id=current_user.id,
@@ -102,21 +160,6 @@ async def create_transfer(
         )
         if not is_valid:
             raise HTTPException(status_code=403, detail=f"Account validation failed: {reason}")
-        
-        # Get recipient
-        recipient_result = await db_session.execute(
-            select(DBUser).where(DBUser.id == recipient_id)
-        )
-        recipient = recipient_result.scalar_one_or_none()
-        
-        if not recipient:
-            raise HTTPException(status_code=404, detail="Recipient not found")
-        
-        # Get recipient's account
-        recipient_account_result = await db_session.execute(
-            select(DBAccount).where(DBAccount.owner_id == recipient_id).limit(1).with_for_update()
-        )
-        recipient_account = recipient_account_result.scalar_one_or_none()
         
         if not recipient_account:
             raise HTTPException(status_code=400, detail="Recipient has no account")
@@ -233,7 +276,7 @@ async def create_transfer(
         except Exception:
             pass  # Don't fail the transaction if broadcast fails
         
-        return {
+        resp_payload = {
             "id": sender_transaction.id,
             "reference_id": reference_number,
             "sender_id": current_user.id,
@@ -243,6 +286,9 @@ async def create_transfer(
             "message": f"Transfer of ${amount:.2f} initiated to {recipient.email}",
             "created_at": sender_transaction.created_at.isoformat() if sender_transaction.created_at else None
         }
+        if idem_store_key:
+            _otp_svc._set(idem_store_key, json.dumps({"req_hash": idem_req_hash, "response": resp_payload}), 86400)
+        return resp_payload
         
     except HTTPException:
         raise

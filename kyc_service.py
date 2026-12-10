@@ -46,10 +46,13 @@ class KYCService:
             (success: bool, message: str, file_path: Optional[str])
         """
         try:
-            # Validate file
-            is_valid, error_msg = KYCService._validate_file(filename, len(file_content))
-            if not is_valid:
+            from security_validators import sanitize_kyc_upload
+            ok, error_msg, clean_bytes, safe_ext = sanitize_kyc_upload(
+                file_content, filename, allow_pdf=True, max_bytes=MAX_FILE_SIZE, min_image_dim=100
+            )
+            if not ok:
                 return False, error_msg, None
+            file_content = clean_bytes
             
             # Get or create KYC info
             result = await db_session.execute(
@@ -68,9 +71,10 @@ class KYCService:
             if kyc_info.kyc_submitted or kyc_info.submission_locked:
                 return False, "Cannot upload documents: KYC has already been submitted. Verification is in progress.", None
             
-            # Save file
+            # Save sanitized file with UUID (prevents path traversal)
+            import secrets as _ksec
             timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
-            safe_filename = f"user_{user_id}_{timestamp}_{filename}".replace(" ", "_")
+            safe_filename = f"user_{user_id}_{document_type}_{timestamp}_{_ksec.token_hex(6)}{safe_ext}"
             file_path = KYC_UPLOAD_DIR / safe_filename
             
             with open(file_path, "wb") as f:

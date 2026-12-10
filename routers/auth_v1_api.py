@@ -36,8 +36,11 @@ class UserRegisterRequest(BaseModel):
     full_name: str
     email: str
     password: str
+    confirm_password: Optional[str] = None
     terms_accepted: bool = False
-    role: str = "user"  # Default role
+    privacy_accepted: Optional[bool] = None
+    data_processing_accepted: Optional[bool] = None
+    role: str = "user"  # Ignored server-side; always STANDARD
 
 class ForgotPasswordRequest(BaseModel):
     email: str
@@ -79,6 +82,57 @@ async def get_csrf_token(request: Request):
         "csrf_token": csrf_token,
         "message": "CSRF token generated successfully"
     }
+
+async def _record_auth_audit(
+    db_session: AsyncSession,
+    user_id: Optional[int],
+    action_type: str,
+    status_val: str = "success",
+    reason: Optional[str] = None,
+    details: Optional[dict] = None,
+):
+    try:
+        from models import AuditLog
+        import json as _ajson
+        if not user_id:
+            return
+        db_session.add(AuditLog(
+            admin_id=user_id,
+            user_id=user_id,
+            action_type=action_type,
+            reason=reason,
+            details=_ajson.dumps(details or {}),
+            status=status_val,
+        ))
+        await db_session.commit()
+    except Exception:
+        try:
+            await db_session.rollback()
+        except Exception:
+            pass
+
+
+def _check_login_lockout(email: str, ip: str) -> bool:
+    from otp_service import otp_service
+    raw = otp_service._get(f"finanza:lfail:{email}:{ip}")
+    try:
+        return int(raw or 0) >= 8
+    except Exception:
+        return False
+
+
+def _record_login_failure(email: str, ip: str) -> None:
+    from otp_service import otp_service
+    key = f"finanza:lfail:{email}:{ip}"
+    raw = otp_service._get(key)
+    cnt = int(raw or 0) + 1 if str(raw or "").isdigit() else 1
+    otp_service._set(key, str(cnt), 900)
+
+
+def _clear_login_failures(email: str, ip: str) -> None:
+    from otp_service import otp_service
+    otp_service._delete(f"finanza:lfail:{email}:{ip}")
+
 
 @auth_v1_router.post("/login")
 async def login_v1(
@@ -134,9 +188,20 @@ async def login_v1(
                 }
             )
         
+        from security_validators import extract_client_ip
+        req_ip = extract_client_ip(request)
+        if _check_login_lockout(username_input, req_ip):
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "success": False,
+                    "detail": "Too many failed sign-in attempts. Please wait 15 minutes before trying again."
+                }
+            )
+
         # Verify user exists and password is correct
         if not user:
-            print(f"[LOGIN] [FAIL] User not found: {username_input}")
+            _record_login_failure(username_input, req_ip)
             return JSONResponse(
                 status_code=401,
                 content={
@@ -144,14 +209,16 @@ async def login_v1(
                     "detail": "Invalid email or password"
                 }
             )
-        
+
         # Verify password
-        print(f"[LOGIN] Verifying password for: {user.email}")
         is_password_valid = verify_password(password, user.hashed_password)
-        print(f"[LOGIN] Password valid: {is_password_valid}")
-        
         if not is_password_valid:
-            print(f"[LOGIN] [FAIL] Invalid password for: {username_input}")
+            _record_login_failure(username_input, req_ip)
+            await _record_auth_audit(
+                db_session, user.id, "failed_login", status_val="failed",
+                reason="Invalid password",
+                details={"ip_address": req_ip, "device": (request.headers.get("user-agent") or "")[:160]},
+            )
             return JSONResponse(
                 status_code=401,
                 content={
@@ -159,6 +226,11 @@ async def login_v1(
                     "detail": "Invalid email or password"
                 }
             )
+        _clear_login_failures(username_input, req_ip)
+        await _record_auth_audit(
+            db_session, user.id, "login", status_val="success",
+            details={"ip_address": req_ip, "device": (request.headers.get("user-agent") or "")[:160]},
+        )
         
         print(f"[LOGIN] [OK] User authenticated: {user.full_name} (ID: {user.id})")
         
@@ -488,7 +560,8 @@ async def forgot_password_v1(payload: ForgotPasswordRequest, db_session: Session
 @auth_v1_router.post("/register", status_code=status.HTTP_201_CREATED, response_model=dict)
 async def register_user_v1(
     request: UserRegisterRequest,
-    db_session: SessionDep
+    db_session: SessionDep,
+    http_request: Request,
 ):
     """
     Register a new user account.
@@ -526,18 +599,29 @@ async def register_user_v1(
             detail="Email is required"
         )
     
-    if len(request.password) < 8:
+    from security_validators import is_disposable_email, validate_banking_password, extract_client_ip
+    clean_email = request.email.lower().strip()
+    clean_name = request.full_name.strip()
+
+    if is_disposable_email(clean_email):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Disposable or temporary email addresses are not permitted for banking accounts."
+        )
+
+    if request.confirm_password is not None and request.password != request.confirm_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Passwords do not match"
+        )
+
+    pwd_ok, pwd_msg = validate_banking_password(request.password, email=clean_email, full_name=clean_name)
+    if not pwd_ok:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Password must be at least 8 characters long"
+            detail=pwd_msg
         )
-    
-    if len(request.password.encode('utf-8')) > 72:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Password is too long"
-        )
-    
+
     if not request.terms_accepted:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -589,24 +673,67 @@ async def register_user_v1(
         # Set default permissions for new users
         permissions = []
         
-        # Auto-login: issue access token even though user is unverified
-        # Privileged endpoints check is_verified flag
+        # Generate and dispatch email verification OTP on registration
+        otp_sent = False
+        try:
+            from otp_service import otp_service
+            otp_code = await otp_service.create_email_otp(new_user.email)
+            if EMAIL_AVAILABLE:
+                email_body = (
+                    "<html><body>"
+                    "<h2>Welcome to Finanza - Verify Your Email</h2>"
+                    f"<p>Hello {new_user.full_name},</p>"
+                    f"<p>Your 6-digit verification code is: <strong style='font-size:24px;letter-spacing:4px'>{otp_code}</strong></p>"
+                    "<p>This code expires in <strong>10 minutes</strong>.</p>"
+                    "</body></html>"
+                )
+                try:
+                    await send_email(
+                        subject="Verify your Finanza account",
+                        recipients=[new_user.email],
+                        body=email_body,
+                        subtype="html",
+                    )
+                    otp_sent = True
+                except Exception as email_err:
+                    log.warning(f"Registration OTP email delivery skipped/failed for {new_user.email}: {email_err}")
+        except Exception as otp_err:
+            log.warning(f"Registration OTP generation warning: {otp_err}")
+
+        # Audit registration consent & client metadata
+        await _record_auth_audit(
+            db_session,
+            new_user.id,
+            "USER_REGISTERED",
+            status_val="success",
+            reason="Terms and Privacy Policy accepted at signup",
+            details={
+                "ip_address": extract_client_ip(http_request),
+                "user_agent": (http_request.headers.get("user-agent") or "")[:160],
+                "terms_accepted": True,
+                "privacy_accepted": bool(request.privacy_accepted),
+            },
+        )
+
+        # Issue session token; unverified users are restricted from money-movement endpoints until verified
         access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         access_token = create_access_token(
             data={"sub": new_user.email},
             expires_delta=access_token_expires
         )
-        
-        # Return response with token in body and cookie
+
         response_data = {
             "email": new_user.email,
             "user_id": new_user.id,
             "full_name": new_user.full_name,
+            "is_verified": False,
+            "kyc_status": getattr(new_user, "kyc_status", "pending"),
+            "verification_email_sent": otp_sent,
             "access_token": access_token,
             "token_type": "bearer",
             "admin_role": new_user.admin_role,
             "permissions": permissions,
-            "redirect_url": "/verify-email"  # Frontend should redirect to email verification
+            "redirect_url": "/verify-email"
         }
         
         response = JSONResponse(content=response_data, status_code=status.HTTP_201_CREATED)
@@ -633,58 +760,63 @@ async def register_user_v1(
 
 @auth_v1_router.post("/verify-email", status_code=status.HTTP_200_OK)
 async def verify_email(
-    email: str,
-    code: str,
-    db_session: SessionDep
+    request: Request,
+    db_session: SessionDep,
+    email: Optional[str] = None,
+    code: Optional[str] = None,
 ):
-    """
-    Verify email with OTP code.
-    
-    Backend should:
-    1. Check if code matches what was sent
-    2. Mark user as verified
-    3. Return redirect to dashboard
-    """
-    
+    """Verify email with 6-digit OTP code (supports JSON body or query params)."""
+    if not email or not code:
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                email = email or body.get("email")
+                code = code or body.get("code")
+        except Exception:
+            pass
+
     if not email or not code:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email and verification code are required"
         )
-    
+
     try:
         from otp_service import otp_service
-        user = await get_user_by_email(db_session, email=email.lower().strip())
+        clean_email = email.lower().strip()
+        user = await get_user_by_email(db_session, email=clean_email)
         if not user:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="User not found"
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired verification code"
             )
-        
+
         if user.is_verified:
             return {
                 "success": True,
                 "message": "Email is already verified",
-                "redirect_url": "/user/dashboard"
+                "redirect_url": "/user/kyc" if user.kyc_status != "approved" else "/user/dashboard"
             }
-        
-        ok = await otp_service.verify_email_otp(email.lower().strip(), code.strip())
+
+        ok = await otp_service.verify_email_otp(clean_email, code.strip())
         if not ok:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid or expired verification code"
             )
-        
+
         user.is_verified = True
+        user.is_active = True
         db_session.add(user)
         await db_session.commit()
-        
+        await _record_auth_audit(db_session, user.id, "EMAIL_VERIFIED", status_val="success")
+
         return {
             "success": True,
             "message": "Email verified successfully",
-            "redirect_url": "/user/dashboard"
+            "redirect_url": "/user/kyc" if user.kyc_status != "approved" else "/user/dashboard"
         }
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -697,22 +829,38 @@ async def verify_email(
 
 @auth_v1_router.post("/resend-verification-code")
 async def resend_verification_code(
-    email: str,
-    db_session: SessionDep
+    request: Request,
+    db_session: SessionDep,
+    email: Optional[str] = None,
 ):
     """
     Resend verification code to user's email.
     """
     
     if not email:
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                email = body.get("email")
+        except Exception:
+            pass
+    if not email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email is required"
         )
-    
+
     try:
         from otp_service import otp_service
-        user = await get_user_by_email(db_session, email=email.lower().strip())
+        clean_email = email.lower().strip()
+        cd_key = "finanza:otp_cd:" + clean_email
+        if otp_service._get(cd_key):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Please wait 60 seconds before requesting another verification code."
+            )
+        otp_service._set(cd_key, "1", 60)
+        user = await get_user_by_email(db_session, email=clean_email)
         if not user:
             return {
                 "success": True,
@@ -810,34 +958,26 @@ async def reset_password(
         if not token or not new_password:
             raise HTTPException(status_code=422, detail="Token and password are required")
         
-        if len(new_password) < 8:
-            raise HTTPException(status_code=422, detail="Password must be at least 8 characters long")
-        
-        has_uppercase = any(c.isupper() for c in new_password)
-        has_number = any(c.isdigit() for c in new_password)
-        has_special = any(not c.isalnum() for c in new_password)
-        
-        if not (has_uppercase and has_number and has_special):
-            raise HTTPException(
-                status_code=422,
-                detail="Password must contain uppercase, number, and special character"
-            )
-        
-        # Verify and consume the reset token via OTP service
+        from security_validators import validate_banking_password
         from otp_service import otp_service
         user_id = await otp_service.verify_reset_token(token)
         if user_id is None:
             raise HTTPException(status_code=401, detail="Invalid or expired reset token")
-        
+
         result = await db_session.execute(select(User).where(User.id == user_id))
         user = result.scalar_one_or_none()
         if not user:
             raise HTTPException(status_code=401, detail="Invalid or expired reset token")
-        
+
+        pwd_ok, pwd_msg = validate_banking_password(new_password, email=user.email, full_name=user.full_name)
+        if not pwd_ok:
+            raise HTTPException(status_code=422, detail=pwd_msg)
+
         from auth_utils import get_password_hash
         user.hashed_password = get_password_hash(new_password)
         db_session.add(user)
         await db_session.commit()
+        await _record_auth_audit(db_session, user.id, "password_reset", status_val="success")
         log.info(f"Password reset completed for user {user_id}")
         return {
             "success": True,
@@ -1063,11 +1203,14 @@ async def refresh_token(request: Request):
 
 @auth_v1_router.get("/check-email")
 async def check_email_availability(email: str, db_session: SessionDep):
-    """Check if an email address is available for registration."""
-    if not email or not email.strip():
-        return {"available": False, "exists": False}
-    existing = await get_user_by_email(db_session, email=email.lower().strip())
-    return {"available": existing is None, "exists": existing is not None}
+    """Validate email format & domain policy without enumerating existing accounts."""
+    from security_validators import is_disposable_email
+    clean = (email or "").strip().lower()
+    if not clean or "@" not in clean:
+        return {"available": False, "valid": False}
+    if is_disposable_email(clean):
+        return {"available": False, "valid": False, "reason": "Disposable email addresses are not permitted."}
+    return {"available": True, "valid": True}
 
 
 @auth_v1_router.post("/logout")
@@ -1080,28 +1223,10 @@ async def logout_v1():
     return response
 
 
-# ==================== 2FA / MFA & DEVICE BIOMETRICS (WEBAUTHN PLATFORM AUTHENTICATOR) ====================
-import base64 as _b64
+# ==================== 2FA / MFA & CRYPTOGRAPHIC DEVICE BIOMETRICS (WEBAUTHN + STEP-UP) ====================
+import hashlib as _hashlib
 import json as _json
-import time as _time
-
-_WEBAUTHN_CHALLENGES: dict = {}  # challenge_b64url -> {"user_id": int, "email": str, "action": str, "exp": float, "remember_me": bool}
-
-
-def _b64url_encode(raw: bytes) -> str:
-    return _b64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def _b64url_decode(val: str) -> bytes:
-    pad = "=" * ((4 - len(val) % 4) % 4)
-    return _b64.urlsafe_b64decode(val + pad)
-
-
-def _prune_challenges():
-    now = _time.time()
-    expired = [k for k, v in _WEBAUTHN_CHALLENGES.items() if v.get("exp", 0) < now]
-    for k in expired:
-        _WEBAUTHN_CHALLENGES.pop(k, None)
+import webauthn_service as _wa
 
 
 async def _get_user_biometric_credentials(db_session: SessionDep, user_id: int) -> list:
@@ -1137,6 +1262,21 @@ async def _save_user_biometric_credentials(db_session: SessionDep, user_id: int,
     else:
         db_session.add(UserSettings(user_id=user_id, preferences=_json.dumps(prefs)))
     await db_session.commit()
+
+
+def _sanitized_device_list(creds: list) -> list:
+    return [
+        {
+            "credential_id": c.get("credential_id"),
+            "device_name": c.get("device_name", "This Device"),
+            "created_at": c.get("created_at"),
+            "last_used": c.get("last_used"),
+            "user_verified": bool(c.get("user_verified", True)),
+            "has_public_key": bool(c.get("public_key_pem")),
+            "sign_count": c.get("sign_count", 0),
+        }
+        for c in creds
+    ]
 
 
 def _issue_full_login_response(user: User, remember_me: bool = True) -> JSONResponse:
@@ -1210,8 +1350,10 @@ async def verify_mfa_login(payload: dict, db_session: SessionDep):
         backup_ok = await MFAService.verify_backup_code(db_session, user.id, code)
 
     if not (totp_ok or backup_ok):
+        await _record_auth_audit(db_session, user.id, "MFA_FAILED", status_val="failed")
         raise HTTPException(status_code=401, detail="Invalid authenticator or backup code.")
 
+    await _record_auth_audit(db_session, user.id, "MFA_VERIFIED", status_val="success")
     return _issue_full_login_response(user, remember_me=bool(decoded.get("remember_me", True)))
 
 
@@ -1221,28 +1363,28 @@ async def biometric_register_options(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Issue WebAuthn platform authenticator creation options (enforces device fingerprint / face unlock / screenlock)."""
-    _prune_challenges()
-    challenge = _b64url_encode(secrets.token_bytes(32))
-    _WEBAUTHN_CHALLENGES[challenge] = {
+    """Issue WebAuthn platform authenticator creation options (enforces UV=required)."""
+    rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
+    challenge = _wa.b64url_encode(secrets.token_bytes(32))
+    _wa.store_challenge(challenge, {
         "user_id": current_user.id,
         "email": current_user.email,
+        "rp_id": rp_id,
         "action": "register",
-        "exp": _time.time() + 300,
-    }
+    }, ttl_seconds=300)
     existing = await _get_user_biometric_credentials(db_session, current_user.id)
-    rp_id = request.url.hostname or "localhost"
     return {
         "challenge": challenge,
         "rp": {"name": "Finanza Digital Banking", "id": rp_id},
         "user": {
-            "id": _b64url_encode(str(current_user.id).encode("utf-8")),
+            "id": _wa.b64url_encode(str(current_user.id).encode("utf-8")),
             "name": current_user.email,
             "displayName": current_user.full_name or current_user.email,
         },
         "pubKeyCredParams": [
-            {"type": "public-key", "alg": -7},    # ES256
-            {"type": "public-key", "alg": -257},  # RS256
+            {"type": "public-key", "alg": -7},
+            {"type": "public-key", "alg": -257},
+            {"type": "public-key", "alg": -8},
         ],
         "timeout": 60000,
         "attestation": "none",
@@ -1265,51 +1407,92 @@ async def biometric_register_verify(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Verify WebAuthn platform authenticator enrollment and store credential for this device."""
+    """Cryptographically verify WebAuthn attestation, extract public key, and enroll passkey."""
     from models import Notification as DBNotification
 
-    _prune_challenges()
     credential_id = (payload.get("credential_id") or "").strip()
     client_data_b64 = (payload.get("clientDataJSON") or "").strip()
     auth_data_b64 = (payload.get("authenticatorData") or "").strip()
+    attestation_b64 = (payload.get("attestationObject") or "").strip()
+    spki_b64 = (payload.get("publicKey") or "").strip()
+    alg_hint = payload.get("publicKeyAlgorithm")
     device_name = (payload.get("device_name") or "This Device").strip()[:80]
 
     if not credential_id or not client_data_b64:
         raise HTTPException(status_code=400, detail="Missing WebAuthn credential attestation data.")
 
     try:
-        client_data = _json.loads(_b64url_decode(client_data_b64).decode("utf-8"))
+        client_data_bytes = _wa.b64url_decode(client_data_b64)
+        client_data = _json.loads(client_data_bytes.decode("utf-8"))
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid clientDataJSON encoding.")
 
     challenge = client_data.get("challenge", "")
-    rec = _WEBAUTHN_CHALLENGES.pop(challenge, None)
+    rec = _wa.pop_challenge(challenge)
     if not rec or rec.get("action") != "register" or rec.get("user_id") != current_user.id:
         raise HTTPException(status_code=400, detail="Biometric registration challenge expired or invalid.")
 
     if client_data.get("type") != "webauthn.create":
         raise HTTPException(status_code=400, detail="Invalid WebAuthn ceremony type.")
 
-    # Verify device performed User Presence (0x01) + User Verification (0x04) via fingerprint/face/screenlock
-    if auth_data_b64:
+    expected_rp_id = (rec.get("rp_id") or request.url.hostname or "localhost").lower()
+    origin = client_data.get("origin", "")
+    if not _wa.is_origin_allowed(origin, expected_rp_id):
+        raise HTTPException(status_code=403, detail="Origin mismatch in WebAuthn attestation.")
+
+    auth_bytes = b""
+    if attestation_b64:
         try:
-            auth_bytes = _b64url_decode(auth_data_b64)
-            if len(auth_bytes) >= 33:
-                flags = auth_bytes[32]
-                if (flags & 0x05) != 0x05:
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Device biometric / screenlock user verification (UV) was not completed.",
-                    )
-        except HTTPException:
-            raise
+            att_obj = _wa.cbor_decode(_wa.b64url_decode(attestation_b64))
+            if isinstance(att_obj, dict) and isinstance(att_obj.get("authData"), bytes):
+                auth_bytes = att_obj["authData"]
         except Exception:
-            pass
+            raise HTTPException(status_code=400, detail="Invalid WebAuthn attestationObject CBOR.")
+    elif auth_data_b64:
+        try:
+            auth_bytes = _wa.b64url_decode(auth_data_b64)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid authenticatorData encoding.")
+
+    if not auth_bytes:
+        raise HTTPException(status_code=400, detail="Missing authenticatorData/attestationObject for key extraction.")
+
+    try:
+        parsed_auth = _wa.parse_attested_auth_data(auth_bytes)
+    except Exception as parse_err:
+        raise HTTPException(status_code=400, detail=f"Invalid authenticatorData structure: {parse_err}")
+
+    if parsed_auth["rp_id_hash"] != _hashlib.sha256(expected_rp_id.encode("utf-8")).digest():
+        raise HTTPException(status_code=403, detail="RP ID hash mismatch during biometric registration.")
+
+    if not (parsed_auth["up"] and parsed_auth["uv"]):
+        raise HTTPException(
+            status_code=403,
+            detail="Device biometric / screenlock user verification (UV) was not completed.",
+        )
+
+    pub_pem = parsed_auth.get("public_key_pem")
+    alg = parsed_auth.get("alg")
+    if not pub_pem and spki_b64:
+        try:
+            pub_pem = _wa.spki_b64url_to_pem(spki_b64)
+            alg = int(alg_hint) if alg_hint is not None else -7
+        except Exception:
+            pub_pem = None
+
+    if not pub_pem:
+        raise HTTPException(
+            status_code=400,
+            detail="Public key could not be extracted from WebAuthn attestation. Please retry with a compliant authenticator.",
+        )
 
     creds = await _get_user_biometric_credentials(db_session, current_user.id)
     if not any(c.get("credential_id") == credential_id for c in creds):
         creds.append({
             "credential_id": credential_id,
+            "public_key_pem": pub_pem,
+            "alg": alg if alg is not None else -7,
+            "sign_count": int(parsed_auth.get("sign_count", 0)),
             "device_name": device_name,
             "user_agent": (request.headers.get("user-agent") or "")[:160],
             "created_at": datetime.utcnow().isoformat() + "Z",
@@ -1318,11 +1501,16 @@ async def biometric_register_verify(
         })
         await _save_user_biometric_credentials(db_session, current_user.id, creds)
 
+    await _record_auth_audit(
+        db_session, current_user.id, "BIOMETRIC_ENROLLED", status_val="success",
+        details={"device_name": device_name, "credential_id": credential_id[:24]},
+    )
+
     try:
         db_session.add(DBNotification(
             user_id=current_user.id,
             title="Device Biometrics Enrolled",
-            message=f"Platform biometric / screenlock passkey registered for '{device_name}'.",
+            message=f"Platform biometric passkey registered for '{device_name}'.",
             notification_type="security",
             is_read=False,
         ))
@@ -1330,7 +1518,7 @@ async def biometric_register_verify(
     except Exception:
         await db_session.rollback()
 
-    return {"success": True, "message": f"Device biometrics enrolled for {device_name}.", "devices": creds}
+    return {"success": True, "message": f"Device biometrics enrolled for {device_name}.", "devices": _sanitized_device_list(creds)}
 
 
 @auth_v1_router.get("/biometric/devices")
@@ -1339,7 +1527,7 @@ async def list_biometric_devices(
     current_user: User = Depends(get_current_user),
 ):
     creds = await _get_user_biometric_credentials(db_session, current_user.id)
-    return {"success": True, "devices": creds}
+    return {"success": True, "devices": _sanitized_device_list(creds)}
 
 
 @auth_v1_router.delete("/biometric/devices/{credential_id}")
@@ -1350,8 +1538,14 @@ async def delete_biometric_device(
 ):
     creds = await _get_user_biometric_credentials(db_session, current_user.id)
     updated = [c for c in creds if c.get("credential_id") != credential_id]
+    if len(updated) == len(creds):
+        raise HTTPException(status_code=404, detail="Biometric device not found.")
     await _save_user_biometric_credentials(db_session, current_user.id, updated)
-    return {"success": True, "message": "Biometric device removed.", "devices": updated}
+    await _record_auth_audit(
+        db_session, current_user.id, "BIOMETRIC_REMOVED", status_val="success",
+        details={"credential_id": credential_id[:24]},
+    )
+    return {"success": True, "message": "Biometric device removed.", "devices": _sanitized_device_list(updated)}
 
 
 @auth_v1_router.post("/biometric/login/options")
@@ -1360,10 +1554,9 @@ async def biometric_login_options(
     payload: dict,
     db_session: SessionDep,
 ):
-    """Issue WebAuthn assertion options enforcing device biometric / screenlock userVerification='required'."""
+    """Issue WebAuthn assertion options enforcing userVerification='required'."""
     from auth_utils import decode_access_token_full
 
-    _prune_challenges()
     mfa_token = (payload.get("mfa_token") or "").strip()
     email = (payload.get("email") or "").strip().lower()
     remember_me = True
@@ -1380,21 +1573,21 @@ async def biometric_login_options(
 
     user = await get_user_by_email(db_session, email=email)
     if not user:
-        raise HTTPException(status_code=404, detail="No biometric passkey enrolled for this account.")
+        raise HTTPException(status_code=404, detail="No biometric passkey available for this request.")
 
-    creds = await _get_user_biometric_credentials(db_session, user.id)
+    creds = [c for c in await _get_user_biometric_credentials(db_session, user.id) if c.get("public_key_pem")]
     if not creds:
-        raise HTTPException(status_code=404, detail="No device biometric passkey enrolled. Enable it in Security Settings first.")
+        raise HTTPException(status_code=404, detail="No compliant biometric passkey enrolled. Re-enroll in Security Settings.")
 
-    challenge = _b64url_encode(secrets.token_bytes(32))
-    _WEBAUTHN_CHALLENGES[challenge] = {
+    rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
+    challenge = _wa.b64url_encode(secrets.token_bytes(32))
+    _wa.store_challenge(challenge, {
         "user_id": user.id,
         "email": user.email,
+        "rp_id": rp_id,
         "action": "login",
         "remember_me": remember_me,
-        "exp": _time.time() + 300,
-    }
-    rp_id = request.url.hostname or "localhost"
+    }, ttl_seconds=300)
     return {
         "challenge": challenge,
         "rpId": rp_id,
@@ -1409,11 +1602,11 @@ async def biometric_login_options(
 
 @auth_v1_router.post("/biometric/login/verify")
 async def biometric_login_verify(
+    request: Request,
     payload: dict,
     db_session: SessionDep,
 ):
-    """Verify WebAuthn platform assertion (UP + UV flags, challenge, credential ownership) and complete login."""
-    _prune_challenges()
+    """Cryptographically verify WebAuthn assertion (signature, rpIdHash, origin, UV, sign_count) and complete login."""
     credential_id = (payload.get("credential_id") or "").strip()
     client_data_b64 = (payload.get("clientDataJSON") or "").strip()
     auth_data_b64 = (payload.get("authenticatorData") or "").strip()
@@ -1426,22 +1619,29 @@ async def biometric_login_verify(
         )
 
     try:
-        client_data = _json.loads(_b64url_decode(client_data_b64).decode("utf-8"))
-        auth_bytes = _b64url_decode(auth_data_b64)
-        sig_bytes = _b64url_decode(signature_b64)
+        client_data_bytes = _wa.b64url_decode(client_data_b64)
+        client_data = _json.loads(client_data_bytes.decode("utf-8"))
+        auth_bytes = _wa.b64url_decode(auth_data_b64)
+        sig_bytes = _wa.b64url_decode(signature_b64)
     except Exception:
         raise HTTPException(status_code=400, detail="Malformed WebAuthn assertion payload.")
 
     challenge = client_data.get("challenge", "")
-    rec = _WEBAUTHN_CHALLENGES.pop(challenge, None)
+    rec = _wa.pop_challenge(challenge)
     if not rec or rec.get("action") != "login":
         raise HTTPException(status_code=401, detail="Biometric challenge expired or invalid.")
 
     if client_data.get("type") != "webauthn.get":
         raise HTTPException(status_code=400, detail="Invalid WebAuthn assertion type.")
 
-    # Enforce UP (bit 0) + UV (bit 2) = 0x05 proving device fingerprint/face/screenlock verified the user
-    if len(auth_bytes) < 37 or (auth_bytes[32] & 0x05) != 0x05 or len(sig_bytes) < 16:
+    expected_rp_id = (rec.get("rp_id") or request.url.hostname or "localhost").lower()
+    if not _wa.is_origin_allowed(client_data.get("origin", ""), expected_rp_id):
+        raise HTTPException(status_code=403, detail="Origin mismatch in WebAuthn assertion.")
+
+    if len(auth_bytes) < 37 or auth_bytes[:32] != _hashlib.sha256(expected_rp_id.encode("utf-8")).digest():
+        raise HTTPException(status_code=403, detail="RP ID hash verification failed.")
+
+    if (auth_bytes[32] & 0x05) != 0x05:
         raise HTTPException(
             status_code=403,
             detail="Device biometric / screenlock verification failed (User Verification flag missing).",
@@ -1457,10 +1657,124 @@ async def biometric_login_verify(
 
     creds = await _get_user_biometric_credentials(db_session, user.id)
     matched = next((c for c in creds if c.get("credential_id") == credential_id), None)
-    if not matched:
-        raise HTTPException(status_code=401, detail="Unrecognized biometric device credential.")
+    if not matched or not matched.get("public_key_pem"):
+        await _record_auth_audit(db_session, user.id, "BIOMETRIC_LOGIN_FAILED", status_val="failed")
+        raise HTTPException(status_code=401, detail="Unrecognized or legacy biometric credential.")
 
+    if not _wa.verify_assertion_signature(
+        public_key_pem=matched["public_key_pem"],
+        auth_bytes=auth_bytes,
+        client_data_bytes=client_data_bytes,
+        signature_bytes=sig_bytes,
+        alg=matched.get("alg"),
+    ):
+        await _record_auth_audit(db_session, user.id, "BIOMETRIC_LOGIN_FAILED", status_val="failed", reason="Invalid cryptographic signature")
+        raise HTTPException(status_code=401, detail="Biometric cryptographic signature verification failed.")
+
+    import struct as _struct
+    new_sign_count = _struct.unpack_from(">I", auth_bytes, 33)[0]
+    old_sign_count = int(matched.get("sign_count", 0))
+    if old_sign_count > 0 and new_sign_count > 0 and new_sign_count <= old_sign_count:
+        await _record_auth_audit(db_session, user.id, "BIOMETRIC_CLONE_DETECTED", status_val="failed")
+        raise HTTPException(status_code=403, detail="Authenticator sign count rollback detected. Device blocked.")
+
+    matched["sign_count"] = new_sign_count
     matched["last_used"] = datetime.utcnow().isoformat() + "Z"
     await _save_user_biometric_credentials(db_session, user.id, creds)
+    await _record_auth_audit(db_session, user.id, "BIOMETRIC_LOGIN", status_val="success")
 
     return _issue_full_login_response(user, remember_me=bool(rec.get("remember_me", True)))
+
+
+@auth_v1_router.post("/step-up/options")
+async def step_up_options(
+    request: Request,
+    payload: dict,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Issue step-up challenge for high-risk actions (transfers, beneficiary, security changes)."""
+    action = (payload.get("action") or "transfer").strip()[:64]
+    creds = [c for c in await _get_user_biometric_credentials(db_session, current_user.id) if c.get("public_key_pem")]
+    has_totp = bool(getattr(current_user, "mfa_secret", None))
+    rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
+    challenge = _wa.b64url_encode(secrets.token_bytes(32))
+    _wa.store_challenge(challenge, {
+        "user_id": current_user.id,
+        "email": current_user.email,
+        "rp_id": rp_id,
+        "action": f"step_up:{action}",
+    }, ttl_seconds=180)
+    return {
+        "success": True,
+        "action": action,
+        "has_biometrics": len(creds) > 0,
+        "has_totp": has_totp,
+        "challenge": challenge,
+        "rpId": rp_id,
+        "timeout": 60000,
+        "userVerification": "required",
+        "allowCredentials": [
+            {"type": "public-key", "id": c["credential_id"], "transports": ["internal"]}
+            for c in creds
+        ],
+    }
+
+
+@auth_v1_router.post("/step-up/verify")
+async def step_up_verify(
+    request: Request,
+    payload: dict,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Verify step-up via WebAuthn biometric assertion OR TOTP code and return short-lived single-use X-Step-Up-Token."""
+    from mfa_service import MFAService
+    action = (payload.get("action") or "transfer").strip()[:64]
+    totp_code = (payload.get("code") or "").strip()
+
+    if totp_code:
+        if not current_user.mfa_secret or not MFAService.verify_token(current_user.mfa_secret, totp_code):
+            raise HTTPException(status_code=401, detail="Invalid authenticator code for step-up verification.")
+        token = _wa.issue_step_up_token(current_user.id, action=action, ttl_seconds=300)
+        await _record_auth_audit(db_session, current_user.id, "STEP_UP_TOTP", status_val="success", details={"action": action})
+        return {"success": True, "step_up_token": token, "expires_in": 300}
+
+    credential_id = (payload.get("credential_id") or "").strip()
+    client_data_b64 = (payload.get("clientDataJSON") or "").strip()
+    auth_data_b64 = (payload.get("authenticatorData") or "").strip()
+    signature_b64 = (payload.get("signature") or "").strip()
+    if not credential_id or not client_data_b64 or not auth_data_b64 or not signature_b64:
+        raise HTTPException(status_code=400, detail="Provide either TOTP code or WebAuthn biometric assertion.")
+
+    try:
+        client_data_bytes = _wa.b64url_decode(client_data_b64)
+        client_data = _json.loads(client_data_bytes.decode("utf-8"))
+        auth_bytes = _wa.b64url_decode(auth_data_b64)
+        sig_bytes = _wa.b64url_decode(signature_b64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Malformed WebAuthn step-up payload.")
+
+    rec = _wa.pop_challenge(client_data.get("challenge", ""))
+    if not rec or rec.get("user_id") != current_user.id or rec.get("action") != f"step_up:{action}":
+        raise HTTPException(status_code=401, detail="Step-up challenge expired or invalid.")
+
+    expected_rp_id = (rec.get("rp_id") or request.url.hostname or "localhost").lower()
+    if not _wa.is_origin_allowed(client_data.get("origin", ""), expected_rp_id):
+        raise HTTPException(status_code=403, detail="Origin mismatch in step-up assertion.")
+    if len(auth_bytes) < 37 or auth_bytes[:32] != _hashlib.sha256(expected_rp_id.encode("utf-8")).digest():
+        raise HTTPException(status_code=403, detail="RP ID mismatch in step-up assertion.")
+    if (auth_bytes[32] & 0x05) != 0x05:
+        raise HTTPException(status_code=403, detail="User verification flag missing.")
+
+    creds = await _get_user_biometric_credentials(db_session, current_user.id)
+    matched = next((c for c in creds if c.get("credential_id") == credential_id), None)
+    if not matched or not matched.get("public_key_pem"):
+        raise HTTPException(status_code=401, detail="Unrecognized biometric credential.")
+
+    if not _wa.verify_assertion_signature(matched["public_key_pem"], auth_bytes, client_data_bytes, sig_bytes, matched.get("alg")):
+        raise HTTPException(status_code=401, detail="Step-up biometric signature verification failed.")
+
+    token = _wa.issue_step_up_token(current_user.id, action=action, ttl_seconds=300)
+    await _record_auth_audit(db_session, current_user.id, "STEP_UP_BIOMETRIC", status_val="success", details={"action": action})
+    return {"success": True, "step_up_token": token, "expires_in": 300}

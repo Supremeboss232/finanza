@@ -291,3 +291,66 @@ async def admin_reject_kyc(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error rejecting KYC: {str(e)}"
         )
+
+
+@kyc_router.get("/kyc/liveness/challenge")
+async def get_kyc_liveness_challenge(
+    current_user: User = Depends(get_current_user),
+):
+    """Issue a short-lived anti-spoofing liveness prompt & token bound to the authenticated user."""
+    import json as _kjson
+    import secrets as _ksec
+    from otp_service import otp_service
+
+    prompts = [
+        "Look straight at the camera with good lighting and neutral expression",
+        "Hold your chin level and ensure your full face is clearly visible",
+        "Blink once and keep your face centered inside the frame",
+    ]
+    prompt = _ksec.choice(prompts)
+    token = _ksec.token_urlsafe(24)
+    otp_service._set(
+        f"finanza:liveness:{token}",
+        _kjson.dumps({"user_id": current_user.id, "prompt": prompt}),
+        600,
+    )
+    return {"success": True, "liveness_token": token, "prompt": prompt, "expires_in": 600}
+
+
+@kyc_router.get("/kyc/files/{user_id}/{filename}")
+async def serve_private_kyc_file(
+    user_id: int,
+    filename: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Serve KYC ID / selfie files ONLY to the owning user or an authorized admin/compliance user."""
+    from pathlib import Path as _KPath
+    from fastapi.responses import FileResponse as _FileResp
+    from config import settings as _settings
+
+    is_admin = current_user.email == _settings.ADMIN_EMAIL or bool(getattr(current_user, "is_admin", False))
+    if current_user.id != user_id and not is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this KYC document")
+
+    safe_name = _KPath(filename).name
+    if safe_name != filename or ".." in filename or "/" in filename or chr(92) in filename:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid file path")
+
+    priv_path = (_KPath("private/uploads/kyc") / safe_name).resolve()
+    priv_root = _KPath("private/uploads/kyc").resolve()
+    if str(priv_path).startswith(str(priv_root)) and priv_path.is_file():
+        return _FileResp(
+            path=str(priv_path),
+            headers={"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"},
+        )
+
+    # Legacy fallback if file was created before private migration
+    legacy_path = (_KPath("static/uploads/kyc") / safe_name).resolve()
+    legacy_root = _KPath("static/uploads/kyc").resolve()
+    if str(legacy_path).startswith(str(legacy_root)) and legacy_path.is_file():
+        return _FileResp(
+            path=str(legacy_path),
+            headers={"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"},
+        )
+
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KYC document not found")

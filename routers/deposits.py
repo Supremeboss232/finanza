@@ -7,7 +7,7 @@ import uuid
 import json
 from decimal import Decimal
 
-from deps import CurrentUserDep, SessionDep
+from deps import CurrentUserDep, VerifiedUserDep, SessionDep
 from schemas import Deposit as PydanticDeposit, DepositCreate, TransactionCreate
 from crud import get_user_deposits, create_user_deposit, get_deposit, create_user_transaction
 from transaction_validator import TransactionValidator
@@ -20,7 +20,7 @@ deposits_router = APIRouter(prefix="/api/v1/deposits", tags=["deposits"])
 @deposits_router.post("/", response_model=PydanticDeposit, status_code=status.HTTP_201_CREATED)
 async def create_deposit_for_current_user(
     deposit: DepositCreate,
-    current_user: CurrentUserDep,
+    current_user: VerifiedUserDep,
     db_session: SessionDep,
 ):
     """

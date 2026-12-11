@@ -349,6 +349,51 @@
     </div>
 </div>
 
+
+<!-- High-Value Transfer Step-Up Verification Modal ($2,500+) -->
+<div class="modal fade" id="transferStepUpModal" tabindex="-1" aria-labelledby="transferStepUpLabel" aria-hidden="true" data-bs-backdrop="static">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content border-0 shadow-lg" style="border-radius:14px;">
+      <div class="modal-header border-bottom" style="background:linear-gradient(135deg,#0f172a,#1e293b);color:#fff;border-radius:14px 14px 0 0;">
+        <div>
+          <h5 class="modal-title fw-bold mb-0" id="transferStepUpLabel"><i class="fas fa-shield-halved text-emerald-400 me-2"></i>Verify High-Value Transfer</h5>
+          <div class="small text-white-50">Additional verification is required for transfers of $2,500 or more</div>
+        </div>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close" id="stepUpCloseBtn"></button>
+      </div>
+      <div class="modal-body p-4">
+        <div class="alert alert-light border d-flex justify-content-between align-items-center mb-3">
+          <div>
+            <div class="text-muted small">Pending Transfer</div>
+            <div class="fw-bold text-dark" id="stepUpSummaryTarget">Recipient</div>
+          </div>
+          <div class="fs-5 fw-extrabold text-primary tabular-nums" id="stepUpSummaryAmount">$0.00</div>
+        </div>
+        <div id="stepUpErrorBox" class="alert alert-danger small py-2 mb-3" style="display:none;"></div>
+        <div id="stepUpBiometricSection" class="mb-3" style="display:none;">
+          <button type="button" class="btn btn-dark w-100 py-2 fw-semibold" id="stepUpBiometricBtn">
+            <i class="fas fa-fingerprint me-2"></i>Verify with Device Passkey / Biometrics
+          </button>
+          <div class="text-center text-muted small my-2" id="stepUpDivider" style="display:none;">or enter authenticator code</div>
+        </div>
+        <form id="stepUpTotpForm">
+          <label class="form-label fw-semibold small" for="stepUpTotpInput">6-Digit Authenticator Code</label>
+          <div class="input-group mb-3">
+            <span class="input-group-text bg-white"><i class="fas fa-key text-muted"></i></span>
+            <input type="text" class="form-control font-monospace text-center fs-5" id="stepUpTotpInput" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="000000" autocomplete="one-time-code">
+          </div>
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-light border flex-fill" data-bs-dismiss="modal" id="stepUpCancelBtn">Cancel</button>
+            <button type="submit" class="btn btn-primary flex-fill fw-semibold" id="stepUpVerifyBtn">
+              <i class="fas fa-check-circle me-1"></i>Verify &amp; Send
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script src="/static/js/user-shell.js"></script>
 <script>
@@ -356,11 +401,173 @@ let savedRecipients = [];
 let transferHistory = [];
 let currentQuote = null;
 
+function escHtml(v) {
+    const d = document.createElement('div');
+    d.textContent = v == null ? '' : String(v);
+    return d.innerHTML;
+}
+
+function b64UrlToUint8Array(b64url) {
+    const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+    const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(b64);
+    const arr = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+    return arr;
+}
+
+function bufToB64Url(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function promptTransferStepUp(bodyPayload) {
+    const opts = await FinanzaShell.api('/api/v1/auth/step-up/options', {
+        method: 'POST',
+        body: { action: 'transfer' }
+    });
+    return new Promise((resolve, reject) => {
+        const modalEl = document.getElementById('transferStepUpModal');
+        const bsModal = bootstrap.Modal.getOrCreateInstance(modalEl);
+        const errBox = document.getElementById('stepUpErrorBox');
+        const bioSec = document.getElementById('stepUpBiometricSection');
+        const divider = document.getElementById('stepUpDivider');
+        const bioBtn = document.getElementById('stepUpBiometricBtn');
+        const totpForm = document.getElementById('stepUpTotpForm');
+        const totpInput = document.getElementById('stepUpTotpInput');
+        const verifyBtn = document.getElementById('stepUpVerifyBtn');
+        const cancelBtn = document.getElementById('stepUpCancelBtn');
+        const closeBtn = document.getElementById('stepUpCloseBtn');
+
+        document.getElementById('stepUpSummaryTarget').textContent = bodyPayload.recipient_name || bodyPayload.recipient_account || 'Recipient';
+        document.getElementById('stepUpSummaryAmount').textContent = FinanzaShell.fmt(bodyPayload.amount, bodyPayload.currency || 'USD', true);
+        errBox.style.display = 'none';
+        errBox.textContent = '';
+        totpInput.value = '';
+
+        const canWebAuthn = !!(opts.has_biometrics && opts.allowCredentials && opts.allowCredentials.length && window.PublicKeyCredential && navigator.credentials);
+        bioSec.style.display = canWebAuthn ? 'block' : 'none';
+        divider.style.display = (canWebAuthn && opts.has_totp !== false) ? 'block' : 'none';
+
+        let settled = false;
+        function cleanup() {
+            bioBtn.onclick = null;
+            totpForm.onsubmit = null;
+            cancelBtn.onclick = null;
+            closeBtn.onclick = null;
+            modalEl.removeEventListener('hidden.bs.modal', onHidden);
+        }
+        function onHidden() {
+            if (!settled) {
+                settled = true;
+                cleanup();
+                reject(new Error('Step-up verification cancelled.'));
+            }
+        }
+        modalEl.addEventListener('hidden.bs.modal', onHidden);
+
+        bioBtn.onclick = async () => {
+            errBox.style.display = 'none';
+            bioBtn.disabled = true;
+            try {
+                const pubKeyOpts = {
+                    challenge: b64UrlToUint8Array(opts.challenge),
+                    rpId: opts.rpId,
+                    timeout: opts.timeout || 60000,
+                    userVerification: opts.userVerification || 'required',
+                    allowCredentials: (opts.allowCredentials || []).map(c => ({
+                        type: 'public-key',
+                        id: b64UrlToUint8Array(c.id),
+                        transports: c.transports || ['internal']
+                    }))
+                };
+                const assertion = await navigator.credentials.get({ publicKey: pubKeyOpts });
+                const vRes = await FinanzaShell.api('/api/v1/auth/step-up/verify', {
+                    method: 'POST',
+                    body: {
+                        action: 'transfer',
+                        credential_id: assertion.id || bufToB64Url(assertion.rawId),
+                        clientDataJSON: bufToB64Url(assertion.response.clientDataJSON),
+                        authenticatorData: bufToB64Url(assertion.response.authenticatorData),
+                        signature: bufToB64Url(assertion.response.signature)
+                    }
+                });
+                settled = true;
+                cleanup();
+                bsModal.hide();
+                resolve(vRes.step_up_token);
+            } catch (err) {
+                errBox.textContent = err.message || 'Biometric verification failed.';
+                errBox.style.display = 'block';
+            } finally {
+                bioBtn.disabled = false;
+            }
+        };
+
+        totpForm.onsubmit = async (ev) => {
+            ev.preventDefault();
+            const code = (totpInput.value || '').trim();
+            if (!/^[0-9]{6}$/.test(code)) {
+                errBox.textContent = 'Enter a valid 6-digit authenticator code.';
+                errBox.style.display = 'block';
+                return;
+            }
+            errBox.style.display = 'none';
+            verifyBtn.disabled = true;
+            try {
+                const vRes = await FinanzaShell.api('/api/v1/auth/step-up/verify', {
+                    method: 'POST',
+                    body: { action: 'transfer', code: code }
+                });
+                settled = true;
+                cleanup();
+                bsModal.hide();
+                resolve(vRes.step_up_token);
+            } catch (err) {
+                errBox.textContent = err.message || 'Invalid authenticator code.';
+                errBox.style.display = 'block';
+            } finally {
+                verifyBtn.disabled = false;
+            }
+        };
+
+        bsModal.show();
+        setTimeout(() => totpInput.focus(), 250);
+    });
+}
+
+async function executeTransferWithStepUp(bodyPayload) {
+    const idempotencyKey = (window.crypto && typeof window.crypto.randomUUID === 'function')
+        ? window.crypto.randomUUID()
+        : ('tr-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+    try {
+        return await FinanzaShell.api('/api/user/transfers', {
+            method: 'POST',
+            headers: { 'Idempotency-Key': idempotencyKey },
+            body: bodyPayload
+        });
+    } catch (err) {
+        if (err && err.status === 403 && /step-up|mfa|biometric/i.test(err.message || '')) {
+            const stepUpToken = await promptTransferStepUp(bodyPayload);
+            return await FinanzaShell.api('/api/user/transfers', {
+                method: 'POST',
+                headers: {
+                    'Idempotency-Key': idempotencyKey,
+                    'X-Step-Up-Token': stepUpToken
+                },
+                body: bodyPayload
+            });
+        }
+        throw err;
+    }
+}
+
 function switchTransferTab(tabName, btnEl) {
     document.querySelectorAll('.transfer-pane').forEach(p => p.style.display = 'none');
     const target = document.getElementById(`pane-${tabName}`);
     if (target) target.style.display = 'block';
-
     document.querySelectorAll('#transferNavTabs .fb-tab-btn').forEach(b => b.classList.remove('active'));
     if (btnEl) {
         btnEl.classList.add('active');
@@ -383,9 +590,8 @@ function syncCorridorCurrencyFromCountry() {
 async function updateIntlPreview() {
     const amt = parseFloat(document.getElementById('intlAmount').value || 0);
     const cur = document.getElementById('intlCurrency').value;
-
     try {
-        const q = await FinanzaShell.api(`/api/v1/settlement/fx-quote?from_currency=USD&to_currency=${cur}&amount=${amt}`);
+        const q = await FinanzaShell.api(`/api/v1/settlement/fx-quote?from_currency=USD&to_currency=${encodeURIComponent(cur)}&amount=${amt}`);
         if (q && q.success) {
             currentQuote = q;
             document.getElementById('intlFeeDisplay').value = `$${Number(q.fee_amount).toFixed(2)}`;
@@ -405,20 +611,18 @@ function renderLiveSettlementTrace(ref, steps, corridorRail) {
     const body = document.getElementById('liveSettlementTrackerBody');
     document.getElementById('liveTraceRefBadge').textContent = ref;
     card.style.display = 'block';
-
     const traceSteps = steps || [
         { step: 1, stage: 'Core Ledger & OFAC SDN Check', detail: 'Sender account debited • US Treasury OFAC Clear' },
         { step: 2, stage: 'Payrail Clearing Pool Lock', detail: 'Verified Finanza Base Clearing Account liquidity' },
         { step: 3, stage: 'Corridor FX Conversion', detail: `Executed via ${corridorRail || 'Payrail Switch'}` },
         { step: 4, stage: 'Beneficiary Institution Credited', detail: 'Final settlement acknowledgment received (HTTP 200)' }
     ];
-
     body.innerHTML = traceSteps.map(s => `
         <div class="d-flex align-items-start gap-2 mb-2 pb-2 border-bottom">
             <span class="badge bg-success rounded-circle p-1"><i class="fas fa-check"></i></span>
             <div>
-                <div class="fw-bold text-dark">Step ${s.step}: ${s.stage}</div>
-                <div class="text-muted" style="font-size:0.78rem;">${s.detail}</div>
+                <div class="fw-bold text-dark">Step ${escHtml(s.step)}: ${escHtml(s.stage)}</div>
+                <div class="text-muted" style="font-size:0.78rem;">${escHtml(s.detail)}</div>
             </div>
         </div>
     `).join('');
@@ -432,7 +636,6 @@ async function loadTransfersWorkspace() {
     const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
     const schedDate = document.getElementById('schedStartDate');
     if (schedDate && !schedDate.value) schedDate.value = tomorrow;
-
     updateIntlPreview();
 
     try {
@@ -449,7 +652,7 @@ async function loadTransfersWorkspace() {
         transferHistory = (trfRes.status === 'fulfilled' && Array.isArray(trfRes.value)) ? trfRes.value : [];
 
         const acctOptions = accounts.map(a =>
-            `<option value="${a.id}">${(a.account_type || 'Checking').toUpperCase()} (${a.account_number}) — ${FinanzaShell.fmt(a.balance, a.currency || 'USD', true)}</option>`
+            `<option value="${escHtml(a.id)}">${escHtml((a.account_type || 'Checking').toUpperCase())} (${escHtml(a.account_number)}) — ${escHtml(FinanzaShell.fmt(a.balance, a.currency || 'USD', true))}</option>`
         ).join('');
         document.querySelectorAll('.source-account-select').forEach(sel => {
             sel.innerHTML = acctOptions || '<option value="">Primary Checking Account</option>';
@@ -460,7 +663,7 @@ async function loadTransfersWorkspace() {
 
         const recSelect = document.getElementById('domSavedRecipientSelect');
         recSelect.innerHTML = '<option value="">— Enter New Recipient Below —</option>' +
-            savedRecipients.map((r, idx) => `<option value="${idx}">${r.name} (${r.account_number || r.email || 'Saved'})</option>`).join('');
+            savedRecipients.map((r, idx) => `<option value="${idx}">${escHtml(r.name)} (${escHtml(r.account_number || r.email || 'Saved')})</option>`).join('');
 
         const benContainer = document.getElementById('beneficiariesListContainer');
         if (!savedRecipients.length) {
@@ -469,8 +672,8 @@ async function loadTransfersWorkspace() {
             benContainer.innerHTML = savedRecipients.map((r, i) => `
                 <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
                     <div>
-                        <div class="fw-bold">${r.name}</div>
-                        <small class="text-muted"><code class="bank-code">${r.account_number || r.email || '—'}</code> • ${r.bank_name || 'Bank'}</small>
+                        <div class="fw-bold">${escHtml(r.name)}</div>
+                        <small class="text-muted"><code class="bank-code">${escHtml(r.account_number || r.email || '—')}</code> • ${escHtml(r.bank_name || 'Bank')}</small>
                     </div>
                     <button type="button" class="btn btn-sm btn-outline-primary" onclick="selectBeneficiaryAndSend(${i})">
                         <i class="fas fa-paper-plane me-1"></i>Send Money
@@ -487,13 +690,13 @@ async function loadTransfersWorkspace() {
                 const isCredit = (t.direction || '').toLowerCase() === 'credit';
                 return `
                     <tr>
-                        <td class="text-nowrap small">${FinanzaShell.fmtDate(t.created_at)}</td>
+                        <td class="text-nowrap small">${escHtml(FinanzaShell.fmtDate(t.created_at))}</td>
                         <td>
-                            <div class="fw-semibold small">${t.recipient_name || 'Transfer'}</div>
-                            <code class="bank-code text-muted" style="font-size:0.72rem;">${t.reference_number || ('TXN-' + t.id)}</code>
+                            <div class="fw-semibold small">${escHtml(t.recipient_name || 'Transfer')}</div>
+                            <code class="bank-code text-muted" style="font-size:0.72rem;">${escHtml(t.reference_number || ('TXN-' + t.id))}</code>
                         </td>
                         <td class="text-end tabular-nums fw-bold ${isCredit ? 'text-success' : 'text-dark'}">
-                            ${isCredit ? '+' : '-'}${FinanzaShell.fmt(t.amount)}
+                            ${isCredit ? '+' : '-'}${escHtml(FinanzaShell.fmt(t.amount))}
                         </td>
                         <td class="text-end">
                             <button type="button" class="btn btn-sm btn-light border py-0 px-2" onclick="FinanzaShell.showReceipt(transferHistory[${idx}])">
@@ -535,19 +738,16 @@ document.getElementById('domesticTransferForm').addEventListener('submit', async
     try {
         const routingOrEmail = document.getElementById('domRoutingOrEmail').value.trim();
         const isEmail = routingOrEmail.includes('@');
-        const res = await FinanzaShell.api('/api/user/transfers', {
-            method: 'POST',
-            body: {
-                from_account_id: document.getElementById('domSourceAccount').value,
-                transfer_type: document.getElementById('domTransferType').value,
-                recipient_name: document.getElementById('domRecipientName').value,
-                recipient_account: document.getElementById('domRecipientAccount').value,
-                recipient_email: isEmail ? routingOrEmail : '',
-                routing_number: !isEmail ? routingOrEmail : '',
-                amount: parseFloat(document.getElementById('domAmount').value),
-                memo: document.getElementById('domMemo').value,
-                save_recipient: document.getElementById('domSaveRecipient').checked
-            }
+        const res = await executeTransferWithStepUp({
+            from_account_id: document.getElementById('domSourceAccount').value,
+            transfer_type: document.getElementById('domTransferType').value,
+            recipient_name: document.getElementById('domRecipientName').value,
+            recipient_account: document.getElementById('domRecipientAccount').value,
+            recipient_email: isEmail ? routingOrEmail : '',
+            routing_number: !isEmail ? routingOrEmail : '',
+            amount: parseFloat(document.getElementById('domAmount').value),
+            memo: document.getElementById('domMemo').value,
+            save_recipient: document.getElementById('domSaveRecipient').checked
         });
         renderLiveSettlementTrace(res.reference_number, res.settlement_steps, 'Payrail RTGS / Domestic Rail');
         FinanzaShell.toast(`${res.message} (Ref: ${res.reference_number})`, 'success');
@@ -572,20 +772,17 @@ document.getElementById('intlTransferForm').addEventListener('submit', async (e)
     try {
         const cur = document.getElementById('intlCurrency').value;
         const amt = parseFloat(document.getElementById('intlAmount').value);
-        const res = await FinanzaShell.api('/api/user/transfers', {
-            method: 'POST',
-            body: {
-                from_account_id: document.getElementById('intlSourceAccount').value,
-                transfer_type: 'international_wire',
-                recipient_name: document.getElementById('intlRecipientName').value,
-                recipient_account: document.getElementById('intlIban').value,
-                routing_number: document.getElementById('intlSwift').value,
-                country: document.getElementById('intlCountry').value,
-                currency: cur,
-                amount: amt,
-                memo: `${document.getElementById('intlBankName').value} — ${document.getElementById('intlMemo').value}`,
-                save_recipient: true
-            }
+        const res = await executeTransferWithStepUp({
+            from_account_id: document.getElementById('intlSourceAccount').value,
+            transfer_type: 'international_wire',
+            recipient_name: document.getElementById('intlRecipientName').value,
+            recipient_account: document.getElementById('intlIban').value,
+            routing_number: document.getElementById('intlSwift').value,
+            country: document.getElementById('intlCountry').value,
+            currency: cur,
+            amount: amt,
+            memo: `${document.getElementById('intlBankName').value} — ${document.getElementById('intlMemo').value}`,
+            save_recipient: true
         });
         renderLiveSettlementTrace(
             res.reference_number,
@@ -615,16 +812,13 @@ document.getElementById('scheduledTransferForm').addEventListener('submit', asyn
     try {
         const freq = document.getElementById('schedFrequency').value;
         const startDate = document.getElementById('schedStartDate').value;
-        const res = await FinanzaShell.api('/api/user/transfers', {
-            method: 'POST',
-            body: {
-                from_account_id: document.getElementById('schedSourceAccount').value,
-                transfer_type: `scheduled_${freq}_transfer`,
-                recipient_name: document.getElementById('schedRecipientName').value,
-                recipient_account: document.getElementById('schedRecipientAccount').value,
-                amount: parseFloat(document.getElementById('schedAmount').value),
-                memo: `${document.getElementById('schedMemo').value || 'Standing Order'} (Starts ${startDate})`
-            }
+        const res = await executeTransferWithStepUp({
+            from_account_id: document.getElementById('schedSourceAccount').value,
+            transfer_type: `scheduled_${freq}_transfer`,
+            recipient_name: document.getElementById('schedRecipientName').value,
+            recipient_account: document.getElementById('schedRecipientAccount').value,
+            amount: parseFloat(document.getElementById('schedAmount').value),
+            memo: `${document.getElementById('schedMemo').value || 'Standing Order'} (Starts ${startDate})`
         });
         FinanzaShell.toast(`Standing order authorized! Ref: ${res.reference_number}`, 'success');
         e.target.reset();

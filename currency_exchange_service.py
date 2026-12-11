@@ -47,23 +47,25 @@ class CurrencyService:
             if existing:
                 return {"success": False, "error": "Account already multi-currency"}
             
-            # Create multi-currency record
+            if isinstance(secondary_currencies, str):
+                sec_list = [c.strip().upper() for c in secondary_currencies.split(",") if c.strip()]
+            elif secondary_currencies:
+                sec_list = [str(c).strip().upper() for c in secondary_currencies if str(c).strip()]
+            else:
+                sec_list = []
+
             mca = MultiCurrencyAccount(
                 account_id=account_id,
-                base_currency=base_currency,
-                secondary_currencies=",".join(secondary_currencies) if secondary_currencies else None,
+                base_currency=base_currency.upper(),
+                secondary_currencies=",".join(sec_list) if sec_list else None,
                 is_active=True,
                 created_by=created_by,
                 created_at=datetime.utcnow()
             )
-            
             db.add(mca)
-            
-            # Create currency sub-accounts
-            if secondary_currencies:
+            if sec_list:
                 from models import CurrencySubAccount
-                
-                for currency in secondary_currencies:
+                for currency in sec_list:
                     sub_account = CurrencySubAccount(
                         account_id=account_id,
                         currency=currency,
@@ -549,7 +551,8 @@ class CurrencyConversionService:
         db: Session,
         amount: float,
         from_currency: str,
-        to_currency: str
+        to_currency: str,
+        fee_type: str = "standard",
     ) -> dict:
         """
         Convert amount from one currency to another
@@ -593,7 +596,8 @@ class CurrencyConversionService:
         from_currency: str,
         to_currency: str,
         amount: float,
-        fee_type: str = "standard"
+        fee_type: str = "standard",
+        created_by: Optional[int] = None,
     ) -> dict:
         """
         Transfer funds between accounts in different currencies

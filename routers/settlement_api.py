@@ -620,7 +620,11 @@ async def allocate_clearing_pool_liquidity(
             }
         else:
             try:
-                async with httpx.AsyncClient(verify=False, timeout=8.0) as client:
+                from security_validators import is_safe_outbound_url
+                ok_url, url_err = is_safe_outbound_url(endpoint_url)
+                if not ok_url:
+                    raise ValueError(url_err)
+                async with httpx.AsyncClient(timeout=8.0) as client:
                     r = await client.post(
                         endpoint_url,
                         json=event_payload,
@@ -840,7 +844,11 @@ async def dispatch_interbank_settlement(
         else:
             t0 = time.perf_counter()
             try:
-                async with httpx.AsyncClient(verify=False, timeout=8.0) as client:
+                from security_validators import is_safe_outbound_url
+                ok_url, url_err = is_safe_outbound_url(endpoint_url)
+                if not ok_url:
+                    raise ValueError(url_err)
+                async with httpx.AsyncClient(timeout=8.0) as client:
                     r = await client.post(
                         endpoint_url,
                         json=webhook_event,

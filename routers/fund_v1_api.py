@@ -729,8 +729,16 @@ async def log_audit_event(
 
 @fund_v1_router.websocket("/ws/updates")
 async def websocket_fund_updates(websocket: WebSocket):
-    """WebSocket endpoint for real-time fund updates."""
-    await ws_manager.connect(websocket)
+    """Authenticated WebSocket endpoint for real-time fund updates."""
+    from routers.realtime import _resolve_user_from_websocket
+    from config import settings as _app_settings
+
+    user = await _resolve_user_from_websocket(websocket)
+    if not user:
+        await websocket.close(code=1008)
+        return
+    is_admin = bool(getattr(user, "is_admin", False) or user.email == _app_settings.ADMIN_EMAIL)
+    await ws_manager.connect(websocket, user_id=user.id, is_admin=is_admin)
     try:
         while True:
             await websocket.receive_text()

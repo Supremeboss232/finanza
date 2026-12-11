@@ -1,6 +1,8 @@
 """User API endpoints for fetching and managing user-specific financial data."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+import hashlib
+import math
 from typing import List, Optional
 from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -900,45 +902,97 @@ async def update_card_balance(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Transfer funds between user's primary bank account and their card balance."""
-    from crud import get_card
+    """Transfer funds between user's primary bank account and their card balance atomically."""
+    from models import Card, AccountHold
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be a finite positive number greater than $0.00")
+    if amount > 100000.0:
+        raise HTTPException(status_code=400, detail="Single card balance transfer limit is $100,000.00")
 
-    card = await get_card(db_session, card_id)
-    if not card or card.user_id != current_user.id:
+    amt_dec = Decimal(str(round(amount, 2)))
+    if amt_dec <= Decimal("0.00"):
+        raise HTTPException(status_code=400, detail="Amount must be at least $0.01")
+
+    card_res = await db_session.execute(
+        select(Card).where(Card.id == card_id, Card.user_id == current_user.id).with_for_update()
+    )
+    card = card_res.scalar_one_or_none()
+    if not card:
         raise HTTPException(status_code=404, detail="Card not found")
 
-    account = await _get_or_create_primary_account(db_session, current_user)
-    acct_bal = float(account.balance or 0)
-    card_bal = float(card.balance or 0)
+    primary_acc = await _get_or_create_primary_account(db_session, current_user)
+    acc_res = await db_session.execute(
+        select(Account).where(Account.id == primary_acc.id, Account.owner_id == current_user.id).with_for_update()
+    )
+    account = acc_res.scalar_one_or_none() or primary_acc
+    if (getattr(account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+        raise HTTPException(status_code=403, detail=f"Account {account.account_number} is {account.status}")
 
-    if transaction_type.lower() == "deposit":
-        if acct_bal < amount:
-            raise HTTPException(status_code=400, detail=f"Insufficient account balance (${acct_bal:,.2f})")
-        account.balance = Decimal(str(round(acct_bal - amount, 2)))
-        card.balance = Decimal(str(round(card_bal + amount, 2)))
+    hold_res = await db_session.execute(
+        select(AccountHold).where(AccountHold.account_id == account.id, AccountHold.released_at == None)
+    )
+    if hold_res.scalars().first():
+        raise HTTPException(status_code=403, detail="Account has an active hold")
+
+    acct_bal = Decimal(str(round(float(account.balance or 0), 2)))
+    card_bal = Decimal(str(round(float(card.balance or 0), 2)))
+    tx_type_norm = (transaction_type or "").strip().lower()
+    ref_num = f"CARD-{uuid.uuid4().hex[:10].upper()}"
+
+    if tx_type_norm == "deposit":
+        if acct_bal < amt_dec:
+            raise HTTPException(status_code=400, detail=f"Insufficient account balance (${float(acct_bal):,.2f})")
+        account.balance = acct_bal - amt_dec
+        card.balance = card_bal + amt_dec
         action = "loaded onto"
-    elif transaction_type.lower() == "withdrawal":
-        if card_bal < amount:
+        ledger_dir = "debit"
+    elif tx_type_norm == "withdrawal":
+        if card_bal < amt_dec:
             raise HTTPException(status_code=400, detail="Insufficient card balance")
-        card.balance = Decimal(str(round(card_bal - amount, 2)))
-        account.balance = Decimal(str(round(acct_bal + amount, 2)))
+        card.balance = card_bal - amt_dec
+        account.balance = acct_bal + amt_dec
         action = "transferred to account from"
+        ledger_dir = "credit"
     else:
         raise HTTPException(status_code=400, detail="Invalid transaction type")
 
+    txn = Transaction(
+        user_id=current_user.id,
+        account_id=account.id,
+        amount=amt_dec,
+        transaction_type=f"card_{tx_type_norm}",
+        direction=ledger_dir,
+        status="completed",
+        description=f"Card #{card.id} balance {tx_type_norm}",
+        reference_number=ref_num,
+        kyc_status_at_time=getattr(current_user, "kyc_status", "approved"),
+    )
+    db_session.add(txn)
     db_session.add(account)
     db_session.add(card)
+    await db_session.flush()
+    await _record_ledger_entry(
+        db_session,
+        txn=txn,
+        user_id=current_user.id,
+        entry_type=ledger_dir,
+        amount=amt_dec,
+        description=txn.description,
+        reference_number=ref_num,
+        source_user_id=current_user.id if ledger_dir == "debit" else None,
+        destination_user_id=current_user.id if ledger_dir == "credit" else None,
+    )
     await db_session.commit()
     await db_session.refresh(card)
-
     return {
         "success": True,
-        "message": f"${amount:.2f} {action} card",
+        "message": f"${float(amt_dec):.2f} {action} card",
         "card_id": card.id,
         "new_balance": float(card.balance),
         "account_balance": float(account.balance),
         "transaction_type": transaction_type,
         "card_status": card.status,
+        "reference_number": ref_num,
     }
 
 
@@ -1013,7 +1067,26 @@ async def get_login_history(
     current_user: User = Depends(get_current_user),
     limit: int = 50,
 ):
-    return {"login_history": []}
+    from models import AuditLog
+    safe_lim = max(1, min(int(limit or 50), 100))
+    res = await db_session.execute(
+        select(AuditLog)
+        .where(AuditLog.user_id == current_user.id)
+        .order_by(desc(AuditLog.created_at))
+        .limit(safe_lim)
+    )
+    rows = res.scalars().all()
+    history = [
+        {
+            "id": r.id,
+            "action": getattr(r, "action_type", None) or "LOGIN",
+            "status": getattr(r, "status", "success"),
+            "details": getattr(r, "details", ""),
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+    return {"login_history": history}
 
 
 @router.get("/trusted-devices")
@@ -1021,7 +1094,24 @@ async def get_trusted_devices(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    return {"trusted_devices": []}
+    from models import DeviceFingerprint
+    res = await db_session.execute(
+        select(DeviceFingerprint)
+        .where(DeviceFingerprint.user_id == current_user.id)
+        .order_by(desc(DeviceFingerprint.last_used))
+    )
+    rows = res.scalars().all()
+    devices = [
+        {
+            "id": d.id,
+            "device_id": d.device_id,
+            "ip_address": getattr(d, "ip_address", None),
+            "user_agent": getattr(d, "user_agent", None),
+            "last_used": d.last_used.isoformat() if getattr(d, "last_used", None) else None,
+        }
+        for d in rows
+    ]
+    return {"trusted_devices": devices}
 
 
 @router.delete("/trusted-devices/{device_id}")
@@ -1030,6 +1120,18 @@ async def remove_trusted_device(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
+    from models import DeviceFingerprint
+    res = await db_session.execute(
+        select(DeviceFingerprint).where(
+            DeviceFingerprint.id == device_id,
+            DeviceFingerprint.user_id == current_user.id,
+        )
+    )
+    dev = res.scalar_one_or_none()
+    if not dev:
+        raise HTTPException(status_code=404, detail="Trusted device not found")
+    await db_session.delete(dev)
+    await db_session.commit()
     return {"success": True, "message": "Device removed successfully"}
 
 
@@ -1038,6 +1140,11 @@ async def clear_all_trusted_devices(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
+    from models import DeviceFingerprint
+    await db_session.execute(
+        delete(DeviceFingerprint).where(DeviceFingerprint.user_id == current_user.id)
+    )
+    await db_session.commit()
     return {"success": True, "message": "All trusted devices cleared"}
 
 
@@ -1410,26 +1517,43 @@ async def execute_user_transfer(
     payload: dict,
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    x_step_up_token: Optional[str] = Header(default=None, alias="X-Step-Up-Token"),
 ):
     """
     Execute a Domestic Transfer, Finanza-to-Finanza P2P Transfer, International Wire, or Bill Payment.
-    Validates available balance, debits sender's Account, credits internal recipient if applicable,
-    and records full Transaction audit trail.
+    Enforces email verification, finite positive amount validation, MFA/Biometric step-up (>= $2,500),
+    Idempotency-Key deduplication, deterministic row locking, balance checks, and ledger entries.
     """
+    import webauthn_service as _wa
+    from otp_service import otp_service as _otp_svc
+
+    if not getattr(current_user, "is_verified", True) and not getattr(current_user, "is_admin", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please verify your email address before initiating transfers.",
+        )
     if (
         getattr(current_user, "is_frozen", False)
         or getattr(current_user, "is_suspended", False)
         or not getattr(current_user, "is_active", True)
     ):
         raise HTTPException(status_code=403, detail="Your account is currently restricted from outbound transfers.")
-
     _require_kyc_approved(current_user)
 
-    amount = float(payload.get("amount") or 0)
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Transfer amount must be greater than $0.00")
+    try:
+        raw_amount = payload.get("amount")
+        amount = float(raw_amount) if raw_amount is not None else 0.0
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid transfer amount")
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Transfer amount must be a finite number greater than $0.00")
     if not getattr(current_user, "is_admin", False) and amount > 250000.0:
         raise HTTPException(status_code=400, detail="Single outbound transfer limit is $250,000.00. Contact Treasury Desk for larger settlements.")
+
+    amount_dec = Decimal(str(round(amount, 2)))
+    if amount_dec <= Decimal("0.00"):
+        raise HTTPException(status_code=400, detail="Transfer amount must be at least $0.01")
 
     transfer_type = (payload.get("transfer_type") or "domestic_transfer").strip().lower()
     from_account_id = payload.get("from_account_id")
@@ -1442,20 +1566,69 @@ async def execute_user_transfer(
     memo = (payload.get("memo") or "").strip()
     save_recipient = bool(payload.get("save_recipient", False))
 
-    # Fee calculation (0 for domestic/P2P/bill_pay, 1.5% for international wire)
-    fee = round(amount * 0.015, 2) if "international" in transfer_type else 0.0
-    total_debit = round(amount + fee, 2)
+    # Idempotency check (24h window) to prevent duplicate transfers on retries
+    idem_store_key = None
+    idem_req_hash = hashlib.sha256(
+        f"{current_user.id}:{transfer_type}:{from_account_id}:{recipient_account}:{recipient_email}:{amount_dec}:{currency}:{memo}".encode("utf-8")
+    ).hexdigest()
+    if idempotency_key:
+        clean_idem = idempotency_key.strip()[:128]
+        idem_store_key = f"finanza:idem:utr:{current_user.id}:{clean_idem}"
+        cached_raw = _otp_svc._get(idem_store_key)
+        if cached_raw:
+            cached = json.loads(cached_raw)
+            if cached.get("req_hash") != idem_req_hash:
+                raise HTTPException(status_code=409, detail="Idempotency-Key reused with different transfer parameters.")
+            return cached["response"]
 
-    # Locate source account
+    # Require MFA / Biometric Step-Up on high-value transfers (>= $2,500) when 2FA is enabled
+    if amount_dec >= Decimal("2500.00") and bool(getattr(current_user, "mfa_enabled", False)):
+        if not x_step_up_token or not _wa.consume_step_up_token(x_step_up_token, current_user.id, "transfer"):
+            raise HTTPException(
+                status_code=403,
+                detail="Step-up MFA or biometric verification required for transfers of $2,500 or more.",
+            )
+
+    # Fee calculation (0 for domestic/P2P/bill_pay, 1.5% for international wire)
+    fee = round(float(amount_dec) * 0.015, 2) if "international" in transfer_type else 0.0
+    total_debit = round(float(amount_dec) + fee, 2)
+
+    # Identify candidate source and internal recipient accounts before acquiring ascending FOR UPDATE locks
     if from_account_id:
         res = await db_session.execute(
             select(Account).where(Account.id == int(from_account_id), Account.owner_id == current_user.id)
         )
-        source_account = res.scalar_one_or_none()
+        source_candidate = res.scalar_one_or_none()
     else:
-        source_account = None
-    if not source_account:
-        source_account = await _get_or_create_primary_account(db_session, current_user)
+        source_candidate = None
+    if not source_candidate:
+        source_candidate = await _get_or_create_primary_account(db_session, current_user)
+
+    internal_recipient_user = None
+    internal_recipient_candidate = None
+    if recipient_account:
+        r_acc = await db_session.execute(select(Account).where(Account.account_number == recipient_account))
+        internal_recipient_candidate = r_acc.scalar_one_or_none()
+        if internal_recipient_candidate:
+            r_usr = await db_session.execute(select(User).where(User.id == internal_recipient_candidate.owner_id))
+            internal_recipient_user = r_usr.scalar_one_or_none()
+    if not internal_recipient_user and recipient_email:
+        r_usr = await db_session.execute(select(User).where(User.email == recipient_email))
+        internal_recipient_user = r_usr.scalar_one_or_none()
+        if internal_recipient_user:
+            internal_recipient_candidate = await _get_or_create_primary_account(db_session, internal_recipient_user)
+
+    lock_ids = sorted({a.id for a in (source_candidate, internal_recipient_candidate) if a is not None})
+    locked_res = await db_session.execute(
+        select(Account).where(Account.id.in_(lock_ids)).order_by(Account.id.asc()).with_for_update()
+    )
+    locked_map = {a.id: a for a in locked_res.scalars().all()}
+    source_account = locked_map.get(source_candidate.id, source_candidate)
+    internal_recipient_account = (
+        locked_map.get(internal_recipient_candidate.id, internal_recipient_candidate)
+        if internal_recipient_candidate
+        else None
+    )
 
     # Enforce per-account frozen/restricted status and active AccountHold records
     if (getattr(source_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
@@ -1489,24 +1662,9 @@ async def execute_user_transfer(
             detail=f"Insufficient funds in account {source_account.account_number}. Available: ${available:,.2f}, Required: ${total_debit:,.2f}",
         )
 
-    # Deduct from sender account
+    # Deduct from locked sender account
     source_account.balance = Decimal(str(round(available - total_debit, 2)))
     db_session.add(source_account)
-
-    # Check if recipient is an internal Finanza user (by account_number or email)
-    internal_recipient_user = None
-    internal_recipient_account = None
-    if recipient_account:
-        r_acc = await db_session.execute(select(Account).where(Account.account_number == recipient_account))
-        internal_recipient_account = r_acc.scalar_one_or_none()
-        if internal_recipient_account:
-            r_usr = await db_session.execute(select(User).where(User.id == internal_recipient_account.owner_id))
-            internal_recipient_user = r_usr.scalar_one_or_none()
-    if not internal_recipient_user and recipient_email:
-        r_usr = await db_session.execute(select(User).where(User.email == recipient_email))
-        internal_recipient_user = r_usr.scalar_one_or_none()
-        if internal_recipient_user:
-            internal_recipient_account = await _get_or_create_primary_account(db_session, internal_recipient_user)
 
     ref_num = f"TRF-{uuid.uuid4().hex[:10].upper()}"
     desc = f"{transfer_type.replace('_', ' ').title()} to {recipient_name}"
@@ -1742,7 +1900,7 @@ async def execute_user_transfer(
         },
     ]
 
-    return {
+    resp_payload = {
         "success": True,
         "message": (
             f"Cross-border remittance of ${amount:,.2f} USD ({converted_amount:,.2f} {currency}) to {recipient_name} settled via {rail_label}."
@@ -1762,6 +1920,12 @@ async def execute_user_transfer(
         "new_balance": float(source_account.balance or 0),
         "status": sender_txn.status,
     }
+    if idem_store_key:
+        try:
+            _otp_svc._set(idem_store_key, json.dumps({"req_hash": idem_req_hash, "response": resp_payload}), 86400)
+        except Exception:
+            pass
+    return resp_payload
 
 
 # ============= CREATE CARD, DEPOSIT, LOAN, INVESTMENT =============

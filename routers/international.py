@@ -5,7 +5,8 @@ from typing import Optional
 from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deps import get_current_user, SessionDep
+import math
+from deps import get_current_user, VerifiedUserDep, SessionDep
 from models import User
 from international_transfer_service import InternationalTransferService
 import logging
@@ -68,18 +69,14 @@ async def create_international_transfer(
     recipient_account: str,
     amount: float,
     purpose: str,
-    current_user: User = Depends(get_current_user),
-    db_session: SessionDep = None,
+    current_user: VerifiedUserDep,
+    db_session: SessionDep,
 ):
     """
-    Create an international transfer with compliance checks.
-
-    The transfer will be created in pending_approval status pending admin review.
-    Compliance data (sanctions screening, country risk) is attached to the audit log.
+    Create an international transfer with email verification, finite amount validation, and compliance checks.
     """
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Amount must be positive")
-
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be a finite positive number")
     result = await InternationalTransferService.create_international_transfer(
         db=db_session,
         sender_id=current_user.id,
@@ -111,23 +108,38 @@ async def get_transfer_compliance_data(
     from models import Transaction, AuditLog
     from sqlalchemy import select
 
-    # Verify user owns this transaction
+    # Verify user owns this transaction (or admin)
     tx = await db_session.get(Transaction, transaction_id)
-    if not tx or tx.user_id != current_user.id:
+    if not tx or (not getattr(current_user, "is_admin", False) and tx.user_id != current_user.id):
         raise HTTPException(status_code=404, detail="Transaction not found")
-
-    # Get associated audit log
+    # Match audit log specifically to this transaction_id / reference_number
     result = await db_session.execute(
         select(AuditLog)
         .where(
-            (AuditLog.user_id == current_user.id)
+            (AuditLog.user_id == tx.user_id)
             & (AuditLog.action_type == "international_transfer")
         )
         .order_by(AuditLog.created_at.desc())
-        .limit(1)
+        .limit(50)
     )
-    audit_log = result.scalar_one_or_none()
-
+    candidates = result.scalars().all()
+    import json as _j
+    audit_log = None
+    for cand in candidates:
+        try:
+            det = _j.loads(cand.details) if cand.details else {}
+        except Exception:
+            det = {}
+        if det.get("transaction_id") == transaction_id or (
+            tx.reference_number and det.get("reference_number") == tx.reference_number
+        ):
+            audit_log = cand
+            break
+    if not audit_log and candidates:
+        for cand in candidates:
+            if tx.created_at and cand.created_at and abs((cand.created_at - tx.created_at).total_seconds()) <= 5:
+                audit_log = cand
+                break
     if not audit_log:
         raise HTTPException(status_code=404, detail="Compliance data not found")
 

@@ -496,8 +496,12 @@ async def test_custom_slot(slot_id: str, admin: User = Depends(require_admin)):
     ok = False
     msg = ""
     if target_url and target_url.startswith(("http://", "https://")):
+        from security_validators import is_safe_outbound_url
+        ok_url, url_err = is_safe_outbound_url(target_url)
+        if not ok_url:
+            raise HTTPException(status_code=400, detail=url_err)
         try:
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
                 r = await client.get(target_url, headers=headers)
                 # Any HTTP response from the gateway server proves network reachability & TLS handshake
                 ok = r.status_code < 500

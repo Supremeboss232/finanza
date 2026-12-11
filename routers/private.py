@@ -313,7 +313,6 @@ async def get_admin_user_info(current_user: User = Depends(get_current_admin_use
     role_matrix = rbac.get_role_matrix()
     role_info = role_matrix.get(admin_role, role_matrix["ADMIN"])
 
-    fresh_token = auth_utils.create_access_token({"sub": current_user.email, "is_admin": True, "role": admin_role})
     return {
         "success": True,
         "id": current_user.id,
@@ -326,8 +325,6 @@ async def get_admin_user_info(current_user: User = Depends(get_current_admin_use
         "role_info": role_info,
         "role_matrix": role_matrix,
         "permissions_list": perms_list,
-        "access_token": fresh_token,
-        "token": fresh_token,
         "user": {
             "id": current_user.id,
             "email": current_user.email,

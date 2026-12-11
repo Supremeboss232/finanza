@@ -72,16 +72,28 @@ auth_v1_router = APIRouter(prefix="/api/v1/auth", tags=["auth_v1"])
 async def get_csrf_token(request: Request):
     """
     Generate and return a CSRF token for form protection.
-    Token is also set as a cookie for validation on subsequent requests.
+    Token is also set as a cookie for double-submit validation on subsequent requests.
     """
-    # Generate a random CSRF token
+    from config import settings as _app_settings
     csrf_token = secrets.token_urlsafe(32)
-    
-    # Store in session or return for client to use
-    return {
-        "csrf_token": csrf_token,
-        "message": "CSRF token generated successfully"
-    }
+    resp = JSONResponse(
+        status_code=200,
+        content={
+            "csrf_token": csrf_token,
+            "message": "CSRF token generated successfully"
+        },
+    )
+    resp.set_cookie(
+        key="csrf_token",
+        value=csrf_token,
+        max_age=3600,
+        httponly=False,
+        secure=str(getattr(_app_settings, "ENVIRONMENT", "development")).lower() == "production",
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
 
 async def _record_auth_audit(
     db_session: AsyncSession,
@@ -993,120 +1005,147 @@ async def reset_password(
             detail="An error occurred while resetting password"
         )
 
+def _sanitize_audit_field(val: Optional[str], max_len: int = 128) -> str:
+    import re as _re
+    cleaned = _re.sub(r"[\r\n\x00-\x1f\x7f]+", " ", str(val or "")).strip()
+    return cleaned[:max_len]
+
+
+def _extract_request_token(request: Request) -> Optional[str]:
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        tok = auth_header[7:].strip()
+        if tok and tok not in ("cookie-session", "null", "undefined"):
+            return tok
+    cookie_tok = request.cookies.get("access_token")
+    if cookie_tok and cookie_tok not in ("cookie-session", "null", "undefined"):
+        return cookie_tok
+    return None
+
+
 @auth_v1_router.post("/audit-log")
 async def log_auth_audit(
-    payload: AuditLogEntry
+    request: Request,
+    payload: AuditLogEntry,
 ):
     """
-    Log authentication-related actions for audit trail
-    Accepts action, email, ip_address, and timestamp
+    Log sanitized authentication-related actions for audit trail (rate-limited).
     """
+    log_instance = logging.getLogger(__name__)
     try:
-        log_instance = logging.getLogger(__name__)
+        from rate_limiter import rate_limiter
+        client_ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+                     or (request.client.host if request.client else "unknown"))
+        allowed, _ = rate_limiter.is_allowed(f"audit-log:{client_ip}", max_requests=20, window_seconds=60)
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Too many audit log requests")
+
+        safe_action = _sanitize_audit_field(payload.action, 64)
+        safe_email = _sanitize_audit_field(payload.email, 128)
+        safe_ip = _sanitize_audit_field(client_ip, 64)
+        safe_ts = _sanitize_audit_field(payload.timestamp, 48)
         log_instance.info(
-            f"[SCH] AUDIT LOG: {payload.action} | Email: {payload.email} | "
-            f"IP: {payload.ip_address} | Time: {payload.timestamp}"
+            "[SCH] AUDIT LOG: action=%s email=%s ip=%s time=%s",
+            safe_action, safe_email, safe_ip, safe_ts,
         )
-        return {
-            "success": True,
-            "message": "Audit log recorded"
-        }
+        return {"success": True, "message": "Audit log recorded"}
+    except HTTPException:
+        raise
     except Exception as e:
         log_instance.error(f"Error logging audit: {e}")
-        # Don't raise error - audit logging should not block user flow
-        return {
-            "success": False,
-            "message": "Audit logging failed (non-critical)"
-        }
+        return {"success": False, "message": "Audit logging failed (non-critical)"}
+
 
 @auth_v1_router.post("/login-audit", tags=["audit"])
 async def log_login_audit(
-    payload: AuditLogEntry
+    request: Request,
+    payload: AuditLogEntry,
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Log login audit trail separately
+    Log authenticated login audit trail safely.
     """
+    log_instance = logging.getLogger(__name__)
     try:
-        log_instance = logging.getLogger(__name__)
+        client_ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+                     or (request.client.host if request.client else "unknown"))
+        safe_action = _sanitize_audit_field(payload.action, 64)
+        safe_ts = _sanitize_audit_field(payload.timestamp, 48)
         log_instance.info(
-            f"[SEC] LOGIN AUDIT: {payload.action} | Email: {payload.email} | "
-            f"IP: {payload.ip_address} | Time: {payload.timestamp}"
+            "[SEC] LOGIN AUDIT: action=%s user_id=%s email=%s ip=%s time=%s",
+            safe_action, current_user.id, _sanitize_audit_field(current_user.email, 128),
+            _sanitize_audit_field(client_ip, 64), safe_ts,
         )
-        return {
-            "success": True,
-            "message": "Login audit recorded"
-        }
+        return {"success": True, "message": "Login audit recorded"}
     except Exception as e:
         log_instance.error(f"Error logging login audit: {e}")
-        return {
-            "success": False,
-            "message": "Login audit failed (non-critical)"
-        }
+        return {"success": False, "message": "Login audit failed (non-critical)"}
 
 
 @auth_v1_router.get("/heartbeat")
 @auth_v1_router.post("/heartbeat")
-async def heartbeat():
+async def heartbeat(request: Request, db_session: SessionDep):
     """
-    Heartbeat endpoint for token validation and session keep-alive.
-    
-    Used by frontend to:
-    - Validate token is still valid
-    - Prevent token from expiring during active session
-    - Monitor connection status
-    
-    Returns 200 OK if service is up and running.
+    Authenticated heartbeat endpoint for token validation and session keep-alive.
+    Returns 401 if token is missing, invalid, revoked, MFA-pending, or account is inactive/locked.
     """
-    import logging
-    from datetime import datetime
-    log_instance = logging.getLogger(__name__)
-    
-    try:
-        log_instance.debug('[HEARTBEAT] ❤ Dashboard heartbeat received')
-        
-        return {
-            "success": True,
-            "status": "healthy",
-            "timestamp": datetime.utcnow().isoformat(),
-            "message": "Service is operational"
-        }
-    except Exception as e:
-        log_instance.error(f"[HEARTBEAT] Error: {e}")
-        return {
-            "success": False,
-            "status": "error",
-            "message": "Service error"
-        }
+    from auth_utils import decode_access_token_full, is_token_revoked
+    from deps import is_user_session_revoked
+    from models import User as DBUser
+
+    token = _extract_request_token(request)
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    decoded = decode_access_token_full(token)
+    if not decoded or decoded.get("scope") == "mfa_pending" or not decoded.get("sub"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+    if await is_token_revoked(token):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+
+    user = (await db_session.execute(select(DBUser).where(DBUser.email == decoded["sub"]))).scalars().first()
+    if not user or not user.is_active or getattr(user, "is_suspended", False) or getattr(user, "is_frozen", False):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account inactive or unavailable")
+
+    if await is_user_session_revoked(user.id, token, db_session):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been invalidated")
+
+    return {
+        "success": True,
+        "status": "healthy",
+        "token_expiry": decoded.get("exp"),
+        "timestamp": datetime.utcnow().isoformat(),
+        "message": "Service is operational",
+    }
 
 
 # ==================== SYSTEM STATUS ====================
 # Note: Can be accessed without authentication
 system_status_router = APIRouter(prefix="/api/v1/system", tags=["system"])
 
+
 @system_status_router.get("/status")
 async def get_system_status():
     """
-    Get system status for maintenance mode and health checks.
-    
-    Returns:
-    - maintenance: Whether system is in maintenance mode
-    - status: Overall system status (operational, degraded, down)
-    - message: Status message
-    - timestamp: Server timestamp
+    Get system status reflecting live AdminSettingsService maintenance mode and health checks.
     """
-    import logging
     log_instance = logging.getLogger(__name__)
-    
     try:
-        # TODO: Check actual maintenance mode from admin settings
-        # For now, always return operational
-        
+        from admin_settings_service import AdminSettingsService
+        maint = bool(AdminSettingsService._settings_cache.get("maintenance_mode", False))
+        maint_msg = str(
+            AdminSettingsService._settings_cache.get(
+                "maintenance_message",
+                "Finanza Bank is undergoing scheduled maintenance. Please check back shortly.",
+            )
+        )
         return {
             "success": True,
-            "maintenance": False,
-            "status": "operational",
-            "message": "System is operational",
-            "timestamp": datetime.utcnow().isoformat()
+            "maintenance": maint,
+            "status": "maintenance" if maint else "operational",
+            "message": maint_msg if maint else "System is operational",
+            "timestamp": datetime.utcnow().isoformat(),
         }
     except Exception as e:
         log_instance.error(f"[SYSTEM-STATUS] Error: {e}")
@@ -1115,89 +1154,90 @@ async def get_system_status():
             "maintenance": False,
             "status": "error",
             "message": "Failed to get system status",
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": datetime.utcnow().isoformat(),
         }
 
 
 @auth_v1_router.post("/refresh")
 @auth_v1_router.post("/refresh-token")
-async def refresh_token(request: Request):
+async def refresh_token(request: Request, db_session: SessionDep):
     """
     Refresh authentication token for silent token refresh.
-    
-    Accepts:
-    - Access token from Authorization header or cookie
-    
-    Returns:
-    - New access token that extends session
-    - Token type and expiration
-    
-    Used for silent token refresh without user interaction.
+    Validates full JWT claims, rejects pre-MFA tokens, checks token revocation and user status,
+    rotates the HttpOnly cookie, and returns a refreshed token.
     """
-    import logging
+    from auth_utils import decode_access_token_full, is_token_revoked
+    from deps import is_user_session_revoked
+    from models import User as DBUser
+    from config import settings as _app_settings
+
     log_instance = logging.getLogger(__name__)
-    
     try:
-        # Extract token from Authorization header
-        auth_header = request.headers.get("Authorization", "")
-        token = None
-        
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-        
+        token = _extract_request_token(request)
         if not token:
-            # Try to get from cookies
-            token = request.cookies.get("access_token")
-        
-        if not token:
-            log_instance.warning("[REFRESH] [FAIL] No token provided")
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="No token provided"
-            )
-        
-        log_instance.debug(f"[REFRESH] Attempting to refresh token")
-        
-        # Decode the token to validate it
-        decoded_token = decode_access_token(token)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="No token provided")
+
+        decoded_token = decode_access_token_full(token)
         if not decoded_token:
-            log_instance.warning("[REFRESH] [FAIL] Invalid or expired token")
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired token"
-            )
-        
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+        if decoded_token.get("scope") == "mfa_pending":
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="MFA verification required")
+
+        if await is_token_revoked(token):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+
         user_email = decoded_token.get("sub")
         if not user_email:
-            log_instance.warning("[REFRESH] [FAIL] No user email in token")
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token"
-            )
-        
-        log_instance.info(f"[REFRESH] [OK] Token refreshed for: {user_email}")
-        
-        # Create new token with extended expiration
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+
+        user = (await db_session.execute(select(DBUser).where(DBUser.email == user_email))).scalars().first()
+        if not user or not user.is_active or getattr(user, "is_suspended", False) or getattr(user, "is_frozen", False):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account unavailable")
+
+        if await is_user_session_revoked(user.id, token, db_session):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked")
+
+        token_claims = {"sub": user.email}
+        if decoded_token.get("mfa_verified") is True:
+            token_claims["mfa_verified"] = True
+        if user.is_admin:
+            token_claims["is_admin"] = True
+            if getattr(user, "admin_role", None):
+                token_claims["role"] = user.admin_role
+
         access_token_expires = timedelta(days=14)
-        new_access_token = create_access_token(
-            data={"sub": user_email},
-            expires_delta=access_token_expires
+        cookie_max_age = 14 * 24 * 3600
+        new_access_token = create_access_token(data=token_claims, expires_delta=access_token_expires)
+
+        log_instance.info("[REFRESH] [OK] Token refreshed for user_id=%s", user.id)
+        resp = JSONResponse(
+            status_code=200,
+            content={
+                "success": True,
+                "access_token": new_access_token,
+                "token_type": "bearer",
+                "expires_in": cookie_max_age,
+                "message": "Token refreshed successfully",
+            },
         )
-        
-        return {
-            "success": True,
-            "access_token": new_access_token,
-            "token_type": "bearer",
-            "expires_in": 14 * 24 * 3600,  # 14 days in seconds
-            "message": "Token refreshed successfully"
-        }
+        resp.set_cookie(
+            key="access_token",
+            value=new_access_token,
+            max_age=cookie_max_age,
+            httponly=True,
+            secure=str(getattr(_app_settings, "ENVIRONMENT", "development")).lower() == "production",
+            samesite="lax",
+            path="/",
+        )
+        return resp
     except HTTPException:
         raise
     except Exception as e:
         log_instance.error(f"[REFRESH] [FAIL] Error refreshing token: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to refresh token"
+            detail="Failed to refresh token",
         )
 
 
@@ -1572,12 +1612,9 @@ async def biometric_login_options(
         raise HTTPException(status_code=400, detail="Email is required for biometric verification.")
 
     user = await get_user_by_email(db_session, email=email)
-    if not user:
-        raise HTTPException(status_code=404, detail="No biometric passkey available for this request.")
-
-    creds = [c for c in await _get_user_biometric_credentials(db_session, user.id) if c.get("public_key_pem")]
-    if not creds:
-        raise HTTPException(status_code=404, detail="No compliant biometric passkey enrolled. Re-enroll in Security Settings.")
+    creds = [c for c in await _get_user_biometric_credentials(db_session, user.id) if c.get("public_key_pem")] if user else []
+    if not user or not creds:
+        raise HTTPException(status_code=404, detail="No compliant biometric passkey available for this request.")
 
     rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
     challenge = _wa.b64url_encode(secrets.token_bytes(32))

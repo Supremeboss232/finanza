@@ -82,7 +82,10 @@
         }
         if (!response.ok) {
             const msg = (data && (data.detail || data.message || data.error)) || `Request failed (HTTP ${response.status})`;
-            throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+            const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+            err.status = response.status;
+            err.data = data;
+            throw err;
         }
         return data;
     }

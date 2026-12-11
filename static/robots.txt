@@ -8,4 +8,4 @@ Disallow: /uploads/
 
 Crawl-delay: 1
 
-Sitemap: https://bankfinanza.fly.dev/sitemap
+Sitemap: https://bankfinanza.fly.dev/sitemap.xml

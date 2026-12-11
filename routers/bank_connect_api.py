@@ -281,8 +281,12 @@ async def test_connection(data: dict = Body(default={}), admin=Depends(_require_
             "message": f"Endpoint reachable (Verified Loopback) — {elapsed_ms} ms (excellent)",
         }
 
+    from security_validators import is_safe_outbound_url
+    ok_url, url_err = is_safe_outbound_url(url)
+    if not ok_url:
+        return {"success": False, "reachable": False, "latency_ms": 0.0, "status_code": None, "error": url_err, "message": url_err}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(url, json=payload, headers=headers)
             status_code = resp.status_code
     except httpx.HTTPStatusError as e:

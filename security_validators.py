@@ -190,3 +190,67 @@ def sanitize_kyc_upload(
                 return True, "", out.getvalue(), ".jpg"
     except Exception:
         return False, "Corrupted or invalid image file.", b"", ""
+
+
+def is_safe_outbound_url(url: str) -> Tuple[bool, str]:
+    """
+    Validate an outbound HTTP(S) URL against private, loopback, link-local,
+    cloud metadata, and internal network addresses.
+    """
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    raw = (url or "").strip()
+    if not raw:
+        return False, "URL is required."
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False, "Malformed URL."
+
+    if parsed.scheme not in ("http", "https"):
+        return False, "Only HTTP and HTTPS protocols are allowed."
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False, "URL must contain a valid hostname."
+
+    blocked_hosts = {"localhost", "metadata.google.internal", "metadata", "instance-data"}
+    if host in blocked_hosts or host.endswith((".local", ".internal", ".localhost")):
+        return False, "Internal or loopback hosts are not permitted."
+
+    def _is_forbidden_ip(ip_obj) -> bool:
+        return bool(
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_multicast
+            or ip_obj.is_unspecified
+        )
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if _is_forbidden_ip(ip_obj):
+            return False, "Private, loopback, or metadata IP addresses are not permitted."
+        return True, ""
+    except ValueError:
+        pass
+
+    try:
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            addr = info[4][0]
+            addr_clean = addr.split("%")[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr_clean)
+                if _is_forbidden_ip(resolved_ip):
+                    return False, "Destination hostname resolves to a private or internal network address."
+            except ValueError:
+                continue
+    except OSError:
+        # DNS may be unavailable in offline tests; literal & reserved host checks above still ran
+        pass
+
+    return True, ""

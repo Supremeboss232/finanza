@@ -13,17 +13,12 @@ from models import User as DBUser, Account as DBAccount
 users_router = APIRouter(prefix="/api/v1/users", tags=["users"])
 
 
-@users_router.post("/", response_model=PydanticUser, status_code=status.HTTP_201_CREATED)
-async def create_new_user(
-    user: UserCreate,
-    db_session: SessionDep,
-    validated_password: str = Depends(validate_password_length)
-):
-    db_user = await get_user_by_username(db_session, username=user.email)
-    if db_user:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already registered")
-    new_user = await create_user(db=db_session, user=user)
-    return new_user
+@users_router.post("/", response_model=PydanticUser, status_code=status.HTTP_410_GONE)
+async def create_new_user():
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Legacy registration endpoint is disabled. Please register via /api/v1/auth/register."
+    )
 
 
 @users_router.get("/search")
@@ -192,9 +187,11 @@ async def update_users_profile(
     current_user: CurrentUserDep,
     db_session: SessionDep
 ):
-    """Update current user's profile (including email and password if provided)."""
-    from auth_utils import get_password_hash
+    """Update current user's profile. Changing email or password requires current_password verification."""
+    from auth_utils import get_password_hash, verify_password
+    from security_validators import validate_banking_password, is_disposable_email
     from models import AuditLog
+    import re as _re
 
     for field in ("full_name", "phone", "address", "country", "region"):
         if field in payload and payload[field] is not None and hasattr(current_user, field):
@@ -202,18 +199,34 @@ async def update_users_profile(
             if val:
                 setattr(current_user, field, val)
 
-    if payload.get("email") and str(payload["email"]).strip():
-        new_email = str(payload["email"]).strip().lower()
-        if new_email != current_user.email:
-            existing = (await db_session.execute(select(DBUser).where(DBUser.email == new_email))).scalars().first()
-            if existing and existing.id != current_user.id:
-                raise HTTPException(status_code=400, detail="Email is already in use by another account")
-            current_user.email = new_email
+    wants_email_change = bool(payload.get("email") and str(payload["email"]).strip().lower() != current_user.email)
+    wants_pwd_change = bool(payload.get("password") and str(payload["password"]).strip())
+    if wants_email_change or wants_pwd_change:
+        curr_pwd = str(payload.get("current_password") or "")
+        if not curr_pwd or not verify_password(curr_pwd, current_user.hashed_password):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Current password verification is required to change email or password."
+            )
 
-    if payload.get("password") and str(payload["password"]).strip():
+    if wants_email_change:
+        new_email = str(payload["email"]).strip().lower()
+        if not _re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", new_email):
+            raise HTTPException(status_code=400, detail="Invalid email address format")
+        if is_disposable_email(new_email):
+            raise HTTPException(status_code=400, detail="Disposable email addresses are not permitted")
+        existing = (await db_session.execute(select(DBUser).where(DBUser.email == new_email))).scalars().first()
+        if existing and existing.id != current_user.id:
+            raise HTTPException(status_code=400, detail="Email is already in use by another account")
+        current_user.email = new_email
+        if hasattr(current_user, "is_verified"):
+            current_user.is_verified = False
+
+    if wants_pwd_change:
         pwd = str(payload["password"]).strip()
-        if len(pwd) < 8:
-            raise HTTPException(status_code=400, detail="Password must be at least 8 characters long")
+        is_valid_pwd, pwd_errs = validate_banking_password(pwd)
+        if not is_valid_pwd:
+            raise HTTPException(status_code=400, detail="; ".join(pwd_errs) or "Password does not meet banking policy")
         current_user.hashed_password = get_password_hash(pwd)
 
     db_session.add(current_user)

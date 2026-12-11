@@ -448,3 +448,247 @@ def test_signup_biometrics_kyc_and_dual_control():
         })
         assert adj_resp.status_code == 202
         assert adj_resp.json()["approval_required"] is True
+
+
+def test_live_audit_fixes_and_idor_hardening():
+    import asyncio
+    from sqlalchemy import select
+    from models import Account, User, Card, Loan
+    from security_validators import is_safe_outbound_url
+    from ws_manager import WebSocketManager
+    import main as main_mod
+    from database import SessionLocal
+    from otp_service import otp_service as _otp_svc
+    from rate_limiter_service import get_rate_limiter
+
+    # 1. URL safety checks for outbound integrations & webhooks
+    assert is_safe_outbound_url("https://hooks.example.com/webhook")[0] is True
+    for bad_url in [
+        "http://127.0.0.1:8000/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/internal",
+        "http://localhost/health",
+        "ftp://example.com/file",
+        "http://[::1]/",
+    ]:
+        assert is_safe_outbound_url(bad_url)[0] is False, f"Expected unsafe URL rejected: {bad_url}"
+
+    # 2. Startup default role creation skipped in production
+    async def _check_prod_seed():
+        prev_env = main_mod.settings.ENVIRONMENT
+        try:
+            main_mod.settings.ENVIRONMENT = "production"
+            res = await main_mod.create_default_admin_roles()
+            assert res is None
+        finally:
+            main_mod.settings.ENVIRONMENT = prev_env
+    asyncio.run(_check_prod_seed())
+
+    # 3. Scoped WebSocket broadcast routing (user + admin only, not unrelated peers)
+    class _FakeWS:
+        def __init__(self):
+            self.sent = []
+        async def accept(self):
+            pass
+        async def send_text(self, text):
+            self.sent.append(text)
+
+    async def _check_ws_scope():
+        mgr = WebSocketManager()
+        ws_sender = _FakeWS()
+        ws_other = _FakeWS()
+        ws_admin = _FakeWS()
+        await mgr.connect(ws_sender, user_id=101, is_admin=False)
+        await mgr.connect(ws_other, user_id=202, is_admin=False)
+        await mgr.connect(ws_admin, user_id=1, is_admin=True)
+        await mgr.send_json({"event": "transfer:completed", "data": {"sender_id": 101, "amount": 50}})
+        assert len(ws_sender.sent) == 1
+        assert len(ws_admin.sent) == 1
+        assert len(ws_other.sent) == 0, "Unrelated customer received someone else's transfer event!"
+    asyncio.run(_check_ws_scope())
+
+    if os.path.exists("/tmp/finanza_live_audit_test.db"):
+        os.remove("/tmp/finanza_live_audit_test.db")
+    get_rate_limiter().requests.clear()
+
+    with TestClient(main_mod.app, raise_server_exceptions=False) as client:
+        # 4. Security headers, Permissions-Policy webcam allowance, CSP cleanup & RateLimit header
+        r_html = client.get("/signin")
+        assert r_html.status_code == 200
+        pp = r_html.headers.get("permissions-policy", "")
+        assert "camera=(self)" in pp
+        csp = r_html.headers.get("content-security-policy", "")
+        assert "unsafe-eval" not in csp
+        r1 = client.get("/api/v1/system/status")
+        r2 = client.get("/api/v1/system/status")
+        rem1 = int(r1.headers.get("x-ratelimit-remaining", "-1"))
+        rem2 = int(r2.headers.get("x-ratelimit-remaining", "-1"))
+        assert rem1 > rem2 >= 0, f"Expected decrementing X-RateLimit-Remaining, got {rem1} -> {rem2}"
+
+        # 5. System status reads maintenance_mode dynamically & heartbeat rejects unauthenticated
+        assert client.get("/api/v1/auth/heartbeat").status_code == 401
+        assert client.get("/api/v1/system/status").json()["maintenance"] is False
+
+        # Register two standard verified & KYC-approved customers (Eve & Frank)
+        def _register_and_verify(full_name, email):
+            reg = client.post("/api/v1/auth/register", json={
+                "full_name": full_name,
+                "email": email,
+                "password": "StrongPassword123!",
+                "confirm_password": "StrongPassword123!",
+                "terms_accepted": True,
+                "privacy_accepted": True,
+            })
+            assert reg.status_code == 201, reg.text
+            uid = reg.json()["user_id"]
+            tok = reg.json()["access_token"]
+            otp = _otp_svc._get(f"finanza:otp:{email}").split(":", 1)[0]
+            assert client.post("/api/v1/auth/verify-email", json={"email": email, "code": otp}).status_code == 200
+            return uid, {"Authorization": f"Bearer {tok}"}, tok
+
+        import uuid as _uuid
+        _sfx = _uuid.uuid4().hex[:8]
+        eve_email = f"eve_audit_{_sfx}@example.com"
+        eve_id, eve_hdrs, _ = _register_and_verify("Eve Verified", eve_email)
+        frank_id, frank_hdrs, _ = _register_and_verify("Frank Verified", f"frank_audit_{_sfx}@example.com")
+
+        # Legacy POST /api/v1/users/ disabled (410 Gone)
+        assert client.post("/api/v1/users/", json={"email": "x@example.com"}).status_code == 410
+
+        # Profile update requires current_password for email or password change
+        assert client.put("/api/v1/users/profile", headers=eve_hdrs, json={"email": "eve_new@example.com"}).status_code == 401
+        assert client.put("/api/v1/users/profile", headers=eve_hdrs, json={"password": "AnotherStrong123!"}).status_code == 401
+
+        # Biometric login options does not leak unregistered vs registered status (uniform 404)
+        b_miss = client.post("/api/v1/auth/biometric/login/options", json={"email": "nobody999@example.com"})
+        b_hit_no_cred = client.post("/api/v1/auth/biometric/login/options", json={"email": eve_email})
+        assert b_miss.status_code == 404 and b_hit_no_cred.status_code == 404
+        assert b_miss.json()["detail"] == b_hit_no_cred.json()["detail"]
+
+        # Authenticated heartbeat returns token_expiry & refresh rotates cookie
+        hb = client.get("/api/v1/auth/heartbeat", headers=eve_hdrs)
+        assert hb.status_code == 200 and "token_expiry" in hb.json()
+        ref = client.post("/api/v1/auth/refresh", headers=eve_hdrs)
+        assert ref.status_code == 200 and ref.json()["access_token"]
+
+        # Login audit requires auth (clear cookies from registration first)
+        client.cookies.clear()
+        audit_body = {"action": "login_check", "email": eve_email, "ip_address": "127.0.0.1", "timestamp": "2026-12-11T00:00:00Z"}
+        assert client.post("/api/v1/auth/login-audit", json=audit_body).status_code == 401
+        assert client.post("/api/v1/auth/login-audit", headers=eve_hdrs, json=audit_body).status_code == 200
+
+        # Admin /user/admin/user-info omits raw token from JSON
+        adm_login = client.post("/api/v1/auth/login", data={
+            "username": "admin@admin.com",
+            "password": os.environ["ADMIN_PASSWORD"],
+        })
+        assert adm_login.status_code == 200
+        adm_tok = adm_login.json()["access_token"]
+        adm_hdrs = {"Authorization": f"Bearer {adm_tok}"}
+        adm_info = client.get("/user/admin/user-info", headers=adm_hdrs)
+        assert adm_info.status_code == 200
+        assert "access_token" not in adm_info.json() and "token" not in adm_info.json()
+
+        # Unauthenticated WebSocket rejected on /api/v1/fund/ws/updates and /ws/users
+        client.cookies.clear()
+        with pytest.raises(Exception):
+            with client.websocket_connect("/api/v1/fund/ws/updates"):
+                pass
+        with pytest.raises(Exception):
+            with client.websocket_connect("/ws/users"):
+                pass
+
+        # Seed balances, KYC approved, 2FA enabled on Eve, cards, accounts, loan for ownership & transfer tests
+        import pyotp
+        eve_secret = pyotp.random_base32()
+        async def _seed_entities():
+            async with SessionLocal() as db:
+                eve = (await db.execute(select(User).where(User.id == eve_id))).scalar_one()
+                frank = (await db.execute(select(User).where(User.id == frank_id))).scalar_one()
+                eve.kyc_status = "approved"
+                frank.kyc_status = "approved"
+                eve.mfa_enabled = True
+                eve.mfa_secret = eve_secret
+                eve_acc = Account(owner_id=eve_id, account_number="ACC-EVE-1001", account_type="checking", balance=10000.0, currency="USD", status="active")
+                frank_acc = Account(owner_id=frank_id, account_number="ACC-FRANK-2001", account_type="checking", balance=500.0, currency="USD", status="active")
+                db.add_all([eve_acc, frank_acc])
+                await db.flush()
+                eve_card = Card(user_id=eve_id, card_number="400000******1111", card_type="credit", status="active", balance=200.0, credit_limit=2000.0, expiry_date="12/29")
+                frank_card = Card(user_id=frank_id, card_number="400000******2222", card_type="credit", status="active", balance=150.0, credit_limit=2000.0, expiry_date="12/29")
+                frank_loan = Loan(user_id=frank_id, amount=5000.0, remaining_balance=5000.0, interest_rate=5.0, term_months=12, status="active", purpose="Test")
+                db.add_all([eve_card, frank_card, frank_loan])
+                await db.commit()
+                return eve_acc.id, frank_acc.id, eve_card.id, frank_card.id, frank_loan.id
+
+        eve_acc_id, frank_acc_id, eve_card_id, frank_card_id, frank_loan_id = asyncio.run(_seed_entities())
+
+        # 6. /api/user/transfers validation, step-up MFA for >= 500, and Idempotency-Key deduplication
+        assert client.post("/api/user/transfers", headers=eve_hdrs, json={"recipient_account": "ACC-FRANK-2001", "amount": -50}).status_code == 400
+        assert client.post("/api/user/transfers", headers=eve_hdrs, json={"recipient_account": "ACC-FRANK-2001", "amount": "NaN"}).status_code == 400
+        assert client.post("/api/user/transfers", headers=eve_hdrs, json={"recipient_account": "ACC-FRANK-2001", "amount": 3000}).status_code == 403
+
+        # Verify step-up with TOTP code and replay Idempotency-Key safely
+        su_res = client.post("/api/v1/auth/step-up/verify", headers=eve_hdrs, json={"code": pyotp.TOTP(eve_secret).now()})
+        assert su_res.status_code == 200, su_res.text
+        step_tok = su_res.json()["step_up_token"]
+        idem = "idem-key-audit-001"
+        tr_headers = {**eve_hdrs, "Idempotency-Key": idem, "X-Step-Up-Token": step_tok}
+        tr_payload = {"recipient_account": "ACC-FRANK-2001", "amount": 2600.0, "transfer_type": "internal", "description": "Step-up verified"}
+        tr_ok = client.post("/api/user/transfers", headers=tr_headers, json=tr_payload)
+        assert tr_ok.status_code == 200, tr_ok.text
+        ref1 = tr_ok.json()["reference_number"]
+
+        # Same Idempotency-Key + same payload returns same reference without double-debiting
+        tr_replay = client.post("/api/user/transfers", headers={**eve_hdrs, "Idempotency-Key": idem}, json=tr_payload)
+        assert tr_replay.status_code == 200
+        assert tr_replay.json()["reference_number"] == ref1
+
+        # Same Idempotency-Key + different payload returns 409 Conflict
+        tr_conflict = client.post("/api/user/transfers", headers={**eve_hdrs, "Idempotency-Key": idem}, json={**tr_payload, "amount": 100.0})
+        assert tr_conflict.status_code == 409
+
+        # Card balance negative amount rejected
+        assert client.post(f"/api/user/cards/{eve_card_id}/balance", headers=eve_hdrs, params={"amount": -10, "transaction_type": "topup"}).status_code == 400
+
+        # 7. Webhook ownership, secret masking, GET method removal, and SSRF protection
+        wh_bad = client.post("/api/v1/webhooks/register", headers=eve_hdrs, json={"name": "SSRF", "url": "http://169.254.169.254/latest/meta-data/", "events": ["transfer.completed"]})
+        assert wh_bad.status_code == 400
+        wh_ok = client.post("/api/v1/webhooks/register", headers=eve_hdrs, json={"name": "Eve Hook", "url": "https://hooks.example.com/eve", "events": ["transfer.completed"]})
+        assert wh_ok.status_code == 201, wh_ok.text
+        wh_id = wh_ok.json()["id"]
+        # Frank cannot view, update, test, rotate, or delete Eve's webhook
+        assert client.get(f"/api/v1/webhooks/{wh_id}", headers=frank_hdrs).status_code == 403
+        assert client.post(f"/api/v1/webhooks/{wh_id}/rotate-secret", headers=frank_hdrs).status_code == 403
+        assert client.get(f"/api/v1/webhooks/delete/{wh_id}", headers=eve_hdrs).status_code in (404, 405)
+        assert client.get(f"/api/v1/webhooks/{wh_id}/rotate-secret", headers=eve_hdrs).status_code in (404, 405)
+        # Secret key is masked on GET
+        wh_get = client.get(f"/api/v1/webhooks/{wh_id}", headers=eve_hdrs)
+        assert wh_get.status_code == 200 and "..." in wh_get.json()["secret_key"] and len(wh_get.json()["secret_key"]) < 20
+
+        # 8. Ownership checks across bill-pay, cards, payments, loans, currencies, blockchain, mobile deposit
+        payee = client.post("/api/v1/bill-pay/payees", headers=frank_hdrs, json={"payee_name": "Electric Co", "account_number": "998877", "payee_type": "utility"})
+        assert payee.status_code == 200, payee.text
+        frank_payee_id = payee.json()["id"]
+        assert client.delete(f"/api/v1/bill-pay/payees/{frank_payee_id}", headers=eve_hdrs).status_code == 403
+        assert client.post("/api/v1/bill-pay/payments", headers=eve_hdrs, json={"account_id": frank_acc_id, "payee_id": frank_payee_id, "amount": 25}).status_code == 403
+
+        assert client.post("/api/v1/cards/authorize", headers=eve_hdrs, params={"card_id": frank_card_id, "amount": 50, "merchant": "Test"}).status_code == 403
+        assert client.post(f"/api/v1/cards/pay-balance/{frank_card_id}", headers=eve_hdrs, params={"amount": 10}).status_code == 403
+        assert client.post("/api/v1/cards/settle", headers=eve_hdrs, params={"card_id": eve_card_id, "auth_code": "AUTH1", "amount": 10, "merchant": "Test"}).status_code == 403
+
+        assert client.post("/api/v1/loans/payment/" + str(frank_loan_id), headers=eve_hdrs, params={"amount": 50}).status_code == 403
+        assert client.get("/api/v1/loans/details/" + str(frank_loan_id), headers=eve_hdrs).status_code == 403
+
+        assert client.post("/api/v1/currencies/enable", headers=eve_hdrs, json={"account_id": frank_acc_id, "base_currency": "USD", "secondary_currencies": "EUR,GBP"}).status_code == 403
+        cur_ok = client.post("/api/v1/currencies/enable", headers=eve_hdrs, json={"account_id": eve_acc_id, "base_currency": "USD", "secondary_currencies": "EUR,GBP"})
+        assert cur_ok.status_code == 200, cur_ok.text
+        assert client.post("/api/v1/fx/transfer", headers=eve_hdrs, json={"from_account_id": frank_acc_id, "to_account_id": eve_acc_id, "from_currency": "USD", "to_currency": "EUR", "amount": 10}).status_code == 403
+
+        assert client.post("/api/v1/blockchain/wallet/create", headers=eve_hdrs, params={"user_id": frank_id}).status_code == 403
+        assert client.get(f"/api/v1/blockchain/balance/CRYPTO_{frank_id}_ETH", headers=eve_hdrs).status_code == 403
+        assert client.get(f"/api/v1/blockchain/balance/CRYPTO_{eve_id}_ETH", headers=eve_hdrs).status_code == 200
+
+        # Mobile deposit preview requires admin auth & approve rejects GET
+        assert client.get("/api/v1/mobile-deposit/images/1/preview").status_code == 401
+        assert client.get("/api/v1/mobile-deposit/images/1/preview", headers=eve_hdrs).status_code == 403
+        assert client.get("/api/v1/mobile-deposit/deposits/1/approve", headers=adm_hdrs).status_code in (404, 405)

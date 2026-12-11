@@ -181,7 +181,7 @@ async def get_deposit_details(
     }
 
 
-@router.api_route("/deposits/{deposit_id}/approve", methods=["GET", "POST"])
+@router.post("/deposits/{deposit_id}/approve")
 async def approve_deposit(
     deposit_id: int,
     db_session: SessionDep,
@@ -232,7 +232,7 @@ async def approve_deposit(
         return {"success": False, "error": str(e), "data": {}}
 
 
-@router.api_route("/deposits/{deposit_id}/reject", methods=["GET", "POST"])
+@router.post("/deposits/{deposit_id}/reject")
 async def reject_deposit(
     deposit_id: int,
     db_session: SessionDep,
@@ -356,7 +356,7 @@ async def get_image_details(
 
 
 @router.get("/images/{image_id}/preview")
-async def get_image_preview(image_id: int):
+async def get_image_preview(image_id: int, current_user=Depends(get_current_admin_user)):
     """Return a high-resolution SVG check image preview for the forensic viewer."""
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="760" height="340" viewBox="0 0 760 340">
       <rect width="760" height="340" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="3"/>
@@ -375,7 +375,7 @@ async def get_image_preview(image_id: int):
     return Response(content=svg, media_type="image/svg+xml")
 
 
-@router.api_route("/images/{image_id}/approve", methods=["GET", "POST"])
+@router.post("/images/{image_id}/approve")
 async def approve_image(
     image_id: int,
     db_session: SessionDep,
@@ -392,7 +392,7 @@ async def approve_image(
     }
 
 
-@router.api_route("/images/{image_id}/reject", methods=["GET", "POST"])
+@router.post("/images/{image_id}/reject")
 async def reject_image(
     image_id: int,
     db_session: SessionDep,

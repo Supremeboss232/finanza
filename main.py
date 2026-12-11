@@ -771,176 +771,89 @@ async def create_admin_user():
 
 
 async def create_default_admin_roles():
-
     """
-
-    Creates default admin accounts for all 5 role tiers during startup in non-production environments.
-
-    Skipped in production unless SEED_DEFAULT_ADMINS=true is explicitly set.
-
+    Creates optional non-production role accounts when DEV_ADMIN_ROLE_PASSWORD is explicitly configured.
+    Strictly disabled in production so no default demo admin credentials ever exist live.
     """
     import os
-    if (settings.ENVIRONMENT or "development").lower() == "production" and os.environ.get("SEED_DEFAULT_ADMINS", "false").lower() != "true":
-        print("[OK] Skipping default demo admin role seeding in production")
+    if (settings.ENVIRONMENT or "development").lower() == "production":
+        print("[OK] Default demo admin role seeding is disabled in production")
+        return
+
+    role_base_password = os.environ.get("DEV_ADMIN_ROLE_PASSWORD", "").strip()
+    if not role_base_password:
+        print("[OK] Skipping default role seeding (DEV_ADMIN_ROLE_PASSWORD not set)")
         return
 
     from sqlalchemy import select
-
     from models import Account
-
     import time
-
     from datetime import datetime
 
-
-
-    # Define default admin role accounts
-
     DEFAULT_ROLES = {
-
         "ADMIN": {
-
             "email": "admin@finanza.com",
-
-            "password": "AdminTest123!",
-
+            "password": os.environ.get("DEV_ADMIN_PASSWORD", role_base_password),
             "name": "Admin Officer",
-
-            "permissions": "18 permissions (users, transactions, KYC, deposits, etc.)"
-
+            "permissions": "18 permissions (users, transactions, KYC, deposits, etc.)",
         },
-
         "TREASURY": {
-
             "email": "treasury@finanza.com",
-
-            "password": "TreasuryTest123!",
-
+            "password": os.environ.get("DEV_TREASURY_PASSWORD", role_base_password),
             "name": "Treasury Officer",
-
-            "permissions": "Payment settlement, deposits, ledger adjustments"
-
+            "permissions": "Payment settlement, deposits, ledger adjustments",
         },
-
         "COMPLIANCE": {
-
             "email": "compliance@finanza.com",
-
-            "password": "ComplianceTest123!",
-
+            "password": os.environ.get("DEV_COMPLIANCE_PASSWORD", role_base_password),
             "name": "Compliance Officer",
-
-            "permissions": "KYC review, audit view"
-
+            "permissions": "KYC review, audit view",
         },
-
         "SUPPORT": {
-
             "email": "support@finanza.com",
-
-            "password": "SupportTest123!",
-
+            "password": os.environ.get("DEV_SUPPORT_PASSWORD", role_base_password),
             "name": "Support Agent",
-
-            "permissions": "User view, support tickets"
-
-        }
-
+            "permissions": "User view, support tickets",
+        },
     }
 
-
-
     async with SessionLocal() as db:
-
         for role, config in DEFAULT_ROLES.items():
-
             result = await db.execute(select(User).filter(User.email == config["email"]))
-
             user = result.scalars().first()
-
-
-
             if not user:
-
-                # Create new role account
-
                 hashed_password = get_password_hash(config["password"])
-
                 new_user = User(
-
                     full_name=config["name"],
-
                     email=config["email"],
-
                     hashed_password=hashed_password,
-
                     is_admin=True,
-
-                    admin_role=role,  # [OK] SET PROPER ROLE
-
+                    admin_role=role,
                     is_active=True,
-
-                    kyc_status='approved'
-
+                    is_verified=True,
+                    kyc_status="approved",
                 )
-
                 db.add(new_user)
-
                 await db.flush()
-
-
-
-                # Create account for role
-
                 account_number = f"{role.upper()}{new_user.id}_{int(time.time() * 1000000) % 1000000}"
-
                 admin_account = Account(
-
                     owner_id=new_user.id,
-
                     account_number=account_number,
-
-                    account_type='admin',
-
+                    account_type="admin",
                     balance=0.0,
-
-                    currency='USD',
-
+                    currency="USD",
                     created_at=datetime.utcnow(),
-
                     updated_at=datetime.utcnow(),
-
-                    is_admin_account=True
-
+                    is_admin_account=True,
                 )
-
                 db.add(admin_account)
-
                 new_user.account_number = account_number
-
-
-
                 await db.commit()
-
-                print(f"[OK] {role} account created")
-
-                print(f"   Email: {config['email']}")
-
-                print(f"   Permissions: {config['permissions']}")
-
-
-
+                print(f"[OK] {role} account created: {config['email']}")
             else:
-
-                # Ensure role account has correct role set
-
                 if user.admin_role != role:
-
                     user.admin_role = role
-
                     await db.commit()
-
-                    print(f"[OK] {role} account verified (role updated)")
 
 
 
@@ -1404,10 +1317,17 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=(self)")
     response.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'none'; base-uri 'self';"
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://code.jquery.com; "
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net data:; "
+        "img-src 'self' data: blob: https:; "
+        "connect-src 'self' https: wss: ws:; "
+        "frame-src 'self' https://www.youtube.com https://youtu.be; "
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';"
     )
     if (settings.ENVIRONMENT or "development").lower() == "production":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -1534,21 +1454,19 @@ async def rate_limit_middleware(request: Request, call_next):
 
 
         if not is_allowed:
-
+            retry_after = str((info or {}).get("retry_after_seconds", 60))
             return JSONResponse(
-
                 status_code=429,
-
+                headers={
+                    "Retry-After": retry_after,
+                    "X-RateLimit-Limit": str(per_minute),
+                    "X-RateLimit-Remaining": "0",
+                },
                 content={
-
                     "success": False,
-
                     "error": "Rate limit exceeded",
-
-                    "details": info
-
-                }
-
+                    "details": info,
+                },
             )
 
     except Exception as e:
@@ -1564,8 +1482,9 @@ async def rate_limit_middleware(request: Request, call_next):
     response = await call_next(request)
 
     if per_minute is not None and isinstance(info, dict):
+        remaining = info.get("requests_remaining", max(0, per_minute - info.get("requests_used", 0)))
         response.headers["X-RateLimit-Limit"] = str(per_minute)
-        response.headers["X-RateLimit-Remaining"] = str(max(0, per_minute - info.get("count", 0)))
+        response.headers["X-RateLimit-Remaining"] = str(max(0, int(remaining)))
 
     return response
 
@@ -3706,6 +3625,7 @@ async def admin_create_user_endpoint(
     user: UserCreate,
     db: SessionDep,
     current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("users:create")),
 ):
 
     """Create a new user (admin only)"""
@@ -3727,15 +3647,11 @@ async def admin_create_user_endpoint(
 @app.put("/api/admin/users/{user_id}")
 
 async def update_admin_user(
-
     user_id: int,
-
     updates: dict,
-
     db: SessionDep,
-
-    current_admin: User = Depends(get_current_admin_user)
-
+    current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("users:edit")),
 ):
 
     """Update user (admin only)"""
@@ -3756,7 +3672,12 @@ async def update_admin_user(
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 @app.delete("/api/admin/users/{user_id}")
 
-async def delete_admin_user(user_id: int, db: SessionDep, current_admin: User = Depends(get_current_admin_user)):
+async def delete_admin_user(
+    user_id: int,
+    db: SessionDep,
+    current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("users:delete")),
+):
 
     """Delete user (admin only)"""
 
@@ -4475,6 +4396,7 @@ async def preview_bulk_admin_operation(
     op_type: str,
     db: SessionDep,
     current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("users:bulk_actions")),
     kyc_threshold_hours: int = Query(0),
     inactive_days: int = Query(90),
     hold_hours: int = Query(0),
@@ -4498,11 +4420,19 @@ async def preview_bulk_admin_operation(
 @app.post("/api/v1/admin/bulk/{op_type}")
 async def execute_bulk_admin_operation(
     op_type: str,
+    request: Request,
     db: SessionDep,
     current_admin: User = Depends(get_current_admin_user),
-    payload: Optional[dict] = Body(default=None)
+    _perm=Depends(require_permission("users:bulk_actions")),
+    payload: Optional[dict] = Body(default=None),
 ):
-    """Execute batch administrative operations and log to AuditLog."""
+    """Execute batch administrative operations with RBAC, step-up check, and immutable archival."""
+    if getattr(current_admin, "mfa_enabled", False):
+        import webauthn_service as _wa
+        step_tok = request.headers.get("X-Step-Up-Token", "").strip()
+        if not step_tok or not _wa.consume_step_up_token(step_tok, current_admin.id):
+            raise HTTPException(status_code=403, detail="Step-up verification required for bulk admin actions.")
+
     affected = 0
     if op_type == "bulk_kyc_approve":
         res = await db.execute(select(models.KYCSubmission).where(models.KYCSubmission.status == "pending"))
@@ -4531,16 +4461,25 @@ async def execute_bulk_admin_operation(
             db.add(u)
             affected += 1
     elif op_type == "release_held_transactions":
-        res = await db.execute(select(models.Transaction).where(models.Transaction.status.in_(["pending", "blocked"])))
+        # Only release non-AML pending items (never auto-clear AML flagged/blocked holds)
+        flagged_ids_res = await db.execute(select(models.FlaggedTransaction.transaction_id).where(models.FlaggedTransaction.status == "pending"))
+        flagged_ids = {row[0] for row in flagged_ids_res.all() if row[0] is not None}
+        res = await db.execute(select(models.Transaction).where(models.Transaction.status == "pending"))
         for t in res.scalars().all():
+            if t.id in flagged_ids:
+                continue
             t.status = "completed"
             db.add(t)
             affected += 1
     elif op_type == "purge_failed_transactions":
+        # Archive failed/cancelled records without destroying financial ledger rows
         res = await db.execute(select(models.Transaction).where(models.Transaction.status.in_(["failed", "cancelled"])))
         for t in res.scalars().all():
-            await db.delete(t)
+            t.status = "archived"
+            db.add(t)
             affected += 1
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported bulk operation: {op_type}")
 
     db.add(models.AuditLog(
         admin_id=current_admin.id,

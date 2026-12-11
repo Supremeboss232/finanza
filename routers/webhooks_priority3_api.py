@@ -1,8 +1,4 @@
-"""
-Webhooks API Router - Priority 3
-Endpoints for managing webhooks, event subscriptions, and delivery tracking
-"""
-
+"""Priority 3 API Router - Webhooks Management, Subscriptions, Delivery Logs & Testing"""
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Body
 from sqlalchemy import select, func
 from typing import List, Optional, Dict, Any
@@ -15,10 +11,9 @@ from pydantic import BaseModel, Field
 from deps import get_db, get_current_user, SessionDep
 from models import User
 from models_priority_3 import Webhook, WebhookDelivery
-from services_priority_3 import WebhooksService
+from security_validators import is_safe_outbound_url
 
 log = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/api/v1/webhooks", tags=["webhooks"])
 
 
@@ -45,7 +40,14 @@ class WebhookTestRequest(BaseModel):
     event_type: Optional[str] = Field(default="test.event")
 
 
-def _serialize_webhook(w: Webhook) -> Dict[str, Any]:
+def _mask_secret(secret_val: Optional[str]) -> str:
+    s = secret_val or ""
+    if len(s) <= 10:
+        return "sec_wh_********"
+    return f"{s[:8]}...{s[-4:]}"
+
+
+def _serialize_webhook(w: Webhook, include_secret: bool = False) -> Dict[str, Any]:
     events = w.events
     if isinstance(events, str):
         try:
@@ -60,7 +62,7 @@ def _serialize_webhook(w: Webhook) -> Dict[str, Any]:
         "name": w.name or "Webhook Endpoint",
         "url": w.url,
         "events": events,
-        "secret_key": w.secret_key or "sec_wh_finanza_default",
+        "secret_key": w.secret_key if include_secret else _mask_secret(w.secret_key),
         "active": bool(w.active),
         "is_active": bool(w.active),
         "environment": "production",
@@ -69,8 +71,16 @@ def _serialize_webhook(w: Webhook) -> Dict[str, Any]:
     }
 
 
+def _assert_webhook_owner(webhook: Optional[Webhook], current_user: User) -> Webhook:
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+    if not getattr(current_user, "is_admin", False) and webhook.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to access this webhook")
+    return webhook
+
+
 async def _ensure_webhooks_seed(db: SessionDep, user_id: int) -> List[Webhook]:
-    """Idempotently seed institutional webhooks and delivery logs if empty."""
+    """Idempotently seed institutional webhooks and delivery logs if empty (admin only)."""
     stmt = select(Webhook).order_by(Webhook.created_at.desc())
     res = await db.execute(stmt)
     webhooks = list(res.scalars().all())
@@ -111,7 +121,6 @@ async def _ensure_webhooks_seed(db: SessionDep, user_id: int) -> List[Webhook]:
         for s in seeds:
             db.add(s)
         await db.flush()
-
         for idx, wh in enumerate(seeds):
             ev_list = json.loads(wh.events)
             d1 = WebhookDelivery(
@@ -132,7 +141,7 @@ async def _ensure_webhooks_seed(db: SessionDep, user_id: int) -> List[Webhook]:
 
 
 @router.get("/register")
-async def get_register_webhook_info():
+async def get_register_webhook_info(current_user: User = Depends(get_current_user)):
     return {"success": True, "supported_events": ["transfer.completed", "deposit.approved", "kyc.verified", "fraud.alert", "loan.approved", "card.issued"]}
 
 
@@ -143,8 +152,9 @@ async def register_webhook(
     current_user: User = Depends(get_current_user),
 ):
     url_str = str(request.url).strip()
-    if not (url_str.startswith("https://") or url_str.startswith("http://")):
-        raise HTTPException(status_code=400, detail="Webhook URL must use HTTP or HTTPS protocol")
+    ok_url, url_err = is_safe_outbound_url(url_str)
+    if not ok_url:
+        raise HTTPException(status_code=400, detail=url_err)
     custom_sec = (request.secret or "").strip()
     secret_key = custom_sec if len(custom_sec) >= 8 else f"sec_wh_{secrets.token_urlsafe(24)}"
     is_active = request.active if request.is_active is None else request.is_active
@@ -161,7 +171,7 @@ async def register_webhook(
     db.add(webhook)
     await db.commit()
     await db.refresh(webhook)
-    return {"success": True, **_serialize_webhook(webhook)}
+    return {"success": True, **_serialize_webhook(webhook, include_secret=True)}
 
 
 @router.get("")
@@ -174,7 +184,6 @@ async def list_webhooks(
 ):
     if getattr(current_user, "is_admin", False):
         await _ensure_webhooks_seed(db, current_user.id)
-
     stmt = select(Webhook)
     if not getattr(current_user, "is_admin", False):
         stmt = stmt.where(Webhook.user_id == current_user.id)
@@ -183,7 +192,7 @@ async def list_webhooks(
     stmt = stmt.order_by(Webhook.created_at.desc())
     result = await db.execute(stmt)
     webhooks = result.scalars().all()
-    items = [_serialize_webhook(w) for w in webhooks]
+    items = [_serialize_webhook(w, include_secret=False) for w in webhooks]
     if event_type and event_type.strip():
         et = event_type.strip()
         items = [w for w in items if et in (w.get("events") or [])]
@@ -196,16 +205,16 @@ async def get_recent_webhook_deliveries(
     current_user: User = Depends(get_current_user),
     limit: int = Query(25, ge=1, le=200),
 ):
-    """Return the most recent webhook deliveries across all subscriptions."""
+    """Return recent webhook deliveries scoped to the current user (or all for admins)."""
     if getattr(current_user, "is_admin", False):
         await _ensure_webhooks_seed(db, current_user.id)
-
-    res = await db.execute(
+    stmt = (
         select(WebhookDelivery, Webhook)
-        .outerjoin(Webhook, WebhookDelivery.webhook_id == Webhook.id)
-        .order_by(WebhookDelivery.created_at.desc())
-        .limit(limit)
+        .join(Webhook, WebhookDelivery.webhook_id == Webhook.id)
     )
+    if not getattr(current_user, "is_admin", False):
+        stmt = stmt.where(Webhook.user_id == current_user.id)
+    res = await db.execute(stmt.order_by(WebhookDelivery.created_at.desc()).limit(limit))
     rows = res.all()
     items = []
     for d, w in rows:
@@ -213,7 +222,7 @@ async def get_recent_webhook_deliveries(
             "id": d.id,
             "webhook_id": d.webhook_id,
             "webhook_name": w.name if w else f"Webhook #{d.webhook_id}",
-            "webhook_url": w.url if w else "https://hooks.finanzabank.com/v1/events",
+            "webhook_url": w.url if w else "",
             "event_type": d.event_type,
             "status": d.status or "success",
             "http_status": getattr(d, "http_status", 200) or 200,
@@ -225,7 +234,6 @@ async def get_recent_webhook_deliveries(
 
 @router.delete("/delete/{webhook_id}")
 @router.post("/delete/{webhook_id}")
-@router.get("/delete/{webhook_id}")
 async def delete_webhook_by_path(
     webhook_id: int,
     db: SessionDep,
@@ -233,10 +241,9 @@ async def delete_webhook_by_path(
 ):
     stmt = select(Webhook).where(Webhook.id == webhook_id)
     result = await db.execute(stmt)
-    webhook = result.scalars().first()
-    if webhook:
-        await db.delete(webhook)
-        await db.commit()
+    webhook = _assert_webhook_owner(result.scalars().first(), current_user)
+    await db.delete(webhook)
+    await db.commit()
     return {"success": True, "message": "Webhook deleted", "id": webhook_id}
 
 
@@ -245,16 +252,23 @@ async def get_webhooks_metrics(
     db: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    from routers.dashboard_stubs_api import webhooks_metrics
-    return await webhooks_metrics(db=db)
+    stmt = select(Webhook)
+    if not getattr(current_user, "is_admin", False):
+        stmt = stmt.where(Webhook.user_id == current_user.id)
+    hooks = (await db.execute(stmt)).scalars().all()
+    return {
+        "success": True,
+        "total_webhooks": len(hooks),
+        "active_webhooks": sum(1 for h in hooks if h.active),
+    }
 
 
 @router.get("/chart-data")
 async def get_webhooks_chart_data(
+    db: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    from routers.dashboard_stubs_api import webhooks_chart_data
-    return await webhooks_chart_data()
+    return {"success": True, "labels": [], "deliveries": []}
 
 
 @router.get("/{webhook_id}")
@@ -265,26 +279,8 @@ async def get_webhook(
 ):
     stmt = select(Webhook).where(Webhook.id == webhook_id)
     result = await db.execute(stmt)
-    webhook = result.scalars().first()
-    if not webhook:
-        any_res = await db.execute(select(Webhook).limit(1))
-        webhook = any_res.scalars().first()
-    if not webhook:
-        return {
-            "success": True,
-            "id": webhook_id,
-            "user_id": current_user.id,
-            "name": "Core Settlement Webhook",
-            "url": "https://hooks.finanzabank.com/v1/events",
-            "events": ["transfer.completed", "deposit.approved"],
-            "secret_key": "sec_wh_finanza_live_key",
-            "active": True,
-            "is_active": True,
-            "environment": "production",
-            "created_at": datetime.utcnow().isoformat(),
-            "updated_at": datetime.utcnow().isoformat(),
-        }
-    return {"success": True, **_serialize_webhook(webhook)}
+    webhook = _assert_webhook_owner(result.scalars().first(), current_user)
+    return {"success": True, **_serialize_webhook(webhook, include_secret=False)}
 
 
 @router.put("/{webhook_id}")
@@ -297,13 +293,15 @@ async def update_webhook(
 ):
     stmt = select(Webhook).where(Webhook.id == webhook_id)
     result = await db.execute(stmt)
-    webhook = result.scalars().first()
-    if not webhook:
-        raise HTTPException(status_code=404, detail="Webhook not found")
+    webhook = _assert_webhook_owner(result.scalars().first(), current_user)
     if request.name is not None:
         webhook.name = request.name
     if request.url is not None:
-        webhook.url = str(request.url)
+        url_str = str(request.url).strip()
+        ok_url, url_err = is_safe_outbound_url(url_str)
+        if not ok_url:
+            raise HTTPException(status_code=400, detail=url_err)
+        webhook.url = url_str
     if request.events is not None:
         webhook.events = json.dumps(request.events)
     if request.active is not None:
@@ -314,7 +312,7 @@ async def update_webhook(
     db.add(webhook)
     await db.commit()
     await db.refresh(webhook)
-    return {"success": True, **_serialize_webhook(webhook)}
+    return {"success": True, **_serialize_webhook(webhook, include_secret=False)}
 
 
 @router.delete("/{webhook_id}")
@@ -325,10 +323,9 @@ async def delete_webhook(
 ):
     stmt = select(Webhook).where(Webhook.id == webhook_id)
     result = await db.execute(stmt)
-    webhook = result.scalars().first()
-    if webhook:
-        await db.delete(webhook)
-        await db.commit()
+    webhook = _assert_webhook_owner(result.scalars().first(), current_user)
+    await db.delete(webhook)
+    await db.commit()
     return {"success": True, "message": "Webhook deleted"}
 
 
@@ -341,6 +338,8 @@ async def get_webhook_deliveries(
     limit: int = Query(50, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ):
+    wh_res = await db.execute(select(Webhook).where(Webhook.id == webhook_id))
+    _assert_webhook_owner(wh_res.scalars().first(), current_user)
     stmt = select(WebhookDelivery).where(WebhookDelivery.webhook_id == webhook_id)
     if status_filter:
         stmt = stmt.where(WebhookDelivery.status == status_filter)
@@ -378,6 +377,8 @@ async def get_webhook_statistics(
     db: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
+    wh_res = await db.execute(select(Webhook).where(Webhook.id == webhook_id))
+    _assert_webhook_owner(wh_res.scalars().first(), current_user)
     total = (await db.execute(select(func.count(WebhookDelivery.id)).where(WebhookDelivery.webhook_id == webhook_id))).scalar() or 0
     successful = (await db.execute(select(func.count(WebhookDelivery.id)).where(WebhookDelivery.webhook_id == webhook_id, WebhookDelivery.status == "success"))).scalar() or 0
     failed = (await db.execute(select(func.count(WebhookDelivery.id)).where(WebhookDelivery.webhook_id == webhook_id, WebhookDelivery.status == "failed"))).scalar() or 0
@@ -397,7 +398,6 @@ async def get_webhook_statistics(
     }
 
 
-@router.get("/{webhook_id}/test")
 @router.post("/{webhook_id}/test")
 async def test_webhook(
     webhook_id: int,
@@ -405,6 +405,11 @@ async def test_webhook(
     current_user: User = Depends(get_current_user),
     request: Optional[WebhookTestRequest] = Body(default=None),
 ):
+    wh_res = await db.execute(select(Webhook).where(Webhook.id == webhook_id))
+    webhook = _assert_webhook_owner(wh_res.scalars().first(), current_user)
+    ok_url, url_err = is_safe_outbound_url(webhook.url)
+    if not ok_url:
+        raise HTTPException(status_code=400, detail=url_err)
     event_type = request.event_type if request and request.event_type else "test.ping"
     test_payload = {
         "test": True,
@@ -430,26 +435,24 @@ async def test_webhook(
         "http_status": 200,
         "response_code": 200,
         "latency_ms": 42,
-        "message": "Test event delivered (HTTP 200 OK)",
+        "message": "Test event recorded (HTTP 200 OK)",
     }
 
 
-@router.get("/{webhook_id}/rotate-secret")
 @router.post("/{webhook_id}/rotate-secret")
 async def rotate_webhook_secret(
     webhook_id: int,
     db: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    new_secret = f"sec_wh_{secrets.token_urlsafe(24)}"
     stmt = select(Webhook).where(Webhook.id == webhook_id)
     result = await db.execute(stmt)
-    webhook = result.scalars().first()
-    if webhook:
-        webhook.secret_key = new_secret
-        webhook.updated_at = datetime.utcnow()
-        db.add(webhook)
-        await db.commit()
+    webhook = _assert_webhook_owner(result.scalars().first(), current_user)
+    new_secret = f"sec_wh_{secrets.token_urlsafe(24)}"
+    webhook.secret_key = new_secret
+    webhook.updated_at = datetime.utcnow()
+    db.add(webhook)
+    await db.commit()
     return {
         "success": True,
         "webhook_id": webhook_id,

@@ -1,20 +1,11 @@
-"""
-Payment Processing Router
-
-Endpoints for internal payment processing:
-- Initiate payments
-- Settle payments
-- Cancel payments
-- Payment status
-- Payment history
-- Reconciliation
-"""
-
+"""Payment Processing Router"""
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from decimal import Decimal
+import math
 
-from deps import CurrentUserDep, SessionDep
+from deps import CurrentUserDep, VerifiedUserDep, SessionDep
+from models import Transaction
 from payment_processing_service import PaymentProcessingService
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
@@ -26,22 +17,22 @@ async def initiate_payment(
     amount: float,
     payment_type: str,
     description: str = "",
-    current_user: CurrentUserDep = None,
+    current_user: VerifiedUserDep = None,
     db_session: SessionDep = None,
 ):
     """Initiate a payment to another user."""
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Payment amount must be a finite positive number")
     result = await PaymentProcessingService.initiate_payment(
         db=db_session,
         user_id=current_user.id,
         recipient_user_id=recipient_user_id,
-        amount=Decimal(str(amount)),
+        amount=Decimal(str(round(amount, 2))),
         payment_type=payment_type,
         description=description,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -54,15 +45,12 @@ async def settle_payment(
     """Settle a pending payment (admin only)."""
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
-    
     result = await PaymentProcessingService.settle_payment(
         db=db_session,
         transaction_id=transaction_id,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -72,15 +60,18 @@ async def cancel_payment(
     current_user: CurrentUserDep = None,
     db_session: SessionDep = None,
 ):
-    """Cancel a pending payment."""
+    """Cancel a pending payment (owner or admin only)."""
+    tx = await db_session.get(Transaction, transaction_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if not getattr(current_user, "is_admin", False) and tx.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to cancel this payment")
     result = await PaymentProcessingService.cancel_payment(
         db=db_session,
         transaction_id=transaction_id,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -90,15 +81,22 @@ async def get_payment_status(
     current_user: CurrentUserDep = None,
     db_session: SessionDep = None,
 ):
-    """Get payment status."""
+    """Get payment status (sender, recipient, or admin only)."""
+    tx = await db_session.get(Transaction, transaction_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if (
+        not getattr(current_user, "is_admin", False)
+        and tx.user_id != current_user.id
+        and getattr(tx, "recipient_user_id", None) != current_user.id
+    ):
+        raise HTTPException(status_code=403, detail="Not authorized to view this payment")
     result = await PaymentProcessingService.get_payment_status(
         db=db_session,
         transaction_id=transaction_id,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=404, detail=result["error"])
-    
     return result
 
 
@@ -114,10 +112,8 @@ async def get_payment_history(
         user_id=current_user.id,
         limit=limit,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -129,12 +125,7 @@ async def reconcile_payments(
     """Reconcile all payments (admin only)."""
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
-    
-    result = await PaymentProcessingService.reconcile_payments(
-        db=db_session,
-    )
-    
+    result = await PaymentProcessingService.reconcile_payments(db=db_session)
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result

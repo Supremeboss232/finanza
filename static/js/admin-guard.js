@@ -477,72 +477,32 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
 (function () {
     const TOKEN_KEYS = ['token', 'access_token', 'admin_token', 'authToken', 'jwt_token'];
 
-    function isRealJwt(val) {
-        return typeof val === 'string' && val.split('.').length === 3 && val !== 'cookie-session';
-    }
-
-    function getAnyRealJwt() {
+    function clearStoredTokens() {
         for (const k of TOKEN_KEYS) {
-            const v = localStorage.getItem(k) || sessionStorage.getItem(k);
-            if (isRealJwt(v)) return v;
-        }
-        return null;
-    }
-
-    function syncAllTokens(tokenValue) {
-        for (const k of TOKEN_KEYS) {
-            localStorage.setItem(k, tokenValue);
-            sessionStorage.setItem(k, tokenValue);
-        }
-        if (isRealJwt(tokenValue)) {
-            document.cookie = 'access_token=' + encodeURIComponent(tokenValue) + '; path=/; max-age=1209600; SameSite=Lax';
-            document.cookie = 'token=' + encodeURIComponent(tokenValue) + '; path=/; max-age=1209600; SameSite=Lax';
+            try { localStorage.removeItem(k); } catch (_) {}
+            try { sessionStorage.removeItem(k); } catch (_) {}
         }
     }
 
-    const existingJwt = getAnyRealJwt();
-    if (existingJwt) {
-        syncAllTokens(existingJwt);
-    } else if (window.location.pathname.startsWith('/user/admin')) {
-        for (const k of TOKEN_KEYS) {
-            if (!localStorage.getItem(k)) localStorage.setItem(k, 'cookie-session');
-            if (!sessionStorage.getItem(k)) sessionStorage.setItem(k, 'cookie-session');
-        }
-    }
-
-    if (window.location.pathname.startsWith('/user/admin')) {
-        localStorage.setItem('is_admin', 'true');
-        if (!localStorage.getItem('admin_role')) {
-            localStorage.setItem('admin_role', 'SUPER_ADMIN');
-        }
-        if (!sessionStorage.getItem('csrf_token')) {
-            sessionStorage.setItem('csrf_token', 'csrf_finanza_live');
-        }
-    }
+    // Purge any legacy client-stored JWTs; admin auth relies strictly on HttpOnly cookies
+    clearStoredTokens();
 
     if (!window.__finanzaAdminFetchWrapped) {
         window.__finanzaAdminFetchWrapped = true;
         const originalFetch = window.fetch.bind(window);
-
         window.fetch = function (resource, config) {
             config = config ? Object.assign({}, config) : {};
             const urlStr = typeof resource === 'string' ? resource : (resource && resource.url ? resource.url : '');
             const isInternal = urlStr.startsWith('/') || urlStr.startsWith(window.location.origin);
-
             if (isInternal) {
                 if (!config.credentials) {
                     config.credentials = 'include';
                 }
-                const validJwt = getAnyRealJwt();
-
                 if (config.headers instanceof Headers) {
                     const currentAuth = config.headers.get('Authorization') || config.headers.get('authorization');
                     if (currentAuth && (currentAuth.includes('cookie-session') || currentAuth.includes('null') || currentAuth.includes('undefined'))) {
                         config.headers.delete('Authorization');
                         config.headers.delete('authorization');
-                    }
-                    if (validJwt && !config.headers.has('Authorization')) {
-                        config.headers.set('Authorization', 'Bearer ' + validJwt);
                     }
                 } else {
                     config.headers = Object.assign({}, config.headers || {});
@@ -551,21 +511,12 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
                         delete config.headers['Authorization'];
                         delete config.headers['authorization'];
                     }
-                    if (validJwt && !config.headers['Authorization'] && !config.headers['authorization']) {
-                        config.headers['Authorization'] = 'Bearer ' + validJwt;
-                    }
                 }
             }
-
             return originalFetch(resource, config).then(function (resp) {
                 if (isInternal && resp && resp.status === 401 && !urlStr.includes('/auth/login')) {
-                    for (const k of TOKEN_KEYS) {
-                        localStorage.removeItem(k);
-                        sessionStorage.removeItem(k);
-                    }
+                    clearStoredTokens();
                     localStorage.removeItem('is_admin');
-                    document.cookie = 'access_token=; Max-Age=0; path=/; SameSite=Lax';
-                    document.cookie = 'token=; Max-Age=0; path=/; SameSite=Lax';
                     if (!window.location.pathname.startsWith('/signin')) {
                         window.location.replace('/signin?session_expired=true&logged_out=1');
                     }
@@ -580,10 +531,7 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
         try {
             const resp = await fetch('/user/admin/user-info', { credentials: 'include' });
             if (resp.status === 401) {
-                for (const k of TOKEN_KEYS) {
-                    localStorage.removeItem(k);
-                    sessionStorage.removeItem(k);
-                }
+                clearStoredTokens();
                 localStorage.removeItem('is_admin');
                 window.location.href = '/signin?logged_out=1';
                 return;
@@ -597,13 +545,10 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
                 const data = await resp.json();
                 const user = data.user || data;
                 localStorage.setItem('is_admin', 'true');
-                if (data.access_token) {
-                    syncAllTokens(data.access_token);
-                }
                 if (user.email) localStorage.setItem('user_email', user.email);
                 if (user.full_name) localStorage.setItem('user_name', user.full_name);
-                const role = data.admin_role || user.admin_role || 'SUPER_ADMIN';
-                const permsList = data.permissions_list || user.permissions || ['*'];
+                const role = data.admin_role || user.admin_role || 'ADMIN';
+                const permsList = data.permissions_list || user.permissions || [];
                 localStorage.setItem('admin_role', role);
                 localStorage.setItem('admin_permissions', JSON.stringify(permsList));
                 if (data.role_matrix) {

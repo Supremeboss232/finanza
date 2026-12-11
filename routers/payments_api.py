@@ -10,7 +10,9 @@ from datetime import datetime
 from pydantic import BaseModel
 
 from deps import get_sync_db, get_current_user
-from models import User, Transaction, Settlement
+from decimal import Decimal
+import math
+from models import User, Account, Transaction, Settlement
 from payment_rail_service import (
     PaymentRailService, ACHService, WireService, RTPService,
     FedNowService, PaymentRail
@@ -61,14 +63,17 @@ async def submit_ach_transfer(
     """Submit ACH transfer request"""
     try:
         # Validate user has account
-        if not current_user.accounts or len(current_user.accounts) == 0:
+        if not math.isfinite(request.amount) or request.amount <= 0:
+            raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
+        sender_account = db.query(Account).filter(Account.owner_id == current_user.id).with_for_update().first()
+        if not sender_account:
             raise HTTPException(status_code=400, detail="User has no accounts")
         
-        sender_account = current_user.accounts[0]
-        
         # Validate sufficient funds
-        if sender_account.balance < request.amount:
+        if float(sender_account.balance or 0) < float(request.amount):
             raise HTTPException(status_code=400, detail="Insufficient funds")
+        sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(request.amount), 2)))
+        db.add(sender_account)
         
         # Create transaction
         transaction = Transaction(
@@ -114,6 +119,11 @@ async def get_ach_status(
 ):
     """Get ACH transfer status"""
     try:
+        tx = db.query(Transaction).filter(Transaction.id == transaction_id).first()
+        if not tx:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        if not getattr(current_user, "is_admin", False) and tx.user_id != current_user.id and getattr(tx, "recipient_user_id", None) != current_user.id:
+            raise HTTPException(status_code=403, detail="Not authorized to view this transaction")
         settlement = db.query(Settlement).filter(
             Settlement.transaction_id == transaction_id,
             Settlement.rail_type == "ACH"
@@ -173,17 +183,20 @@ async def submit_wire_transfer(
 ):
     """Submit wire transfer request"""
     try:
-        if not current_user.accounts or len(current_user.accounts) == 0:
+        if not math.isfinite(request.amount) or request.amount <= 0:
+            raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
+        sender_account = db.query(Account).filter(Account.owner_id == current_user.id).with_for_update().first()
+        if not sender_account:
             raise HTTPException(status_code=400, detail="User has no accounts")
-        
-        sender_account = current_user.accounts[0]
         
         # Wire fee
         wire_fee = 15.0
         total_amount = request.amount + wire_fee
         
-        if sender_account.balance < total_amount:
+        if float(sender_account.balance or 0) < float(total_amount):
             raise HTTPException(status_code=400, detail="Insufficient funds for wire + fee")
+        sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(total_amount), 2)))
+        db.add(sender_account)
         
         # Create transaction
         transaction = Transaction(
@@ -229,6 +242,11 @@ async def get_wire_status(
 ):
     """Get wire transfer status"""
     try:
+        tx = db.query(Transaction).filter(Transaction.id == transaction_id).first()
+        if not tx:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        if not getattr(current_user, "is_admin", False) and tx.user_id != current_user.id and getattr(tx, "recipient_user_id", None) != current_user.id:
+            raise HTTPException(status_code=403, detail="Not authorized to view this transaction")
         settlement = db.query(Settlement).filter(
             Settlement.transaction_id == transaction_id,
             Settlement.rail_type == "Wire"
@@ -259,13 +277,16 @@ async def submit_rtp_transfer(
 ):
     """Submit Real-Time Payment (RTP) transfer"""
     try:
-        if not current_user.accounts or len(current_user.accounts) == 0:
+        if not math.isfinite(request.amount) or request.amount <= 0:
+            raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
+        sender_account = db.query(Account).filter(Account.owner_id == current_user.id).with_for_update().first()
+        if not sender_account:
             raise HTTPException(status_code=400, detail="User has no accounts")
         
-        sender_account = current_user.accounts[0]
-        
-        if sender_account.balance < request.amount:
+        if float(sender_account.balance or 0) < float(request.amount):
             raise HTTPException(status_code=400, detail="Insufficient funds")
+        sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(request.amount), 2)))
+        db.add(sender_account)
         
         transaction = Transaction(
             user_id=current_user.id,
@@ -308,13 +329,16 @@ async def submit_fednow_transfer(
 ):
     """Submit FedNow instant payment"""
     try:
-        if not current_user.accounts or len(current_user.accounts) == 0:
+        if not math.isfinite(request.amount) or request.amount <= 0:
+            raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
+        sender_account = db.query(Account).filter(Account.owner_id == current_user.id).with_for_update().first()
+        if not sender_account:
             raise HTTPException(status_code=400, detail="User has no accounts")
         
-        sender_account = current_user.accounts[0]
-        
-        if sender_account.balance < request.amount:
+        if float(sender_account.balance or 0) < float(request.amount):
             raise HTTPException(status_code=400, detail="Insufficient funds")
+        sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(request.amount), 2)))
+        db.add(sender_account)
         
         transaction = Transaction(
             user_id=current_user.id,
@@ -357,6 +381,11 @@ async def get_settlement_status(
 ):
     """Get settlement status for transaction"""
     try:
+        tx = db.query(Transaction).filter(Transaction.id == transaction_id).first()
+        if not tx:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        if not getattr(current_user, "is_admin", False) and tx.user_id != current_user.id and getattr(tx, "recipient_user_id", None) != current_user.id:
+            raise HTTPException(status_code=403, detail="Not authorized to view this transaction")
         settlement = db.query(Settlement).filter(
             Settlement.transaction_id == transaction_id
         ).first()

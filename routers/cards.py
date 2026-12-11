@@ -2,8 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
 from sqlalchemy.ext.asyncio import AsyncSession
 from decimal import Decimal
+import math
 
 from deps import CurrentUserDep, VerifiedUserDep, SessionDep
+from models import Card
 from card_processing_service import CardProcessingService
 
 router = APIRouter(prefix="/api/v1/cards", tags=["cards"])
@@ -23,10 +25,8 @@ async def request_card(
         card_type=card_type,
         billing_address=billing_address,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -39,16 +39,13 @@ async def approve_card_request(
     """Admin approves and issues a card."""
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
-    
     result = await CardProcessingService.approve_card_request(
         db=db_session,
         card_id=card_id,
         admin_id=current_user.id,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -64,10 +61,8 @@ async def activate_card(
         card_id=card_id,
         user_id=current_user.id,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -80,18 +75,23 @@ async def authorize_card_transaction(
     current_user: CurrentUserDep = None,
     db_session: SessionDep = None,
 ):
-    """Authorize a card transaction."""
+    """Authorize a card transaction (card owner or admin only)."""
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be a finite positive number")
+    card = await db_session.get(Card, card_id)
+    if not card:
+        raise HTTPException(status_code=404, detail="Card not found")
+    if not getattr(current_user, "is_admin", False) and card.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to use this card")
     result = await CardProcessingService.authorize_transaction(
         db=db_session,
         card_id=card_id,
-        amount=Decimal(str(amount)),
+        amount=Decimal(str(round(amount, 2))),
         merchant=merchant,
         description=description,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -105,19 +105,21 @@ async def settle_card_transaction(
     current_user: CurrentUserDep = None,
     db_session: SessionDep = None,
 ):
-    """Settle an authorized card transaction."""
+    """Settle an authorized card transaction (admin/settlement processor only)."""
+    if not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Admin access required to settle card transactions")
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be a finite positive number")
     result = await CardProcessingService.settle_transaction(
         db=db_session,
         card_id=card_id,
         auth_code=auth_code,
-        amount=Decimal(str(amount)),
+        amount=Decimal(str(round(amount, 2))),
         merchant=merchant,
         description=description,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -128,16 +130,21 @@ async def pay_credit_card_balance(
     current_user: CurrentUserDep = None,
     db_session: SessionDep = None,
 ):
-    """Pay down credit card balance."""
+    """Pay down credit card balance (card owner or admin only)."""
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Payment amount must be a finite positive number")
+    card = await db_session.get(Card, card_id)
+    if not card:
+        raise HTTPException(status_code=404, detail="Card not found")
+    if not getattr(current_user, "is_admin", False) and card.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to pay this card")
     result = await CardProcessingService.pay_credit_card_balance(
         db=db_session,
         card_id=card_id,
-        payment_amount=Decimal(str(amount)),
+        payment_amount=Decimal(str(round(amount, 2))),
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
@@ -153,10 +160,8 @@ async def get_card_details(
         card_id=card_id,
         user_id=current_user.id,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=404, detail=result["error"])
-    
     return result
 
 
@@ -170,12 +175,9 @@ async def get_my_cards(
         db=db_session,
         user_id=current_user.id,
     )
-    
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    
     return result
 
 
-# Legacy route for backward compatibility
 cards_router = router

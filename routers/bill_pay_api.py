@@ -16,6 +16,26 @@ router = APIRouter(prefix="/api/v1/bill-pay", tags=["Bill Pay"], dependencies=[D
 log = logging.getLogger(__name__)
 
 
+import math as _math
+
+
+async def _resolve_owned_account(db, current_user: DBUser, acc_id: Optional[int]) -> Account:
+    if acc_id is not None:
+        acc = await db.get(Account, int(acc_id))
+        if not acc:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if not getattr(current_user, "is_admin", False) and acc.owner_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Not authorized to use this account")
+        return acc
+    acc_res = await db.execute(
+        select(Account).where(Account.owner_id == current_user.id).order_by(Account.id.asc()).limit(1)
+    )
+    acc = acc_res.scalars().first()
+    if not acc:
+        raise HTTPException(status_code=400, detail="No active bank account found for user")
+    return acc
+
+
 @router.post("/payees")
 async def add_payee(
     payload: Optional[dict] = Body(default=None),
@@ -26,9 +46,10 @@ async def add_payee(
     routing_number: Optional[str] = Query(None),
     address: Optional[str] = Query(None),
     phone: Optional[str] = Query(None),
+    current_user: DBUser = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Add a new payee (accepts JSON body from Admin Bill Pay or query params)."""
+    """Add a new payee scoped to an account owned by current_user (or admin)."""
     try:
         data = payload or {}
         p_name = payee_name or data.get("payee_name")
@@ -36,18 +57,11 @@ async def add_payee(
         acc_num = account_number or data.get("account_number") or "00000000"
         rout_num = routing_number or data.get("routing_number")
         acc_id = account_id or data.get("account_id")
-
         if not p_name:
             raise HTTPException(status_code=400, detail="Payee name is required")
-
-        if acc_id:
-            acc = await db.get(Account, int(acc_id))
-        else:
-            acc_res = await db.execute(select(Account).limit(1))
-            acc = acc_res.scalars().first()
-
+        acc = await _resolve_owned_account(db, current_user, int(acc_id) if acc_id else None)
         payee = Payee(
-            account_id=acc.id if acc else 1,
+            account_id=acc.id,
             payee_name=p_name,
             payee_type=p_type,
             account_number=acc_num,
@@ -55,12 +69,12 @@ async def add_payee(
             address=address or data.get("address"),
             phone=phone or data.get("phone"),
             status="active",
+            created_by=current_user.id,
             created_at=datetime.utcnow(),
         )
         db.add(payee)
         await db.commit()
         await db.refresh(payee)
-
         return {
             "success": True,
             "payee_id": str(payee.id),
@@ -85,20 +99,24 @@ async def list_payees(
     account_id: Optional[int] = Query(None),
     limit: int = Query(100, ge=1, le=500),
     skip: int = Query(0, ge=0),
+    current_user: DBUser = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Get payees (filtered by account_id if provided, or all payees for admin directory)."""
+    """Get payees owned by current_user (or all payees for admins)."""
     try:
-        query = select(Payee)
-        count_query = select(func.count(Payee.id))
+        query = select(Payee).join(Account, Payee.account_id == Account.id)
+        count_query = select(func.count(Payee.id)).join(Account, Payee.account_id == Account.id)
+        if not getattr(current_user, "is_admin", False):
+            query = query.where(Account.owner_id == current_user.id)
+            count_query = count_query.where(Account.owner_id == current_user.id)
         if account_id:
+            if not getattr(current_user, "is_admin", False):
+                await _resolve_owned_account(db, current_user, account_id)
             query = query.where(Payee.account_id == account_id)
             count_query = count_query.where(Payee.account_id == account_id)
-
         total = await db.scalar(count_query) or 0
         res = await db.execute(query.order_by(Payee.id.desc()).offset(skip).limit(limit))
         payees = res.scalars().all()
-
         data = [
             {
                 "id": str(p.id),
@@ -114,14 +132,9 @@ async def list_payees(
             }
             for p in payees
         ]
-        return {
-            "success": True,
-            "data": data,
-            "payees": data,
-            "total": total,
-            "limit": limit,
-            "skip": skip,
-        }
+        return {"success": True, "data": data, "payees": data, "total": total, "limit": limit, "skip": skip}
+    except HTTPException:
+        raise
     except Exception as e:
         log.error(f"Error listing payees: {e}")
         return {"success": True, "data": [], "payees": [], "total": 0, "limit": limit, "skip": skip}
@@ -130,15 +143,22 @@ async def list_payees(
 @router.delete("/payees/{payee_id}")
 async def remove_payee(
     payee_id: int = Path(..., gt=0),
+    current_user: DBUser = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Deactivate or remove a payee."""
+    """Deactivate or remove a payee (owner or admin only)."""
     try:
         payee = await db.get(Payee, payee_id)
-        if payee:
-            payee.status = "inactive"
-            await db.commit()
+        if not payee:
+            raise HTTPException(status_code=404, detail="Payee not found")
+        acc = await db.get(Account, payee.account_id)
+        if not getattr(current_user, "is_admin", False) and (not acc or acc.owner_id != current_user.id):
+            raise HTTPException(status_code=403, detail="Not authorized to remove this payee")
+        payee.status = "inactive"
+        await db.commit()
         return {"success": True, "payee_id": payee_id, "message": "Payee deactivated successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -178,11 +198,7 @@ async def estimate_delivery_date(
 ):
     """Estimate delivery date for a payment to a biller."""
     base = payment_date or datetime.utcnow()
-    return {
-        "success": True,
-        "biller_id": biller_id,
-        "estimated_delivery": (base + timedelta(days=2)).isoformat(),
-    }
+    return {"success": True, "biller_id": biller_id, "estimated_delivery": (base + timedelta(days=2)).isoformat()}
 
 
 @router.post("/payments")
@@ -193,29 +209,55 @@ async def schedule_payment(
     amount: Optional[float] = Query(None),
     payment_date: Optional[datetime] = Query(None),
     memo: Optional[str] = Query(None),
+    current_user: DBUser = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Schedule a bill payment."""
+    """Schedule a bill payment with strict ownership, finite positive amount, and balance verification."""
     try:
         data = payload or {}
-        acc_id = account_id or data.get("account_id") or 1
-        p_id = payee_id or data.get("payee_id") or 1
-        amt = amount if amount is not None else float(data.get("amount", 0))
-        p_date = payment_date or datetime.utcnow()
+        raw_acc_id = account_id if account_id is not None else data.get("account_id")
+        raw_payee_id = payee_id if payee_id is not None else data.get("payee_id")
+        if raw_payee_id is None:
+            raise HTTPException(status_code=400, detail="payee_id is required")
 
+        try:
+            amt = float(amount if amount is not None else data.get("amount", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid payment amount")
+        if not _math.isfinite(amt) or amt <= 0:
+            raise HTTPException(status_code=400, detail="Payment amount must be a finite positive number")
+
+        acc = await _resolve_owned_account(db, current_user, int(raw_acc_id) if raw_acc_id else None)
+        payee = await db.get(Payee, int(raw_payee_id))
+        if not payee:
+            raise HTTPException(status_code=404, detail="Payee not found")
+        if not getattr(current_user, "is_admin", False) and payee.account_id != acc.id:
+            payee_acc = await db.get(Account, payee.account_id)
+            if not payee_acc or payee_acc.owner_id != current_user.id:
+                raise HTTPException(status_code=403, detail="Not authorized to pay this payee")
+
+        if (getattr(acc, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+            raise HTTPException(status_code=403, detail=f"Account {acc.account_number} is {acc.status}")
+        if float(acc.balance or 0) < amt:
+            raise HTTPException(status_code=400, detail="Insufficient funds to schedule bill payment")
+
+        p_date = payment_date or datetime.utcnow()
         bp = BillPayment(
-            account_id=int(acc_id),
-            payee_id=int(p_id),
-            amount=float(amt),
+            account_id=acc.id,
+            payee_id=payee.id,
+            amount=round(amt, 2),
             payment_date=p_date,
             memo=memo or data.get("memo"),
             status="scheduled",
+            created_by=current_user.id,
             created_at=datetime.utcnow(),
         )
         db.add(bp)
         await db.commit()
         await db.refresh(bp)
         return {"success": True, "payment_id": bp.id, "status": "scheduled"}
+    except HTTPException:
+        raise
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -226,9 +268,10 @@ async def get_payment_history(
     account_id: Optional[int] = Query(None),
     limit: int = Query(100, ge=1, le=500),
     skip: int = Query(0, ge=0),
+    current_user: DBUser = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Get bill payment history (supports both admin-wide and per-account queries)."""
+    """Get bill payment history scoped to current_user (or all for admins)."""
     try:
         query = (
             select(BillPayment, Payee, Account, DBUser)
@@ -236,12 +279,14 @@ async def get_payment_history(
             .outerjoin(Account, BillPayment.account_id == Account.id)
             .outerjoin(DBUser, Account.owner_id == DBUser.id)
         )
+        if not getattr(current_user, "is_admin", False):
+            query = query.where(Account.owner_id == current_user.id)
         if account_id:
+            if not getattr(current_user, "is_admin", False):
+                await _resolve_owned_account(db, current_user, account_id)
             query = query.where(BillPayment.account_id == account_id)
-
         res = await db.execute(query.order_by(BillPayment.id.desc()).offset(skip).limit(limit))
         rows = res.all()
-
         data = []
         for bp, payee, acc, user in rows:
             sent_dt = bp.processed_at or bp.payment_date or bp.created_at or datetime.utcnow()
@@ -258,14 +303,9 @@ async def get_payment_history(
                     "status": bp.status or "processed",
                 }
             )
-        return {
-            "success": True,
-            "data": data,
-            "payments": data,
-            "total": len(data),
-            "limit": limit,
-            "skip": skip,
-        }
+        return {"success": True, "data": data, "payments": data, "total": len(data), "limit": limit, "skip": skip}
+    except HTTPException:
+        raise
     except Exception as e:
         log.error(f"Error retrieving payment history: {e}")
         return {"success": True, "data": [], "payments": [], "total": 0, "limit": limit, "skip": skip}
@@ -274,12 +314,16 @@ async def get_payment_history(
 @router.get("/payments/{payment_id}")
 async def get_payment_details(
     payment_id: int = Path(..., gt=0),
+    current_user: DBUser = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Get details of a specific payment."""
+    """Get details of a specific payment (owner or admin only)."""
     payment = await db.get(BillPayment, payment_id)
     if not payment:
-        return {"success": True, "payment": {"payment_id": payment_id, "amount": 0, "status": "not_found"}}
+        raise HTTPException(status_code=404, detail="Payment not found")
+    acc = await db.get(Account, payment.account_id)
+    if not getattr(current_user, "is_admin", False) and (not acc or acc.owner_id != current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to view this payment")
     return {
         "success": True,
         "payment": {
@@ -293,42 +337,6 @@ async def get_payment_details(
             "failure_reason": getattr(payment, "failure_reason", None),
         },
     }
-
-
-@router.delete("/payments/{payment_id}")
-@router.delete("/scheduled/{payment_id}")
-async def cancel_payment(
-    payment_id: int = Path(..., gt=0),
-    db=Depends(get_db),
-):
-    """Cancel a scheduled payment."""
-    payment = await db.get(BillPayment, payment_id)
-    if payment:
-        payment.status = "cancelled"
-        await db.commit()
-    return {"success": True, "payment_id": payment_id, "status": "cancelled"}
-
-
-@router.get("/schedules")
-async def list_payment_schedules(
-    account_id: Optional[int] = Query(None),
-    status: Optional[str] = Query("active"),
-    db=Depends(get_db),
-):
-    """Get recurring payment schedules."""
-    return {"success": True, "count": 0, "schedules": []}
-
-
-@router.post("/schedules")
-async def create_payment_schedule(payload: dict = Body(default={})):
-    """Create a recurring bill payment schedule."""
-    return {"success": True, "schedule_id": 1, "status": "active"}
-
-
-@router.delete("/schedules/{schedule_id}")
-async def cancel_payment_schedule(schedule_id: int = Path(..., gt=0)):
-    """Cancel a recurring payment schedule."""
-    return {"success": True, "schedule_id": schedule_id}
 
 
 async def execute_due_scheduled_payments(db) -> dict:
@@ -460,6 +468,8 @@ async def execute_due_scheduled_payments(db) -> dict:
 
 
 @router.post("/process-payments")
-async def process_payments_batch(db=Depends(get_db)):
+async def process_payments_batch(db=Depends(get_db), current_user: DBUser = Depends(get_current_user)):
+    if not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Admin access required")
     """Process due bill payments immediately."""
     return await execute_due_scheduled_payments(db)

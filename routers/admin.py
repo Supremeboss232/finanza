@@ -252,7 +252,18 @@ async def read_all_users_admin(
             "account_holds_count": holds_count,
             "balance": float(balance),
             "account_number": primary_acc_num,
-            "account_type": getattr(user, "account_type", "Checking") or "Checking",
+            "account_type": (user_accounts[0].account_type if user_accounts and user_accounts[0].account_type else (getattr(user, "account_type", "checking") or "checking")),
+            "accounts": [
+                {
+                    "id": acc.id,
+                    "account_number": acc.account_number,
+                    "account_type": acc.account_type or "checking",
+                    "balance": float(acc.balance or 0),
+                    "currency": acc.currency or "USD",
+                    "status": acc.status or "active",
+                }
+                for acc in user_accounts
+            ],
             "phone_number": user_settings.phone_number if user_settings else None,
         }
         users_list.append(user_dict)
@@ -265,15 +276,15 @@ async def create_new_user_admin(
     db_session: SessionDep = None,
 ):
     email = (payload.get("email") or "").strip().lower()
-    password = payload.get("password") or "Finanza@123"
+    password = payload.get("password") or ""
     full_name = (payload.get("full_name") or "").strip() or (email.split("@")[0] if email else "New User")
-    account_type = payload.get("account_type") or "Checking"
+    account_type = (payload.get("account_type") or "checking").strip().lower()
     kyc_status = payload.get("kyc_status") or "not_started"
 
     if not email or "@" not in email:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid email is required")
-    if len(password) < 6:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 6 characters")
+    if len(password) < 8:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Explicit password (at least 8 characters) is required")
 
     db_user = await get_user_by_username(db_session, username=email)
     if db_user:
@@ -286,6 +297,11 @@ async def create_new_user_admin(
         created.kyc_status = kyc_status
     if account_type:
         created.account_type = account_type
+        acc_res = await db_session.execute(select(DBAccount).where(DBAccount.owner_id == created.id))
+        primary_acc = acc_res.scalars().first()
+        if primary_acc:
+            primary_acc.account_type = account_type
+            db_session.add(primary_acc)
     db_session.add(created)
     await db_session.commit()
     await db_session.refresh(created)
@@ -361,10 +377,20 @@ async def update_user_admin(user_id: int, payload: dict, db_session: SessionDep)
             setattr(user_to_update, k, v)
     if "is_active" in payload:
         user_to_update.is_suspended = not bool(payload["is_active"])
-    if "is_frozen" in payload:
+        if not bool(payload["is_active"]):
+            from deps import revoke_all_user_sessions
+            await revoke_all_user_sessions(db_session, user_id)
+    if "account_type" in payload and payload["account_type"]:
+        acc_res = await db_session.execute(select(DBAccount).where(DBAccount.owner_id == user_id))
+        primary_acc = acc_res.scalars().first()
+        if primary_acc:
+            primary_acc.account_type = str(payload["account_type"]).strip().lower()
+            db_session.add(primary_acc)
+    if "is_frozen" in payload or ("is_active" in payload and not bool(payload["is_active"])):
+        should_freeze = bool(payload["is_frozen"]) if "is_frozen" in payload else True
         acc_res = await db_session.execute(select(DBAccount).where(DBAccount.owner_id == user_id))
         for acc in acc_res.scalars().all():
-            acc.status = "frozen" if payload["is_frozen"] else "active"
+            acc.status = "frozen" if should_freeze else "active"
             db_session.add(acc)
     if "phone_number" in payload and payload["phone_number"] is not None:
         from models import UserSettings as DBUserSettings

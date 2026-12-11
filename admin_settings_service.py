@@ -97,16 +97,22 @@ class AdminSettingsService:
         merged = dict(AdminSettingsService.DEFAULT_SETTINGS)
         merged.update(AdminSettingsService._settings_cache)
         try:
-            from models_settings import SystemSetting
-            result = await db_session.execute(
-                select(SystemSetting).where(SystemSetting.is_active == True)
+            from models import AdminAuditLog
+            res = await db_session.execute(
+                select(AdminAuditLog)
+                .where(AdminAuditLog.action.in_(["update_setting", "toggle_maintenance_mode", "toggle_allow_signups"]))
+                .order_by(AdminAuditLog.timestamp.asc())
             )
-            for setting in result.scalars().all():
-                try:
-                    val = json.loads(setting.value) if isinstance(setting.value, str) else setting.value
-                except (json.JSONDecodeError, TypeError):
-                    val = setting.value
-                merged[setting.key] = val
+            for row in res.scalars().all():
+                if not row.setting_name or row.new_value is None or row.new_value == "••••••••":
+                    continue
+                raw = str(row.new_value).strip()
+                if raw.lower() == "true":
+                    merged[row.setting_name] = True
+                elif raw.lower() == "false":
+                    merged[row.setting_name] = False
+                else:
+                    merged[row.setting_name] = raw
         except Exception:
             pass
         AdminSettingsService._settings_cache.update(merged)

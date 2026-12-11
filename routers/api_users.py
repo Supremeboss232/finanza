@@ -2275,17 +2275,24 @@ async def open_sub_account(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Open an additional Checking, High-Yield Savings, or Multi-Currency sub-account."""
+    """Open an additional Checking, High-Yield Savings, Business, or Multi-Currency sub-account."""
+    _require_kyc_approved(current_user)
+    account_type = (payload.get("account_type") or "savings").strip().lower()
+    allowed_types = {"checking", "savings", "business", "investment", "money_market"}
+    if account_type not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid account_type '{account_type}'. Allowed types: {', '.join(sorted(allowed_types))}.",
+        )
+    currency = (payload.get("currency") or "USD").strip().upper()
+    initial_deposit = float(payload.get("initial_deposit") or 0.0)
+
     try:
         from account_number_generator import generate_unique_account_number
         acct_num = await generate_unique_account_number(db_session)
     except Exception:
         import secrets
         acct_num = "40" + "".join(str(secrets.randbelow(10)) for _ in range(8))
-
-    account_type = (payload.get("account_type") or "savings").strip().lower()
-    currency = (payload.get("currency") or "USD").strip().upper()
-    initial_deposit = float(payload.get("initial_deposit") or 0.0)
 
     primary = await _get_or_create_primary_account(db_session, current_user)
     if initial_deposit > 0:

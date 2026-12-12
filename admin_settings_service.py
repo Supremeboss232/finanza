@@ -107,10 +107,21 @@ class AdminSettingsService:
                 if not row.setting_name or row.new_value is None or row.new_value == "••••••••":
                     continue
                 raw = str(row.new_value).strip()
+                default_val = AdminSettingsService.DEFAULT_SETTINGS.get(row.setting_name)
                 if raw.lower() == "true":
                     merged[row.setting_name] = True
                 elif raw.lower() == "false":
                     merged[row.setting_name] = False
+                elif isinstance(default_val, int) and not isinstance(default_val, bool):
+                    try:
+                        merged[row.setting_name] = int(float(raw))
+                    except ValueError:
+                        merged[row.setting_name] = raw
+                elif isinstance(default_val, float):
+                    try:
+                        merged[row.setting_name] = float(raw)
+                    except ValueError:
+                        merged[row.setting_name] = raw
                 else:
                     merged[row.setting_name] = raw
         except Exception:

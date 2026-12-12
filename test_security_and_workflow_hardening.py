@@ -692,3 +692,95 @@ def test_live_audit_fixes_and_idor_hardening():
         assert client.get("/api/v1/mobile-deposit/images/1/preview").status_code == 401
         assert client.get("/api/v1/mobile-deposit/images/1/preview", headers=eve_hdrs).status_code == 403
         assert client.get("/api/v1/mobile-deposit/deposits/1/approve", headers=adm_hdrs).status_code in (404, 405)
+        # 9. Regression guards: card initial_bal=0, sub-account negative deposit rejected,
+        #    invalid/foreign from_account_id + same-account transfer rejected,
+        #    and $10k+ held internal transfer credits recipient when Compliance approves via POST (GET rejected)
+        debit_card_res = client.post("/api/user/cards", headers=eve_hdrs, json={"card_type": "debit"})
+        assert debit_card_res.status_code == 200, debit_card_res.text
+        debit_card_id = debit_card_res.json().get("id") or debit_card_res.json().get("card", {}).get("id")
+        if debit_card_id:
+            assert client.post(
+                f"/api/user/cards/{debit_card_id}/balance",
+                headers=eve_hdrs,
+                params={"amount": 100, "transaction_type": "withdrawal"},
+            ).status_code == 400
+
+        assert client.post(
+            "/api/user/accounts/open",
+            headers=eve_hdrs,
+            json={"account_type": "savings", "currency": "USD", "initial_deposit": -250},
+        ).status_code == 400
+        assert client.post(
+            "/api/user/accounts/open",
+            headers=eve_hdrs,
+            json={"account_type": "savings", "currency": "USD", "initial_deposit": "NaN"},
+        ).status_code == 400
+
+        assert client.post(
+            "/api/user/transfers",
+            headers=eve_hdrs,
+            json={"from_account_id": "bad-id", "recipient_account": "ACC-FRANK-2001", "amount": 25},
+        ).status_code == 400
+        assert client.post(
+            "/api/user/transfers",
+            headers=eve_hdrs,
+            json={"from_account_id": frank_acc_id, "recipient_account": "ACC-FRANK-2001", "amount": 25},
+        ).status_code == 403
+        assert client.post(
+            "/api/user/transfers",
+            headers=eve_hdrs,
+            json={"from_account_id": eve_acc_id, "recipient_account": "ACC-EVE-1001", "amount": 25},
+        ).status_code == 400
+
+        # Fund Eve so she can send a $10,000+ compliance-held internal transfer to Frank
+        async def _topup_eve_for_compliance():
+            async with SessionLocal() as db:
+                e_acc = await db.get(Account, eve_acc_id)
+                f_acc = await db.get(Account, frank_acc_id)
+                e_acc.balance = 20000.0
+                await db.commit()
+                return float(f_acc.balance or 0)
+
+        frank_before = asyncio.run(_topup_eve_for_compliance())
+        su_res2 = client.post("/api/v1/auth/step-up/verify", headers=eve_hdrs, json={"code": pyotp.TOTP(eve_secret).now()})
+        assert su_res2.status_code == 200, su_res2.text
+        held_tr = client.post(
+            "/api/user/transfers",
+            headers={**eve_hdrs, "Idempotency-Key": "idem-held-10k", "X-Step-Up-Token": su_res2.json()["step_up_token"]},
+            json={"from_account_id": eve_acc_id, "recipient_account": "ACC-FRANK-2001", "amount": 11000.0, "transfer_type": "internal"},
+        )
+        assert held_tr.status_code == 200, held_tr.text
+        assert held_tr.json()["status"] == "pending_compliance"
+        held_tx_id = held_tr.json()["transaction_id"]
+
+        async def _find_flagged_id():
+            from models import FlaggedTransaction
+            async with SessionLocal() as db:
+                ft = (await db.execute(select(FlaggedTransaction).where(FlaggedTransaction.transaction_id == held_tx_id))).scalar_one()
+                return ft.id, float((await db.get(Account, frank_acc_id)).balance or 0)
+
+        ft_id, frank_while_held = asyncio.run(_find_flagged_id())
+        assert frank_while_held == frank_before
+
+        # GET must not approve compliance resolution
+        assert client.get(f"/api/v1/compliance/transaction/{ft_id}/approve", headers=adm_hdrs).status_code in (404, 405)
+
+        # POST approval credits Frank's balance once (idempotent on repeat)
+        appr = client.post(
+            f"/api/v1/compliance/transaction/{ft_id}/approve",
+            headers=adm_hdrs,
+            json={"approver_decision": "approved", "approver_notes": "Verified"},
+        )
+        assert appr.status_code == 200, appr.text
+        appr2 = client.post(
+            f"/api/v1/compliance/transaction/{ft_id}/approve",
+            headers=adm_hdrs,
+            json={"approver_decision": "approved", "approver_notes": "Duplicate click"},
+        )
+        assert appr2.status_code == 200
+
+        async def _frank_after_approval():
+            async with SessionLocal() as db:
+                return float((await db.get(Account, frank_acc_id)).balance or 0)
+
+        assert asyncio.run(_frank_after_approval()) == frank_before + 11000.0

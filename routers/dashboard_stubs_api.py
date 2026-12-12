@@ -3153,12 +3153,18 @@ async def get_approval_history(transaction_id: str, db: Session = Depends(get_db
     }
 
 
-@router.api_route("/api/v1/compliance/transaction/{transaction_id}/propose-resolution", methods=["GET", "POST", "PUT", "DELETE"])
-async def propose_resolution(transaction_id: str, data: dict = Body(default={}), db: Session = Depends(get_db)):
+@router.api_route("/api/v1/compliance/transaction/{transaction_id}/propose-resolution", methods=["POST", "PUT"])
+async def propose_resolution(
+    transaction_id: str,
+    data: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    current_admin=Depends(get_current_admin_user),
+):
     """First signature - analyst proposes resolution (Maker-Checker workflow)."""
     resolution = (data.get("resolution") or "approve").strip().lower()
     notes = (data.get("resolution_notes") or "First-level compliance review completed.").strip()
     now_iso = data.get("timestamp") or datetime.utcnow().isoformat()
+    admin_uid = getattr(current_admin, "id", 1) or 1
 
     target = next((t for t in _COMPLIANCE_FLAGGED_TXNS if str(t["id"]) == str(transaction_id)), None)
     if target:
@@ -3166,7 +3172,7 @@ async def propose_resolution(transaction_id: str, data: dict = Body(default={}),
         target["status"] = "review"
         target.setdefault("approvals", []).append({
             "role": "Compliance Analyst (1st Signature)",
-            "admin_name": "Primary Compliance Officer",
+            "admin_name": getattr(current_admin, "full_name", None) or getattr(current_admin, "email", "Primary Compliance Officer"),
             "decision": resolution,
             "notes": notes,
             "timestamp": now_iso,
@@ -3176,8 +3182,8 @@ async def propose_resolution(transaction_id: str, data: dict = Body(default={}),
         from models import AuditLog
         db.add(
             AuditLog(
-                admin_id=1,
-                user_id=1,
+                admin_id=admin_uid,
+                user_id=admin_uid,
                 action_type="COMPLIANCE_FIRST_SIGNATURE",
                 details=f"Transaction {transaction_id} 1st signature proposed ({resolution}): {notes}",
             )
@@ -3193,17 +3199,23 @@ async def propose_resolution(transaction_id: str, data: dict = Body(default={}),
         "resolution": resolution,
         "resolution_notes": notes,
         "timestamp": now_iso,
-        "proposer_id": 1,
+        "proposer_id": admin_uid,
         "audit_logged": True,
     }
 
 
-@router.api_route("/api/v1/compliance/transaction/{transaction_id}/approve", methods=["GET", "POST", "PUT", "DELETE"])
-async def approve_resolution(transaction_id: str, data: dict = Body(default={}), db: Session = Depends(get_db)):
+@router.api_route("/api/v1/compliance/transaction/{transaction_id}/approve", methods=["POST", "PUT"])
+async def approve_resolution(
+    transaction_id: str,
+    data: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    current_admin=Depends(get_current_admin_user),
+):
     """Second signature - senior admin approves/rejects (Four-Eyes Principle)."""
     decision = (data.get("approver_decision") or "approved").strip().lower()
     notes = (data.get("approver_notes") or "Second-level executive compliance sign-off recorded.").strip()
     now_iso = data.get("timestamp") or datetime.utcnow().isoformat()
+    admin_uid = getattr(current_admin, "id", 1) or 1
 
     target = next((t for t in _COMPLIANCE_FLAGGED_TXNS if str(t["id"]) == str(transaction_id)), None)
     if target:
@@ -3215,24 +3227,87 @@ async def approve_resolution(transaction_id: str, data: dict = Body(default={}),
             target["status"] = "blocked"
         target.setdefault("approvals", []).append({
             "role": "Senior Compliance Director (2nd Signature)",
-            "admin_name": "Chief Compliance Officer",
+            "admin_name": getattr(current_admin, "full_name", None) or getattr(current_admin, "email", "Chief Compliance Officer"),
             "decision": decision,
             "notes": notes,
             "timestamp": now_iso,
         })
 
+    audit_uid = admin_uid
     try:
-        from models import AuditLog, FlaggedTransaction, Transaction, Account, Notification as DBNotification
+        from sqlalchemy import select
+        from models import AuditLog, FlaggedTransaction, Transaction, Account, Ledger, User as DBUser, Notification as DBNotification
         if str(transaction_id).isdigit():
-            ft = await db.get(FlaggedTransaction, int(transaction_id))
+            ft_res = await db.execute(
+                select(FlaggedTransaction).where(FlaggedTransaction.id == int(transaction_id)).with_for_update()
+            )
+            ft = ft_res.scalar_one_or_none()
             if ft:
+                if ft.user_id:
+                    audit_uid = ft.user_id
                 ft.status = "approved" if decision == "approved" else "blocked"
                 db.add(ft)
-                tx = await db.get(Transaction, ft.transaction_id) if ft.transaction_id else None
-                if tx:
+                tx = None
+                if ft.transaction_id:
+                    tx_res = await db.execute(
+                        select(Transaction).where(Transaction.id == ft.transaction_id).with_for_update()
+                    )
+                    tx = tx_res.scalar_one_or_none()
+                if tx and (tx.status or "").lower() == "pending_compliance":
                     if decision == "approved":
                         tx.status = "completed"
                         db.add(tx)
+                        if tx.recipient_user_id and tx.recipient_user_id != tx.user_id:
+                            rec_acc_res = await db.execute(
+                                select(Account)
+                                .where(Account.owner_id == tx.recipient_user_id)
+                                .order_by(Account.id.asc())
+                                .with_for_update()
+                            )
+                            rec_acc = rec_acc_res.scalars().first()
+                            if rec_acc:
+                                raw_amt = float(tx.amount or 0)
+                                is_intl = "international" in (tx.transaction_type or "").lower()
+                                credit_val = round(raw_amt / 1.015, 2) if is_intl else round(raw_amt, 2)
+                                credit_dec = Decimal(str(credit_val))
+                                rec_acc.balance = Decimal(str(round(float(rec_acc.balance or 0) + float(credit_dec), 2)))
+                                db.add(rec_acc)
+                                sender_usr = await db.get(DBUser, tx.user_id) if tx.user_id else None
+                                sender_label = (sender_usr.full_name or sender_usr.email) if sender_usr else f"User #{tx.user_id}"
+                                rec_ref = f"{tx.reference_number or tx.id}-CR"
+                                rec_txn = Transaction(
+                                    user_id=tx.recipient_user_id,
+                                    account_id=rec_acc.id,
+                                    recipient_user_id=tx.user_id,
+                                    amount=credit_dec,
+                                    transaction_type="transfer_received",
+                                    direction="credit",
+                                    status="completed",
+                                    description=f"Cleared transfer from {sender_label}",
+                                    reference_number=rec_ref,
+                                    kyc_status_at_time="approved",
+                                )
+                                db.add(rec_txn)
+                                await db.flush()
+                                db.add(Ledger(
+                                    user_id=tx.recipient_user_id,
+                                    entry_type="credit",
+                                    amount=credit_dec,
+                                    transaction_id=rec_txn.id,
+                                    source_user_id=tx.user_id,
+                                    destination_user_id=tx.recipient_user_id,
+                                    description=rec_txn.description,
+                                    reference_number=rec_ref,
+                                    status="posted",
+                                    posted_at=datetime.utcnow(),
+                                ))
+                                db.add(DBNotification(
+                                    user_id=tx.recipient_user_id,
+                                    title="Transfer Received",
+                                    message=f"You received ${float(credit_dec):,.2f} from {sender_label} (Ref: {rec_ref}).",
+                                    notification_type="transaction",
+                                    is_read=False,
+                                ))
                         if tx.user_id:
                             db.add(DBNotification(
                                 user_id=tx.user_id,
@@ -3242,11 +3317,27 @@ async def approve_resolution(transaction_id: str, data: dict = Body(default={}),
                                 is_read=False,
                             ))
                     else:
-                        if tx.status == "pending_compliance" and tx.account_id:
-                            acc = await db.get(Account, tx.account_id)
+                        if tx.account_id:
+                            acc_res = await db.execute(
+                                select(Account).where(Account.id == tx.account_id).with_for_update()
+                            )
+                            acc = acc_res.scalar_one_or_none()
                             if acc:
-                                acc.balance = Decimal(str(round(float(acc.balance or 0) + float(tx.amount or 0), 2)))
+                                refund_dec = Decimal(str(round(float(tx.amount or 0), 2)))
+                                acc.balance = Decimal(str(round(float(acc.balance or 0) + float(refund_dec), 2)))
                                 db.add(acc)
+                                db.add(Ledger(
+                                    user_id=tx.user_id,
+                                    entry_type="credit",
+                                    amount=refund_dec,
+                                    transaction_id=tx.id,
+                                    source_user_id=tx.user_id,
+                                    destination_user_id=tx.user_id,
+                                    description=f"Compliance hold reversal (Ref: {tx.reference_number or tx.id})",
+                                    reference_number=f"{tx.reference_number or tx.id}-REV",
+                                    status="posted",
+                                    posted_at=datetime.utcnow(),
+                                ))
                         tx.status = "blocked"
                         db.add(tx)
                         if tx.user_id:
@@ -3259,8 +3350,8 @@ async def approve_resolution(transaction_id: str, data: dict = Body(default={}),
                             ))
         db.add(
             AuditLog(
-                admin_id=1,
-                user_id=1,
+                admin_id=admin_uid,
+                user_id=audit_uid,
                 action_type="COMPLIANCE_SECOND_SIGNATURE",
                 details=f"Transaction {transaction_id} 2nd signature finalized ({decision}): {notes}",
             )
@@ -3276,7 +3367,7 @@ async def approve_resolution(transaction_id: str, data: dict = Body(default={}),
         "approver_decision": decision,
         "approver_notes": notes,
         "timestamp": now_iso,
-        "approver_id": 1,
+        "approver_id": admin_uid,
         "audit_logged": True,
     }
 

@@ -1594,14 +1594,18 @@ async def execute_user_transfer(
     total_debit = round(float(amount_dec) + fee, 2)
 
     # Identify candidate source and internal recipient accounts before acquiring ascending FOR UPDATE locks
-    if from_account_id:
-        res = await db_session.execute(
-            select(Account).where(Account.id == int(from_account_id), Account.owner_id == current_user.id)
-        )
+    if from_account_id is not None and str(from_account_id).strip() != "":
+        try:
+            parsed_from_id = int(from_account_id)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid source account ID")
+        res = await db_session.execute(select(Account).where(Account.id == parsed_from_id))
         source_candidate = res.scalar_one_or_none()
+        if not source_candidate:
+            raise HTTPException(status_code=404, detail="Source account not found")
+        if source_candidate.owner_id != current_user.id and not getattr(current_user, "is_admin", False):
+            raise HTTPException(status_code=403, detail="Not authorized to transfer from this account")
     else:
-        source_candidate = None
-    if not source_candidate:
         source_candidate = await _get_or_create_primary_account(db_session, current_user)
 
     internal_recipient_user = None
@@ -1617,6 +1621,9 @@ async def execute_user_transfer(
         internal_recipient_user = r_usr.scalar_one_or_none()
         if internal_recipient_user:
             internal_recipient_candidate = await _get_or_create_primary_account(db_session, internal_recipient_user)
+
+    if internal_recipient_candidate is not None and internal_recipient_candidate.id == source_candidate.id:
+        raise HTTPException(status_code=400, detail="Source and destination accounts cannot be the same")
 
     lock_ids = sorted({a.id for a in (source_candidate, internal_recipient_candidate) if a is not None})
     locked_res = await db_session.execute(
@@ -1950,7 +1957,7 @@ async def create_card_endpoint(
     # Credit cards require underwriting approval (no instant $10,000 auto-grant)
     is_credit = card_type == "credit"
     credit_limit = 0.0
-    initial_bal = float(account.balance or 0) if card_type in ("debit", "savings") else 0.0
+    initial_bal = 0.0
     card_status = "pending_approval" if is_credit else "active"
 
     new_card = Card(
@@ -2285,7 +2292,14 @@ async def open_sub_account(
             detail=f"Invalid account_type '{account_type}'. Allowed types: {', '.join(sorted(allowed_types))}.",
         )
     currency = (payload.get("currency") or "USD").strip().upper()
-    initial_deposit = float(payload.get("initial_deposit") or 0.0)
+    try:
+        raw_deposit = payload.get("initial_deposit")
+        initial_deposit = float(raw_deposit) if raw_deposit not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid initial deposit amount")
+    if not math.isfinite(initial_deposit) or initial_deposit < 0:
+        raise HTTPException(status_code=400, detail="Initial deposit must be a finite non-negative number")
+    initial_deposit = round(initial_deposit, 2)
 
     try:
         from account_number_generator import generate_unique_account_number
@@ -2296,6 +2310,10 @@ async def open_sub_account(
 
     primary = await _get_or_create_primary_account(db_session, current_user)
     if initial_deposit > 0:
+        locked_primary_res = await db_session.execute(
+            select(Account).where(Account.id == primary.id).with_for_update()
+        )
+        primary = locked_primary_res.scalar_one_or_none() or primary
         avail = float(primary.balance or 0)
         if avail < initial_deposit:
             raise HTTPException(

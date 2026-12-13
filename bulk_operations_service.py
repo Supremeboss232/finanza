@@ -145,8 +145,6 @@ class BulkOperationService:
                             action_type="USER_UPDATED_BULK",
                             admin_id=admin_id,
                             user_id=user.id,
-                            resource_type="User",
-                            resource_id=str(user.id),
                             details=f"Updated via bulk import: {full_name}, KYC: {kyc_status}"
                         )
                         db_session.add(audit)
@@ -170,8 +168,6 @@ class BulkOperationService:
                             action_type="USER_CREATED_BULK",
                             admin_id=admin_id,
                             user_id=new_user.id,
-                            resource_type="User",
-                            resource_id=str(new_user.id),
                             details=f"Created via bulk import: {email}"
                         )
                         db_session.add(audit)
@@ -215,8 +211,6 @@ class BulkOperationService:
                     action_type="KYC_STATUS_UPDATED_BULK",
                     admin_id=admin_id,
                     user_id=user_id,
-                    resource_type="User",
-                    resource_id=str(user_id),
                     details=f"KYC status batch updated to: {new_status}"
                 )
                 db_session.add(audit)
@@ -267,7 +261,10 @@ class BulkOperationService:
                         result["failed"] += 1
                         continue
                     
-                    # Verify user exists
+                    import uuid as _uuid
+                    from decimal import Decimal
+                    from models import Account as DBAccount, Transaction as DBTransaction
+
                     user = await db_session.get(DBUser, user_id)
                     if not user:
                         result["errors"].append({
@@ -276,14 +273,59 @@ class BulkOperationService:
                         })
                         result["failed"] += 1
                         continue
-                    
-                    # Create ledger entry
+
+                    acc_res = await db_session.execute(
+                        select(DBAccount).where(DBAccount.owner_id == user_id).order_by(DBAccount.id.asc()).with_for_update()
+                    )
+                    acct = acc_res.scalars().first()
+                    if not acct:
+                        result["errors"].append({
+                            "user_id": user_id,
+                            "error": "Account not found"
+                        })
+                        result["failed"] += 1
+                        continue
+
+                    abs_amt = Decimal(str(round(abs(amount), 2)))
+                    if abs_amt <= 0:
+                        result["errors"].append({"user_id": user_id, "error": "Amount must be non-zero"})
+                        result["failed"] += 1
+                        continue
+
+                    new_bal = Decimal(str(round(float(acct.balance or 0) + amount, 2)))
+                    if new_bal < 0:
+                        result["errors"].append({"user_id": user_id, "error": "Insufficient balance for debit adjustment"})
+                        result["failed"] += 1
+                        continue
+                    acct.balance = new_bal
+                    db_session.add(acct)
+
+                    is_credit = amount >= 0
+                    ref_num = f"BLK-ADJ-{_uuid.uuid4().hex[:8].upper()}"
+                    txn = DBTransaction(
+                        user_id=user_id,
+                        account_id=acct.id,
+                        amount=abs_amt,
+                        transaction_type="admin_fund" if is_credit else "admin_debit",
+                        direction="credit" if is_credit else "debit",
+                        status="completed",
+                        description=f"Bulk adjustment: {reason}",
+                        reference_number=ref_num,
+                    )
+                    db_session.add(txn)
+                    await db_session.flush()
+
                     ledger_entry = Ledger(
                         user_id=user_id,
-                        transaction_type="MANUAL_ADJUSTMENT",
-                        amount=amount,
+                        entry_type="credit" if is_credit else "debit",
+                        amount=abs_amt,
+                        transaction_id=txn.id,
+                        source_user_id=admin_id if is_credit else user_id,
+                        destination_user_id=user_id if is_credit else 1,
                         description=f"Bulk adjustment: {reason}",
-                        created_at=datetime.utcnow()
+                        reference_number=ref_num,
+                        status="posted",
+                        posted_at=datetime.utcnow(),
                     )
                     db_session.add(ledger_entry)
                     
@@ -292,8 +334,6 @@ class BulkOperationService:
                         action_type="BALANCE_ADJUSTED_BULK",
                         admin_id=admin_id,
                         user_id=user_id,
-                        resource_type="User",
-                        resource_id=str(user_id),
                         details=f"Balance adjustment: {amount} | Reason: {reason}"
                     )
                     db_session.add(audit)

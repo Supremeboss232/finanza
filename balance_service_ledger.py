@@ -101,7 +101,7 @@ class BalanceServiceLedger:
             select(func.coalesce(func.sum(DBTransaction.amount), 0)).where(
                 and_(
                     DBTransaction.user_id == user_id,
-                    DBTransaction.transaction_type.in_(["deposit", "admin_fund", "admin_credit", "credit"]),
+                    DBTransaction.transaction_type.in_(["deposit", "external_deposit", "mobile_deposit", "admin_fund", "admin_credit", "credit", "bulk_fund"]),
                     DBTransaction.status == "completed"
                 )
             )

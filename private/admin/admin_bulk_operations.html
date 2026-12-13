@@ -90,6 +90,17 @@
                     </button>
                 </div>
 
+                <div class="op-card success">
+                    <h5><i class="fas fa-scale-balanced text-success me-2"></i>Reconcile Unsettled External Deposits</h5>
+                    <p>Detect any completed external deposits missing posted ledger credits (e.g. from legacy status-only releases) and atomically credit account balances.</p>
+                    <button class="btn btn-success btn-sm px-3" onclick="openConfirmModal('reconcile_unsettled_deposits', 'Reconcile Unsettled External Deposits')">
+                        <i class="fas fa-play me-1"></i>Run Operation
+                    </button>
+                    <button class="btn btn-outline-secondary btn-sm ms-2" onclick="previewOperation('reconcile_unsettled_deposits')">
+                        <i class="fas fa-eye me-1"></i>Preview Impact
+                    </button>
+                </div>
+
                 <div class="op-card danger">
                     <h5><i class="fas fa-trash-alt text-danger me-2"></i>Archive Failed Transactions</h5>
                     <p>Archive failed or cancelled transaction records older than 90 days into cold storage.</p>

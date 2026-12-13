@@ -134,9 +134,14 @@ let rawLedger = [];
 let filteredLedger = [];
 
 function isCreditEntry(t) {
+    if (window.FinanzaShell && typeof FinanzaShell.isCreditTxn === 'function') {
+        return FinanzaShell.isCreditTxn(t);
+    }
     const dir = (t.direction || '').toLowerCase();
+    if (dir === 'credit') return true;
+    if (dir === 'debit') return false;
     const tp = (t.transaction_type || t.type || '').toLowerCase();
-    return dir === 'credit' || ['deposit', 'credit', 'transfer_received', 'deposit_withdrawal', 'investment_liquidation'].includes(tp);
+    return ['deposit', 'external_deposit', 'mobile_deposit', 'credit', 'transfer_received', 'deposit_withdrawal', 'loan_disbursement', 'investment_liquidation', 'admin_fund', 'bulk_fund'].includes(tp);
 }
 
 async function loadLedgerPage() {
@@ -246,6 +251,7 @@ function exportLedgerCSV() {
 
 document.addEventListener('DOMContentLoaded', loadLedgerPage);
 window.addEventListener('finanza:mask-changed', applyTxnFilters);
+window.addEventListener('finanza:context-ready', loadLedgerPage);
 </script>
 </body>
 </html>

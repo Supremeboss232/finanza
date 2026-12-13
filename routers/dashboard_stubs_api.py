@@ -53,7 +53,7 @@ async def post_admin_audit_log(
         entry = AuditLog(
             admin_id=current_admin.id,
             user_id=data.get("user_id", current_admin.id),
-            action=data.get("action", "browser_action"),
+            action_type=data.get("action", "browser_action"),
             details=str(data.get("details", "")),
             created_at=datetime.utcnow(),
         )
@@ -3056,11 +3056,9 @@ async def sanctions_screening(data: Optional[dict] = Body(default=None), db: Ses
         db.add(
             SanctionsCheck(
                 user_id=1,
-                full_name=name,
-                status="confirmed_match" if matches else ("possible_match" if pep_flags else "clear"),
-                match_score=int(matches[0]["score"] * 100) if matches else 0,
-                source=f"ofac_aml_{database}",
-                checked_at=datetime.utcnow(),
+                name=name,
+                match_found=bool(matches or pep_flags),
+                screening_date=datetime.utcnow(),
             )
         )
         db.add(
@@ -5646,8 +5644,19 @@ async def get_connection_tests(db: Session = Depends(get_db)):
 
 
 @router.api_route("/api/v1/settlement/submit-evidence", methods=["GET", "POST", "PUT", "DELETE"])
-async def submit_dispute_evidence(data: dict = Body(default={})):
-    """Submit dispute evidence for settlement review."""
+async def submit_dispute_evidence(
+    request: Request,
+    db: SessionDep,
+    current_user: User = Depends(get_current_admin_user),
+):
+    """Record settlement evidence metadata in AuditLog."""
+    db.add(AuditLog(
+        admin_id=current_user.id,
+        user_id=current_user.id,
+        action_type="SETTLEMENT_EVIDENCE_SUBMITTED",
+        details=f"Admin {current_user.email} uploaded settlement documentation via {request.method}",
+    ))
+    await db.commit()
     return {"success": True, "message": "Dispute evidence recorded", "status": "under_review"}
 
 
@@ -5830,24 +5839,7 @@ async def settlement_rules_endpoint():
     return {"success": True, "rules": rules, "data": rules}
 
 
-@router.post("/api/v1/settlement/batch-process")
-@router.post("/api/v1/settlement/batch-confirm")
-@router.post("/api/v1/settlement/batch-force-clear")
-@router.post("/api/v1/settlement/batch-reject")
-@router.post("/api/v1/settlement/force-clear")
-@router.post("/api/v1/settlement/submit-evidence")
-async def settlement_batch_operations(ids: Optional[str] = Query(None)):
-    return {"success": True, "processed": True, "ids": ids, "message": "Settlement operation completed successfully"}
-
-
-@router.post("/api/v1/settlement/{settlement_id}/process")
-async def settlement_process_single(settlement_id: str):
-    return {"success": True, "settlement_id": settlement_id, "status": "settled", "message": f"Settlement {settlement_id} processed"}
-
-
-@router.post("/api/v1/settlement/{settlement_id}/reject")
-async def settlement_reject_single(settlement_id: str):
-    return {"success": True, "settlement_id": settlement_id, "status": "rejected", "message": f"Settlement {settlement_id} rejected"}
+# Duplicate settlement fallback aliases removed — authoritative handlers live in routers/settlement_api.py.
 
 
 @router.post("/api/v1/admin/rotate-api-keys")
@@ -5971,14 +5963,69 @@ async def admin_loan_approve_or_activate(
     monthly_payment: Optional[float] = Query(None),
     current_user: User = Depends(get_current_admin_user),
 ):
-    loan = await db.get(Loan, loan_id)
-    if loan:
-        loan.status = "active"
-        if interest_rate is not None:
-            loan.interest_rate = interest_rate
-        if monthly_payment is not None:
-            loan.monthly_payment = monthly_payment
-        await db.commit()
+    from decimal import Decimal
+    from models import Account, Ledger, Transaction
+    res = await db.execute(select(Loan).where(Loan.id == loan_id).with_for_update())
+    loan = res.scalar_one_or_none()
+    if not loan:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    if loan.status not in ("pending", "approved", "active"):
+        raise HTTPException(status_code=400, detail=f"Cannot activate loan in status '{loan.status}'")
+
+    loan.status = "active"
+    if not getattr(loan, "approved_at", None):
+        loan.approved_at = datetime.utcnow()
+    if loan.remaining_balance is None or float(loan.remaining_balance or 0) <= 0:
+        loan.remaining_balance = loan.amount
+    if interest_rate is not None:
+        loan.interest_rate = interest_rate
+    if monthly_payment is not None:
+        loan.monthly_payment = monthly_payment
+    db.add(loan)
+
+    existing_disb = await db.execute(
+        select(Transaction.id).where(
+            Transaction.user_id == loan.user_id,
+            Transaction.transaction_type == "loan_disbursement",
+            Transaction.reference_number.like(f"LOAN-DISB-{loan.id}-%"),
+        )
+    )
+    if existing_disb.scalar_one_or_none() is None and loan.user_id and float(loan.amount or 0) > 0:
+        acct_res = await db.execute(
+            select(Account).where(Account.owner_id == loan.user_id).order_by(Account.id.asc()).with_for_update()
+        )
+        acct = acct_res.scalars().first()
+        if acct:
+            disb_amt = Decimal(str(round(float(loan.amount or 0), 2)))
+            acct.balance = Decimal(str(round(float(acct.balance or 0) + float(disb_amt), 2)))
+            db.add(acct)
+            ref_num = f"LOAN-DISB-{loan.id}-{int(datetime.utcnow().timestamp())}"
+            tx = Transaction(
+                user_id=loan.user_id,
+                account_id=acct.id,
+                amount=disb_amt,
+                transaction_type="loan_disbursement",
+                direction="credit",
+                status="completed",
+                description=f"Loan #{loan.id} disbursement ({getattr(loan, 'loan_type', None) or 'personal'})",
+                reference_number=ref_num,
+            )
+            db.add(tx)
+            await db.flush()
+            db.add(Ledger(
+                user_id=loan.user_id,
+                entry_type="credit",
+                amount=disb_amt,
+                transaction_id=tx.id,
+                source_user_id=1,
+                destination_user_id=loan.user_id,
+                description=tx.description,
+                reference_number=ref_num,
+                status="posted",
+                posted_at=datetime.utcnow(),
+            ))
+
+    await db.commit()
     return {"success": True, "loan_id": loan_id, "status": "active", "message": "Loan approved and activated"}
 
 

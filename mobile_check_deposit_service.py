@@ -33,11 +33,11 @@ class MobileDepositService:
             
             # Create deposit record
             deposit = MobileDeposit(
+                user_id=created_by or 1,
                 account_id=account_id,
-                check_amount=check_amount,
+                amount=check_amount,
                 check_number=check_number,
                 status="initiated",
-                created_by=created_by,
                 created_at=datetime.utcnow()
             )
             
@@ -109,9 +109,9 @@ class MobileDepositService:
             
             # Update deposit status
             if image_type == "front":
-                deposit.front_image_captured = True
+                deposit.front_image_url = f"check-image://{check_image.id}/front"
             else:
-                deposit.back_image_captured = True
+                deposit.back_image_url = f"check-image://{check_image.id}/back"
             
             db.commit()
             db.refresh(check_image)
@@ -151,7 +151,7 @@ class MobileDepositService:
                 return {"success": False, "error": "Deposit not found"}
             
             # Verify both images captured
-            if not (deposit.front_image_captured and deposit.back_image_captured):
+            if not (bool(deposit.front_image_url) and bool(deposit.back_image_url)):
                 return {"success": False, "error": "Both check images required"}
             
             # Create processing record
@@ -165,7 +165,7 @@ class MobileDepositService:
             
             # Update deposit status
             deposit.status = "submitted"
-            deposit.submitted_at = datetime.utcnow()
+            deposit.updated_at = datetime.utcnow()
             
             db.commit()
             
@@ -260,8 +260,8 @@ class CheckProcessingService:
                 issues.append("Invalid account number")
             
             # Validate amount matches
-            if deposit.check_amount and ocr_data.amount:
-                if abs(deposit.check_amount - ocr_data.amount) > 0.01:
+            if float(deposit.amount or 0) and ocr_data.amount:
+                if abs(float(deposit.amount or 0) - ocr_data.amount) > 0.01:
                     issues.append("Amount mismatch between deposit and check")
             
             # Check for future date
@@ -318,7 +318,7 @@ class CheckProcessingService:
                 risk_score += 3
             
             # Check high amount (threshold: $10,000)
-            if deposit.check_amount > 10000:
+            if float(deposit.amount or 0) > 10000:
                 flags.append("High amount deposit")
                 risk_score += 1
             
@@ -389,12 +389,12 @@ class DepositStatusService:
                 "success": True,
                 "deposit_id": deposit_id,
                 "status": deposit.status,
-                "amount": deposit.check_amount,
+                "amount": float(deposit.amount or 0),
                 "processing_status": processing.status if processing else None,
                 "hold_amount": hold.hold_amount if hold else 0,
                 "hold_until": hold.hold_until.isoformat() if hold else None,
                 "created_at": deposit.created_at.isoformat(),
-                "submitted_at": deposit.submitted_at.isoformat() if deposit.submitted_at else None
+                "submitted_at": deposit.updated_at.isoformat() if deposit.updated_at else None
             }
         except Exception as e:
             log.error(f"Error getting deposit status: {e}")

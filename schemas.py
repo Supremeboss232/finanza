@@ -66,6 +66,7 @@ class Account(AccountBase):
 class TransactionBase(BaseModel):
     amount: float
     transaction_type: str
+    direction: Optional[str] = None
     status: str
     description: Optional[str] = None
     reference_number: Optional[str] = None

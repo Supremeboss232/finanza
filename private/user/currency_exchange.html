@@ -182,6 +182,8 @@ document.getElementById('fxConvertForm').addEventListener('submit', async (e) =>
             body: {
                 from_account_id: document.getElementById('fxSourceAccount').value,
                 transfer_type: 'fx_currency_exchange',
+                from_currency: fromCur,
+                currency: toCur,
                 recipient_name: `FX Multi-Currency Wallet (${toCur})`,
                 recipient_account: `FX-${toCur}`,
                 amount: amt,

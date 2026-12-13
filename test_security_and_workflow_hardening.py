@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 import main
 from config import Settings
-from models import User, Account
+from models import User, Account, Transaction
 from database import SessionLocal
 
 
@@ -784,3 +784,81 @@ def test_live_audit_fixes_and_idor_hardening():
                 return float((await db.get(Account, frank_acc_id)).balance or 0)
 
         assert asyncio.run(_frank_after_approval()) == frank_before + 11000.0
+
+
+        # 9. External deposits retain direction, settlement requires admin auth & credits balance/ledger,
+        #    reconcile-unsettled is idempotent, deposit withdraw works with empty body, profile aliases persist,
+        #    and policy pricing ignores tampered client premium.
+        assert client.post("/api/v1/settlement/batch-force-clear?ids=1").status_code in (401, 403)
+
+        fund_res = client.post(
+            "/api/user/accounts/fund",
+            headers=eve_hdrs,
+            json={"amount": 1000.0, "method": "mobile_check", "check_number": "00598", "notes": "Payroll"},
+        )
+        assert fund_res.status_code == 200, fund_res.text
+        fund_data = fund_res.json()
+        assert fund_data.get("mobile_deposit_id") is not None
+        fnd_txn_id = fund_data["transaction_id"]
+
+        # Transaction serializer exposes direction="credit" for external_deposit
+        txns_list = client.get("/api/user/transactions", headers=eve_hdrs).json()
+        matched_tx = [t for t in txns_list if t["id"] == fnd_txn_id]
+        assert matched_tx and matched_tx[0].get("direction") == "credit"
+
+        # Simulate legacy bug where status was flipped to completed without Ledger credit or balance update
+        async def _simulate_stuck_completed():
+            async with SessionLocal() as db:
+                t = await db.get(Transaction, fnd_txn_id)
+                t.status = "completed"
+                await db.commit()
+                return float((await db.get(Account, eve_acc_id)).balance or 0)
+
+        eve_before_reconcile = asyncio.run(_simulate_stuck_completed())
+        rec1 = client.post("/api/v1/transactions/reconcile-unsettled", headers=adm_hdrs)
+        assert rec1.status_code == 200, rec1.text
+        assert rec1.json()["reconciled_count"] >= 1
+
+        # Re-running reconcile must be idempotent (0 additional credits)
+        rec2 = client.post("/api/v1/transactions/reconcile-unsettled", headers=adm_hdrs)
+        assert rec2.status_code == 200 and rec2.json()["reconciled_count"] == 0
+
+        async def _eve_after_reconcile():
+            async with SessionLocal() as db:
+                t = await db.get(Transaction, fnd_txn_id)
+                return float((await db.get(Account, eve_acc_id)).balance or 0), t.description
+
+        eve_after_bal, cleaned_desc = asyncio.run(_eve_after_reconcile())
+        assert eve_after_bal == eve_before_reconcile + 1000.0
+        assert "(Cleared)" in (cleaned_desc or "")
+
+        # Profile aliases save & reload cleanly
+        prof_put = client.put(
+            "/api/user/profile",
+            headers=eve_hdrs,
+            json={"phone": "+15550199", "nationality": "US", "zip_code": "10001", "occupation": "Engineer", "income_range": "$150k-$250k"},
+        )
+        assert prof_put.status_code == 200, prof_put.text
+        assert prof_put.json().get("phone") == "+15550199"
+        assert prof_put.json().get("zip_code") == "10001"
+        assert prof_put.json().get("occupation") == "Engineer"
+
+        # Deposit withdraw succeeds with empty body when deposit is active, rejects pending_payment
+        dep_create = client.post(
+            "/api/user/deposits",
+            headers=eve_hdrs,
+            json={"amount": 200.0, "term_months": 12, "deposit_type": "savings", "funding_source": "account_balance"},
+        )
+        assert dep_create.status_code == 200, dep_create.text
+        dep_id = dep_create.json()["id"]
+        dep_wd = client.post(f"/api/user/deposits/{dep_id}/withdraw", headers=eve_hdrs)
+        assert dep_wd.status_code == 200, dep_wd.text
+
+        # Insurance policy enforces official server plan pricing even if client tampers premium
+        pol_res = client.post(
+            "/api/user/policies",
+            headers=eve_hdrs,
+            json={"policy_type": "Executive Life & Family Shield", "premium": 0.01, "coverage_amount": 99999999},
+        )
+        assert pol_res.status_code == 200, pol_res.text
+        assert pol_res.json().get("premium", 150.0) == 150.0

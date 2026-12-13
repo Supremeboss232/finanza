@@ -1147,44 +1147,151 @@ async def save_settlement_rules(data: dict = Body(default={}), db=Depends(get_db
     return {"success": True, "rules_saved": True, "rules": data}
 
 
+async def _resolve_settlement_txns(db, identifiers: List[Any]) -> List[Transaction]:
+    txns: List[Transaction] = []
+    seen_ids = set()
+    for raw_id in identifiers:
+        if raw_id is None:
+            continue
+        s = str(raw_id).strip()
+        if not s:
+            continue
+        txn = None
+        if s.isdigit():
+            txn = await db.get(Transaction, int(s))
+        if txn is None:
+            res = await db.execute(select(Transaction).where(Transaction.reference_number == s))
+            txn = res.scalars().first()
+        if txn and txn.id not in seen_ids:
+            seen_ids.add(txn.id)
+            txns.append(txn)
+    return txns
+
+
+def _extract_batch_identifiers(ids: Optional[str], data: Optional[dict]) -> List[Any]:
+    items: List[Any] = []
+    if ids:
+        items.extend([part.strip() for part in str(ids).split(",") if part.strip()])
+    if isinstance(data, dict):
+        for key in ("settlement_ids", "transaction_ids", "ids"):
+            val = data.get(key)
+            if isinstance(val, list):
+                items.extend(val)
+            elif isinstance(val, str):
+                items.extend([p.strip() for p in val.split(",") if p.strip()])
+        for key in ("transaction_id", "settlement_id", "id", "reference_number"):
+            if data.get(key) is not None:
+                items.append(data.get(key))
+    return items
+
+
 @router.post("/batch-process", dependencies=[Depends(get_current_admin_user)])
-async def batch_process_settlements(data: dict = Body(default={}), db=Depends(get_db)):
-    """Process a batch of pending settlements in SQL."""
-    settlement_ids = data.get("settlement_ids", [])
+@router.post("/batch-confirm", dependencies=[Depends(get_current_admin_user)])
+@router.post("/batch-force-clear", dependencies=[Depends(get_current_admin_user)])
+@router.post("/force-clear", dependencies=[Depends(get_current_admin_user)])
+async def batch_process_settlements(
+    ids: Optional[str] = Query(None),
+    data: Optional[dict] = Body(default=None),
+    db=Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Atomically settle pending transactions (updates status, Account.balance, and Ledger)."""
+    from services.settlement_helper import settle_transaction_atomic
+    identifiers = _extract_batch_identifiers(ids, data)
+    txns = await _resolve_settlement_txns(db, identifiers)
     processed = 0
-    for sid in settlement_ids:
-        res = await db.execute(select(Transaction).where(Transaction.reference_number == str(sid)))
-        txn = res.scalars().first()
-        if txn:
-            txn.status = "completed"
-            db.add(txn)
+    credited = 0
+    for txn in txns:
+        outcome = await settle_transaction_atomic(db, txn.id, decision="approve", admin_id=current_admin.id)
+        if outcome.get("success"):
             processed += 1
+            if outcome.get("credited"):
+                credited += 1
+    db.add(AuditLog(
+        admin_id=current_admin.id,
+        user_id=current_admin.id,
+        action_type="SETTLEMENT_BATCH_APPROVE",
+        details=f"Processed {processed} settlement item(s) ({credited} credited) from identifiers={identifiers[:20]}",
+    ))
     await db.commit()
-    return {"success": True, "processed": max(processed, len(settlement_ids)), "failed": 0}
+    return {
+        "success": True,
+        "processed": processed,
+        "credited": credited,
+        "failed": max(0, len(identifiers) - processed),
+        "message": f"Settled {processed} transaction(s) successfully.",
+    }
+
+
+@router.post("/batch-reject", dependencies=[Depends(get_current_admin_user)])
+async def batch_reject_settlements(
+    ids: Optional[str] = Query(None),
+    data: Optional[dict] = Body(default=None),
+    db=Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Reject pending settlements and atomically refund outbound senders if applicable."""
+    from services.settlement_helper import settle_transaction_atomic
+    identifiers = _extract_batch_identifiers(ids, data)
+    reason = (data.get("reason") if isinstance(data, dict) else None) or "Rejected by administrator"
+    txns = await _resolve_settlement_txns(db, identifiers)
+    rejected = 0
+    refunded = 0
+    for txn in txns:
+        outcome = await settle_transaction_atomic(db, txn.id, decision="reject", admin_id=current_admin.id, reason=reason)
+        if outcome.get("success"):
+            rejected += 1
+            if outcome.get("refunded"):
+                refunded += 1
+    db.add(AuditLog(
+        admin_id=current_admin.id,
+        user_id=current_admin.id,
+        action_type="SETTLEMENT_BATCH_REJECT",
+        details=f"Rejected {rejected} settlement item(s) ({refunded} refunded)",
+    ))
+    await db.commit()
+    return {
+        "success": True,
+        "processed": rejected,
+        "refunded": refunded,
+        "failed": 0,
+        "message": f"Rejected {rejected} transaction(s).",
+    }
 
 
 @router.post("/{settlement_id}/process", dependencies=[Depends(get_current_admin_user)])
-async def process_single_settlement(settlement_id: str, data: dict = Body(default={}), db=Depends(get_db)):
-    """Approve & settle a single pending settlement in SQL."""
-    res = await db.execute(select(Transaction).where(Transaction.reference_number == settlement_id))
-    txn = res.scalars().first()
-    if txn:
-        txn.status = "completed"
-        db.add(txn)
-        await db.commit()
-    return {"success": True, "settlement_id": settlement_id, "status": "completed"}
+async def process_single_settlement(
+    settlement_id: str,
+    data: dict = Body(default={}),
+    db=Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Approve & settle a single pending settlement atomically in SQL."""
+    from services.settlement_helper import settle_transaction_atomic
+    txns = await _resolve_settlement_txns(db, [settlement_id])
+    if not txns:
+        raise HTTPException(status_code=404, detail=f"Settlement '{settlement_id}' not found")
+    outcome = await settle_transaction_atomic(db, txns[0].id, decision="approve", admin_id=current_admin.id)
+    await db.commit()
+    return {"success": True, "settlement_id": settlement_id, "status": "completed", **outcome}
 
 
 @router.post("/{settlement_id}/reject", dependencies=[Depends(get_current_admin_user)])
-async def reject_single_settlement(settlement_id: str, data: dict = Body(default={}), db=Depends(get_db)):
-    """Reject a pending settlement and refund sender if applicable."""
-    res = await db.execute(select(Transaction).where(Transaction.reference_number == settlement_id))
-    txn = res.scalars().first()
-    if txn:
-        txn.status = "failed"
-        db.add(txn)
-        await db.commit()
-    return {"success": True, "settlement_id": settlement_id, "status": "rejected"}
+async def reject_single_settlement(
+    settlement_id: str,
+    data: dict = Body(default={}),
+    db=Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Reject a pending settlement and refund sender atomically if applicable."""
+    from services.settlement_helper import settle_transaction_atomic
+    txns = await _resolve_settlement_txns(db, [settlement_id])
+    if not txns:
+        raise HTTPException(status_code=404, detail=f"Settlement '{settlement_id}' not found")
+    reason = data.get("reason") if isinstance(data, dict) else None
+    outcome = await settle_transaction_atomic(db, txns[0].id, decision="reject", admin_id=current_admin.id, reason=reason)
+    await db.commit()
+    return {"success": True, "settlement_id": settlement_id, "status": "rejected", **outcome}
 
 
 # ===========================================================================

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import datetime
+import uuid
 from pydantic import BaseModel
 
 from deps import get_sync_db, get_current_user
@@ -80,9 +81,11 @@ async def submit_ach_transfer(
             user_id=current_user.id,
             account_id=sender_account.id,
             amount=request.amount,
+            transaction_type="ach",
             description=request.description or "ACH Transfer",
+            reference_number=f"ACH-{uuid.uuid4().hex[:10].upper()}",
             status="pending",
-            direction="outgoing"
+            direction="debit"
         )
         db.add(transaction)
         db.flush()
@@ -203,9 +206,11 @@ async def submit_wire_transfer(
             user_id=current_user.id,
             account_id=sender_account.id,
             amount=request.amount,
+            transaction_type="wire_transfer",
             description=f"Wire to {request.receiving_bank}",
+            reference_number=f"WIR-{uuid.uuid4().hex[:10].upper()}",
             status="pending",
-            direction="outgoing"
+            direction="debit"
         )
         db.add(transaction)
         db.flush()
@@ -292,9 +297,11 @@ async def submit_rtp_transfer(
             user_id=current_user.id,
             account_id=sender_account.id,
             amount=request.amount,
+            transaction_type="rtp",
             description=request.description or "RTP Transfer",
+            reference_number=f"RTP-{uuid.uuid4().hex[:10].upper()}",
             status="pending",
-            direction="outgoing"
+            direction="debit"
         )
         db.add(transaction)
         db.flush()
@@ -344,9 +351,11 @@ async def submit_fednow_transfer(
             user_id=current_user.id,
             account_id=sender_account.id,
             amount=request.amount,
+            transaction_type="fednow",
             description=request.description or "FedNow Transfer",
+            reference_number=f"FDN-{uuid.uuid4().hex[:10].upper()}",
             status="pending",
-            direction="outgoing"
+            direction="debit"
         )
         db.add(transaction)
         db.flush()

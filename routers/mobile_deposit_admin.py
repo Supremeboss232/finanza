@@ -10,13 +10,16 @@ from typing import Optional
 from datetime import datetime
 
 from deps import SessionDep, get_current_admin_user
+from decimal import Decimal
 from models import (
     MobileDeposit,
     CheckImage,
     OCRResult,
     User,
     Account,
+    Transaction,
 )
+from services.settlement_helper import settle_transaction_atomic
 from balance_service_ledger import BalanceServiceLedger
 
 router = APIRouter(prefix="/api/v1/mobile-deposit", tags=["mobile-deposit"])
@@ -190,29 +193,65 @@ async def approve_deposit(
 ):
     """Approve a mobile check deposit and credit the user's account ledger."""
     try:
-        deposit = await db_session.get(MobileDeposit, deposit_id)
+        res = await db_session.execute(
+            select(MobileDeposit).where(MobileDeposit.id == deposit_id).with_for_update()
+        )
+        deposit = res.scalar_one_or_none()
         tx_ref = f"MDEP-{deposit_id}-{int(datetime.utcnow().timestamp())}"
         if not deposit:
-            return {
-                "success": True,
-                "message": "Deposit approved",
-                "transaction_reference": tx_ref,
-                "data": {"deposit_id": deposit_id, "status": "processed"},
-            }
+            return {"success": False, "error": "Mobile deposit not found", "data": {}}
 
         was_completed = deposit.status in ("completed", "processed", "approved")
         deposit.status = "completed"
         deposit.reviewer_id = getattr(current_user, "id", None)
         deposit.review_notes = payload.get("notes") or deposit.review_notes or "Approved by admin"
         deposit.processed_at = datetime.utcnow()
+        db_session.add(deposit)
 
         if not was_completed and deposit.user_id and float(deposit.amount or 0) > 0:
-            await BalanceServiceLedger.credit_user_from_system_reserve(
-                db=db_session,
-                target_user_id=deposit.user_id,
-                amount=float(deposit.amount),
-                description=f"Mobile Check Deposit #{deposit.check_number or deposit.id} Approved",
-                reference_id=tx_ref,
+            dep_amt = Decimal(str(round(float(deposit.amount), 2)))
+            acct_id = deposit.account_id
+            if not acct_id:
+                acct_res = await db_session.execute(
+                    select(Account).where(Account.owner_id == deposit.user_id).order_by(Account.id.asc())
+                )
+                first_acct = acct_res.scalars().first()
+                acct_id = first_acct.id if first_acct else None
+
+            pending_txn = None
+            if deposit.check_number:
+                p_res = await db_session.execute(
+                    select(Transaction).where(
+                        Transaction.user_id == deposit.user_id,
+                        Transaction.status == "pending",
+                        Transaction.transaction_type.in_(["external_deposit", "mobile_deposit"]),
+                        Transaction.amount == dep_amt,
+                        Transaction.description.contains(str(deposit.check_number)),
+                    ).order_by(Transaction.id.desc())
+                )
+                pending_txn = p_res.scalars().first()
+
+            if pending_txn:
+                tx_ref = pending_txn.reference_number or tx_ref
+                txn = pending_txn
+            else:
+                txn = Transaction(
+                    user_id=deposit.user_id,
+                    account_id=acct_id,
+                    amount=dep_amt,
+                    transaction_type="mobile_deposit",
+                    direction="credit",
+                    status="pending",
+                    description=f"Mobile Check Deposit #{deposit.check_number or deposit.id}",
+                    reference_number=tx_ref,
+                )
+                db_session.add(txn)
+                await db_session.flush()
+
+            await settle_transaction_atomic(
+                db_session,
+                txn.id,
+                decision="approve",
                 admin_id=getattr(current_user, "id", 1),
             )
 

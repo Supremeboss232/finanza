@@ -254,11 +254,11 @@ async function loadLoansPage() {
                     </td>
                     <td><span class="fb-badge ${badge}">${st}</span></td>
                     <td class="text-end">
-                        ${rem > 0 && st !== 'paid' ? `
+                        ${rem > 0 && (st === 'active' || st === 'approved' || st === 'disbursed') ? `
                             <button type="button" class="btn btn-sm btn-emerald" onclick="openRepayModal(${l.id}, '${(l.loan_type || 'Personal').toUpperCase()} Loan #${l.id}', ${rem}, ${Number(l.monthly_payment || rem)})">
                                 Make Payment
                             </button>
-                        ` : '<span class="small text-success fw-bold">Paid Off</span>'}
+                        ` : (st === 'paid' ? '<span class="small text-success fw-bold">Paid Off</span>' : `<span class="small text-muted text-capitalize">${st}</span>`)}
                     </td>
                 </tr>
             `;

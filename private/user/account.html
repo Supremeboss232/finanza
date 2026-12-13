@@ -287,8 +287,7 @@ function renderStatementRows() {
         return;
     }
     tbody.innerHTML = rows.map(t => {
-        const isCredit = (t.direction || '').toLowerCase() === 'credit' ||
-                         ['deposit', 'credit', 'transfer_received', 'investment_liquidation'].includes((t.type || t.transaction_type || '').toLowerCase());
+        const isCredit = FinanzaShell.isCreditTxn(t);
         return `
             <tr>
                 <td>${FinanzaShell.fmtDate(t.created_at || t.date, true)}</td>
@@ -324,7 +323,7 @@ function exportStatementCSV() {
             `"${t.reference_number || ('TXN-' + t.id)}"`,
             `"${String(t.description || '').replace(/"/g, '""')}"`,
             `"${t.transaction_type || t.type || 'transfer'}"`,
-            `"${t.direction || 'debit'}"`,
+            `"${t.direction || (FinanzaShell.isCreditTxn(t) ? 'credit' : 'debit')}"`,
             `"${t.status || 'completed'}"`,
             Number(t.amount || 0).toFixed(2)
         ];
@@ -369,6 +368,7 @@ document.getElementById('openSubAccountForm').addEventListener('submit', async (
 
 document.addEventListener('DOMContentLoaded', loadAccountsPage);
 window.addEventListener('finanza:mask-changed', loadAccountsPage);
+window.addEventListener('finanza:context-ready', loadAccountsPage);
 </script>
 </body>
 </html>

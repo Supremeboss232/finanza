@@ -212,23 +212,21 @@ async def create_transfer(
         db_session.add(recipient_transaction)
         await db_session.flush()
         
-        # If transfer is completing, create ledger entries
+        # If transfer is completing, create atomic double-entry ledger entries AND sync Account.balance
         if status_to_set == "completed":
-            # Create ledger entry for sender (debit)
-            _, _ = await LedgerService.create_transfer(
+            _, _ = await LedgerService.create_atomic_transfer(
                 db=db_session,
+                transaction=sender_transaction,
                 from_user_id=current_user.id,
                 to_user_id=recipient_id,
-                amount=Decimal(str(amount)),
+                amount=Decimal(str(round(float(amount), 2))),
                 description=description,
-                reference_number=reference_number
+                reference_number=reference_number,
             )
-            
-            # ISSUE #4 FIX: Do NOT manually sync account.balance
-            # Balance is now calculated from ledger (source of truth)
-            # When balance is needed, use BalanceServiceLedger.get_user_balance()
-            # Removed: sender_account.balance = sender_balance
-            # Removed: recipient_account.balance = recipient_balance
+            sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(amount), 2)))
+            recipient_account.balance = Decimal(str(round(float(recipient_account.balance or 0) + float(amount), 2)))
+            db_session.add(sender_account)
+            db_session.add(recipient_account)
         
         # Commit everything atomically
         await db_session.commit()

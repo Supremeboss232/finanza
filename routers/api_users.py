@@ -73,24 +73,38 @@ async def get_user_profile(
         "phone_number": (user_settings.phone_number if user_settings and user_settings.phone_number else None)
                         or getattr(current_user, "phone", None)
                         or (getattr(kyc_info, "phone_number", None) if kyc_info else None)
-                        or prefs.get("phone_number", ""),
+                        or prefs.get("phone_number")
+                        or prefs.get("phone", ""),
+        "phone": (user_settings.phone_number if user_settings and user_settings.phone_number else None)
+                 or getattr(current_user, "phone", None)
+                 or prefs.get("phone")
+                 or prefs.get("phone_number", ""),
         "address": (user_settings.address if user_settings and user_settings.address else None)
                    or getattr(current_user, "address", None)
                    or (getattr(kyc_info, "address", None) if kyc_info else None)
-                   or prefs.get("address", ""),
+                   or prefs.get("address")
+                   or prefs.get("street_address", ""),
+        "street_address": (user_settings.address if user_settings and user_settings.address else None)
+                          or getattr(current_user, "address", None)
+                          or prefs.get("street_address")
+                          or prefs.get("address", ""),
         "city": (getattr(kyc_info, "city", None) if kyc_info else None) or prefs.get("city", ""),
         "state": (getattr(kyc_info, "state", None) if kyc_info else None) or prefs.get("state", ""),
-        "postal_code": (getattr(kyc_info, "postal_code", None) if kyc_info else None) or prefs.get("postal_code", ""),
-        "country": getattr(current_user, "country", None) or (getattr(kyc_info, "country", None) if kyc_info else None) or prefs.get("country", "USA"),
+        "postal_code": (getattr(kyc_info, "postal_code", None) if kyc_info else None) or prefs.get("postal_code") or prefs.get("zip_code", ""),
+        "zip_code": (getattr(kyc_info, "postal_code", None) if kyc_info else None) or prefs.get("zip_code") or prefs.get("postal_code", ""),
+        "country": getattr(current_user, "country", None) or (getattr(kyc_info, "country", None) if kyc_info else None) or prefs.get("country") or prefs.get("nationality", "USA"),
+        "nationality": prefs.get("nationality") or getattr(current_user, "country", None) or prefs.get("country", "USA"),
         "date_of_birth": (kyc_info.date_of_birth.isoformat() if kyc_info and getattr(kyc_info, "date_of_birth", None) and hasattr(kyc_info.date_of_birth, "isoformat") else (str(kyc_info.date_of_birth) if kyc_info and getattr(kyc_info, "date_of_birth", None) else prefs.get("date_of_birth", ""))),
         "id_type": (getattr(kyc_info, "document_type", None) if kyc_info else None) or prefs.get("id_type", "passport"),
         "id_number": (getattr(kyc_info, "document_number", None) if kyc_info else None) or prefs.get("id_number", ""),
         "kyc_rejection_reason": getattr(kyc_info, "rejection_reason", None) if kyc_info else None,
         "ssn": (getattr(kyc_info, "ssn", None) if kyc_info else None) or prefs.get("ssn", ""),
         "employer": prefs.get("employer", ""),
-        "job_title": prefs.get("job_title", ""),
+        "job_title": prefs.get("job_title") or prefs.get("occupation", ""),
+        "occupation": prefs.get("occupation") or prefs.get("job_title", ""),
         "industry": prefs.get("industry", ""),
-        "annual_income": prefs.get("annual_income", ""),
+        "annual_income": prefs.get("annual_income") or prefs.get("income_range", ""),
+        "income_range": prefs.get("income_range") or prefs.get("annual_income", ""),
         "profile_picture_url": prefs.get("profile_picture_url") or prefs.get("avatar_url") or getattr(current_user, "profile_picture_url", None),
     }
 
@@ -116,10 +130,12 @@ async def update_user_profile(
             db_session.add(user_settings)
             await db_session.flush()
 
-        if payload.get("phone_number") is not None:
-            user_settings.phone_number = str(payload["phone_number"]).strip()
-        if payload.get("address") is not None:
-            user_settings.address = str(payload["address"]).strip()
+        phone_val = payload.get("phone_number") if payload.get("phone_number") is not None else payload.get("phone")
+        if phone_val is not None:
+            user_settings.phone_number = str(phone_val).strip()
+        addr_val = payload.get("address") if payload.get("address") is not None else payload.get("street_address")
+        if addr_val is not None:
+            user_settings.address = str(addr_val).strip()
 
         prefs = {}
         if user_settings.preferences:
@@ -128,7 +144,21 @@ async def update_user_profile(
             except Exception:
                 prefs = {}
 
-        for key in ("city", "state", "postal_code", "country", "date_of_birth", "employer", "job_title", "industry", "annual_income", "phone_number", "address"):
+        alias_pairs = [
+            ("phone_number", "phone"),
+            ("address", "street_address"),
+            ("postal_code", "zip_code"),
+            ("country", "nationality"),
+            ("job_title", "occupation"),
+            ("annual_income", "income_range"),
+        ]
+        for canonical, alias in alias_pairs:
+            val = payload.get(canonical) if payload.get(canonical) is not None else payload.get(alias)
+            if val is not None:
+                prefs[canonical] = val
+                prefs[alias] = val
+
+        for key in ("city", "state", "date_of_birth", "employer", "industry"):
             if key in payload and payload[key] is not None:
                 prefs[key] = payload[key]
 
@@ -527,32 +557,46 @@ async def withdraw_from_deposit(
     if amount is None:
         try:
             body = await request.json()
-            amount = float(body.get("amount", 0))
+            if isinstance(body, dict) and body.get("amount") is not None:
+                amount = float(body["amount"])
         except Exception:
-            amount = 0.0
+            amount = None
 
-    if not amount or amount <= 0:
-        raise HTTPException(status_code=400, detail="Withdrawal amount must be greater than 0")
-
-    deposit = await get_deposit(db_session, deposit_id)
-    if not deposit or deposit.user_id != current_user.id:
+    dep_res = await db_session.execute(
+        select(Deposit).where(Deposit.id == deposit_id, Deposit.user_id == current_user.id).with_for_update()
+    )
+    deposit = dep_res.scalar_one_or_none()
+    if not deposit:
         raise HTTPException(status_code=404, detail="Deposit not found")
 
+    dep_status = (deposit.status or "").lower()
+    if dep_status not in ("active", "matured", "completed"):
+        raise HTTPException(status_code=400, detail=f"Deposit is '{deposit.status}' and cannot be withdrawn")
+
     current_bal = float(deposit.current_balance if deposit.current_balance is not None else deposit.amount or 0)
+    if amount is None:
+        amount = current_bal
+
+    if not math.isfinite(float(amount)) or float(amount) <= 0:
+        raise HTTPException(status_code=400, detail="Withdrawal amount must be a finite number greater than 0")
+    amount = round(float(amount), 2)
+
     if current_bal < amount:
         raise HTTPException(status_code=400, detail=f"Insufficient deposit balance (${current_bal:,.2f} available)")
 
     # Deduct from deposit vault
-    new_dep_bal = round(current_bal - float(amount), 2)
+    new_dep_bal = round(current_bal - amount, 2)
     deposit.current_balance = Decimal(str(new_dep_bal))
     if new_dep_bal <= 0:
         deposit.status = "withdrawn"
     db_session.add(deposit)
 
-    # Credit back to user's primary bank account
-    account = await _get_or_create_primary_account(db_session, current_user)
+    # Credit back to user's locked primary bank account
+    primary_cand = await _get_or_create_primary_account(db_session, current_user)
+    acc_res = await db_session.execute(select(Account).where(Account.id == primary_cand.id).with_for_update())
+    account = acc_res.scalar_one()
     acct_bal = float(account.balance or 0)
-    account.balance = Decimal(str(round(acct_bal + float(amount), 2)))
+    account.balance = Decimal(str(round(acct_bal + amount, 2)))
     db_session.add(account)
 
     # Record Transaction on ledger
@@ -669,19 +713,33 @@ async def approve_loan(
         raise HTTPException(status_code=403, detail="Admin access required to approve loans")
     from crud import get_loan
 
-    loan = await get_loan(db_session, loan_id)
+    loan_res = await db_session.execute(select(Loan).where(Loan.id == loan_id).with_for_update())
+    loan = loan_res.scalar_one_or_none()
     if not loan:
         raise HTTPException(status_code=404, detail="Loan not found")
+    if (loan.status or "").lower() not in ("pending", "approved"):
+        raise HTTPException(status_code=400, detail=f"Loan is already '{loan.status}' and cannot be re-approved")
 
     loan.status = "active"
     loan.approved_at = datetime.utcnow()
+    if loan.remaining_balance is None or float(loan.remaining_balance or 0) <= 0:
+        loan.remaining_balance = loan.amount
     db_session.add(loan)
 
-    # Disburse loan principal into borrower's primary account
+    # Disburse loan principal into borrower's primary account (idempotency check)
+    existing_disb = await db_session.execute(
+        select(Transaction.id).where(
+            Transaction.user_id == loan.user_id,
+            Transaction.transaction_type == "loan_disbursement",
+            (Transaction.reference_number.like(f"LOAN-DISB-{loan.id}%")) | (Transaction.reference_number.like(f"LNDS-{loan.id}-%")),
+        )
+    )
     borrower_res = await db_session.execute(select(User).where(User.id == loan.user_id))
     borrower = borrower_res.scalar_one_or_none()
-    if borrower:
-        acct = await _get_or_create_primary_account(db_session, borrower)
+    if borrower and existing_disb.scalar_one_or_none() is None:
+        acct_cand = await _get_or_create_primary_account(db_session, borrower)
+        acct_res = await db_session.execute(select(Account).where(Account.id == acct_cand.id).with_for_update())
+        acct = acct_res.scalar_one()
         acct.balance = Decimal(str(round(float(acct.balance or 0) + float(loan.amount or 0), 2)))
         db_session.add(acct)
         txn = Transaction(
@@ -692,7 +750,7 @@ async def approve_loan(
             direction="credit",
             status="completed",
             description=f"Loan #{loan.id} Disbursement ({loan.loan_type})",
-            reference_number=f"LNDS-{uuid.uuid4().hex[:10].upper()}",
+            reference_number=f"LNDS-{loan.id}-{uuid.uuid4().hex[:6].upper()}",
             kyc_status_at_time=borrower.kyc_status,
         )
         db_session.add(txn)
@@ -751,22 +809,30 @@ async def make_loan_payment(
         except Exception:
             amount = 0.0
 
-    if not amount or amount <= 0:
-        raise HTTPException(status_code=400, detail="Payment amount must be greater than 0")
+    if amount is None or not math.isfinite(float(amount)) or float(amount) <= 0:
+        raise HTTPException(status_code=400, detail="Payment amount must be a finite number greater than 0")
+    amount = round(float(amount), 2)
 
-    loan = await get_loan(db_session, loan_id)
-    if not loan or loan.user_id != current_user.id:
+    loan_res = await db_session.execute(
+        select(Loan).where(Loan.id == loan_id, Loan.user_id == current_user.id).with_for_update()
+    )
+    loan = loan_res.scalar_one_or_none()
+    if not loan:
         raise HTTPException(status_code=404, detail="Loan not found")
 
     if loan.status not in ("active", "approved"):
         raise HTTPException(status_code=400, detail=f"Loan is currently '{loan.status}' and cannot accept payments yet")
 
-    rem = float(loan.remaining_balance or loan.amount or 0)
+    rem = float(loan.remaining_balance if loan.remaining_balance is not None else loan.amount or 0)
     if amount > rem:
         amount = rem
 
-    # Verify and deduct from user's primary account balance
-    account = await _get_or_create_primary_account(db_session, current_user)
+    # Verify and deduct from user's locked primary account balance
+    primary_cand = await _get_or_create_primary_account(db_session, current_user)
+    acc_res = await db_session.execute(select(Account).where(Account.id == primary_cand.id).with_for_update())
+    account = acc_res.scalar_one()
+    if (getattr(account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+        raise HTTPException(status_code=403, detail=f"Account {account.account_number} is currently {account.status}.")
     acct_bal = float(account.balance or 0)
     if acct_bal < amount:
         raise HTTPException(
@@ -1622,6 +1688,31 @@ async def execute_user_transfer(
         if internal_recipient_user:
             internal_recipient_candidate = await _get_or_create_primary_account(db_session, internal_recipient_user)
 
+    from_currency = (payload.get("from_currency") or getattr(source_candidate, "currency", None) or "USD").strip().upper()
+    if transfer_type == "fx_currency_exchange":
+        fx_target_res = await db_session.execute(
+            select(Account).where(
+                Account.owner_id == current_user.id,
+                Account.currency == currency,
+                Account.id != source_candidate.id,
+            ).order_by(Account.id.asc())
+        )
+        fx_target_acc = fx_target_res.scalars().first()
+        if not fx_target_acc and currency != from_currency:
+            fx_target_acc = Account(
+                owner_id=current_user.id,
+                account_number=f"40{uuid.uuid4().hex[:8].upper()}",
+                account_type="multi_currency",
+                balance=Decimal("0.00"),
+                currency=currency,
+                status="active",
+            )
+            db_session.add(fx_target_acc)
+            await db_session.flush()
+        if fx_target_acc:
+            internal_recipient_candidate = fx_target_acc
+            internal_recipient_user = current_user
+
     if internal_recipient_candidate is not None and internal_recipient_candidate.id == source_candidate.id:
         raise HTTPException(status_code=400, detail="Source and destination accounts cannot be the same")
 
@@ -1721,21 +1812,53 @@ async def execute_user_transfer(
         except Exception:
             pass
 
-    # Credit internal Finanza recipient atomically if matched and cleared
+    # Compute live FX rate before crediting own sub-account / recording audit row
+    fx_rates_fallback = {
+        "USD": 1.0, "EUR": 0.9245, "GBP": 0.7890, "NGN": 1585.50,
+        "CAD": 1.3620, "CHF": 0.8815, "JPY": 154.80, "AUD": 1.5230,
+        "ZAR": 18.450, "USDC": 1.0000,
+    }
+    fx_rate = fx_rates_fallback.get(currency, 1.0)
+    if currency != from_currency:
+        if from_currency != "USD":
+            base_rate = fx_rates_fallback.get(from_currency, 1.0)
+            target_rate = fx_rates_fallback.get(currency, 1.0)
+            fx_rate = round(target_rate / base_rate, 6) if base_rate else 1.0
+        try:
+            from models import ExchangeRate
+            rate_res = await db_session.execute(
+                select(ExchangeRate)
+                .where(ExchangeRate.from_currency == from_currency, ExchangeRate.to_currency == currency)
+                .order_by(ExchangeRate.updated_at.desc())
+            )
+            db_rate = rate_res.scalars().first()
+            if db_rate and getattr(db_rate, "rate", None):
+                fx_rate = float(db_rate.rate)
+        except Exception:
+            pass
+    converted_amount = round(amount * fx_rate, 2)
+
+    # Credit internal Finanza recipient (or user's FX sub-account) atomically if matched and cleared
     if not requires_compliance_review and internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
+        is_fx_self = (transfer_type == "fx_currency_exchange" and internal_recipient_user.id == current_user.id)
+        credit_amt = converted_amount if is_fx_self else amount
         rec_bal = float(internal_recipient_account.balance or 0)
-        internal_recipient_account.balance = Decimal(str(round(rec_bal + amount, 2)))
+        internal_recipient_account.balance = Decimal(str(round(rec_bal + credit_amt, 2)))
         db_session.add(internal_recipient_account)
 
         rec_txn = Transaction(
             user_id=internal_recipient_user.id,
             account_id=internal_recipient_account.id,
             recipient_user_id=current_user.id,
-            amount=Decimal(str(round(amount, 2))),
-            transaction_type="transfer_received",
+            amount=Decimal(str(round(credit_amt, 2))),
+            transaction_type="cross_currency_transfer_in" if is_fx_self else "transfer_received",
             direction="credit",
             status="completed",
-            description=f"Transfer from {current_user.full_name or current_user.email}" + (f" — {memo}" if memo else ""),
+            description=(
+                f"FX Conversion Credited ({amount:,.2f} {from_currency} -> {credit_amt:,.2f} {currency})"
+                if is_fx_self
+                else f"Transfer from {current_user.full_name or current_user.email}" + (f" — {memo}" if memo else "")
+            ),
             reference_number=f"{ref_num}-CR",
             kyc_status_at_time=internal_recipient_user.kyc_status,
         )
@@ -1794,27 +1917,7 @@ async def execute_user_transfer(
     await db_session.commit()
     await db_session.refresh(sender_txn)
 
-    # Compute live FX corridor quote (preferring admin-configured ExchangeRate table over fallback)
-    fx_rates_fallback = {
-        "USD": 1.0, "EUR": 0.9245, "GBP": 0.7890, "NGN": 1585.50,
-        "CAD": 1.3620, "CHF": 0.8815, "JPY": 154.80, "AUD": 1.5230,
-        "ZAR": 18.450, "USDC": 1.0000,
-    }
-    fx_rate = fx_rates_fallback.get(currency, 1.0)
-    if currency != "USD":
-        try:
-            from models import ExchangeRate
-            rate_res = await db_session.execute(
-                select(ExchangeRate)
-                .where(ExchangeRate.from_currency == "USD", ExchangeRate.to_currency == currency)
-                .order_by(ExchangeRate.updated_at.desc())
-            )
-            db_rate = rate_res.scalars().first()
-            if db_rate and getattr(db_rate, "rate", None):
-                fx_rate = float(db_rate.rate)
-        except Exception:
-            pass
-    converted_amount = round(amount * fx_rate, 2)
+
 
     # Cross-portal sync: populate BillPayment / CurrencyTransfer tables for Admin consoles
     try:
@@ -1859,7 +1962,7 @@ async def execute_user_transfer(
             fx_transfer = CurrencyTransfer(
                 from_account_id=source_account.id,
                 to_account_id=(internal_recipient_account.id if internal_recipient_account else source_account.id),
-                from_currency="USD",
+                from_currency=from_currency,
                 to_currency=currency,
                 from_amount=float(amount),
                 to_amount=float(converted_amount),
@@ -2019,11 +2122,21 @@ async def create_deposit_endpoint(
     _require_kyc_approved(current_user)
     from datetime import timedelta
 
-    amount = float(deposit_data.get("amount") or 0)
-    if amount < 100:
+    try:
+        amount = float(deposit_data.get("amount") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid deposit amount")
+    if not math.isfinite(amount) or amount < 100:
         raise HTTPException(status_code=400, detail="Minimum deposit amount is $100.00")
+    amount = round(amount, 2)
 
-    term_months = int(deposit_data.get("term_months") or 12)
+    try:
+        term_months = int(deposit_data.get("term_months") or 12)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid deposit term")
+    if term_months <= 0 or term_months > 120:
+        raise HTTPException(status_code=400, detail="Deposit term must be between 1 and 120 months")
+
     deposit_type = (deposit_data.get("deposit_type") or "savings").lower()
     funding_source = (deposit_data.get("funding_source") or "account_balance").lower()
     gateway_provider = (deposit_data.get("gateway_provider") or "stripe").lower()
@@ -2032,13 +2145,15 @@ async def create_deposit_endpoint(
     interest_rate = BANK_DEPOSIT_APY_TIERS.get((deposit_type, term_months), 4.25)
     maturity_date = datetime.utcnow() + timedelta(days=term_months * 30)
 
-    account = await _get_or_create_primary_account(db_session, current_user)
+    primary_cand = await _get_or_create_primary_account(db_session, current_user)
+    acc_res = await db_session.execute(select(Account).where(Account.id == primary_cand.id).with_for_update())
+    account = acc_res.scalar_one()
 
     if funding_source == "external_gateway":
-        # External Pay-In: Does NOT credit balance until payment gateway webhook confirms!
         dep_status = "pending_payment"
     else:
-        # Internal Transfer from Checking/Savings Balance into Term Deposit Vault
+        if (getattr(account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+            raise HTTPException(status_code=403, detail=f"Account {account.account_number} is currently {account.status}.")
         available = float(account.balance or 0)
         if available < amount:
             raise HTTPException(
@@ -2064,6 +2179,16 @@ async def create_deposit_endpoint(
             kyc_status_at_time=current_user.kyc_status,
         )
         db_session.add(txn)
+        await _record_ledger_entry(
+            db_session,
+            txn=txn,
+            user_id=current_user.id,
+            entry_type="debit",
+            amount=txn.amount,
+            description=txn.description,
+            reference_number=txn.reference_number,
+            source_user_id=current_user.id,
+        )
 
     deposit = Deposit(
         user_id=current_user.id,
@@ -2105,15 +2230,18 @@ async def create_loan_endpoint(
 ):
     """Submit a new loan application using official bank APR tiers."""
     _require_kyc_approved(current_user)
-    amount = float(loan_data.get("amount") or 0)
-    term_months = int(loan_data.get("term_months") or 12)
+    try:
+        amount = float(loan_data.get("amount") or 0)
+        term_months = int(loan_data.get("term_months") or 12)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid loan parameters")
     loan_type = (loan_data.get("loan_type") or "personal").lower()
     purpose = loan_data.get("purpose") or f"{loan_type.title()} Loan"
 
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Loan amount must be greater than 0")
-    if term_months <= 0:
-        raise HTTPException(status_code=400, detail="Loan term must be greater than 0")
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Loan amount must be a finite number greater than 0")
+    if term_months <= 0 or term_months > 360:
+        raise HTTPException(status_code=400, detail="Loan term must be between 1 and 360 months")
 
     interest_rate = BANK_LOAN_APR_TIERS.get(loan_type, 8.50)
     monthly_rate = interest_rate / 100 / 12
@@ -2146,22 +2274,13 @@ async def create_loan_endpoint(
         if loan_type in ("home", "mortgage", "refinance", "home_improvement"):
             db_session.add(HMDAApplication(
                 loan_id=loan.id,
-                application_date=datetime.utcnow(),
-                loan_type="conventional",
-                loan_purpose="home_purchase" if loan_type in ("home", "mortgage") else loan_type,
-                occupancy_type="principal_residence",
-                loan_amount=float(amount),
-                action_taken="application_submitted",
-                action_taken_date=datetime.utcnow(),
+                applicant_name=current_user.full_name or current_user.email,
+                loan_amount=Decimal(str(round(amount, 2))),
                 property_address=getattr(current_user, "address", None) or "Primary Residence",
-                property_state=getattr(current_user, "region", None) or "NY",
-                applicant_ethnicity="not_provided",
-                applicant_race="not_provided",
-                applicant_sex="not_provided",
-                applicant_income=95000.0,
-                rate_spread=0.45,
-                hoepa_status=False,
-                lien_status="first_lien",
+                application_date=datetime.utcnow(),
+                loan_purpose="purchase" if loan_type in ("home", "mortgage") else loan_type,
+                fair_lending_flagged=False,
+                action_taken="application_submitted",
             ))
     except Exception:
         pass
@@ -2197,15 +2316,23 @@ async def create_investment_endpoint(
     """
     from datetime import timedelta
 
-    amount = float(investment_data.get("amount") or 0)
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Investment amount must be greater than $0.00")
+    try:
+        amount = float(investment_data.get("amount") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid investment amount")
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Investment amount must be a finite number greater than $0.00")
+    amount = round(amount, 2)
 
     investment_type = (investment_data.get("investment_type") or "stocks").lower()
     purpose = investment_data.get("purpose") or f"{investment_type.replace('_', ' ').title()} Portfolio"
     annual_return_rate = BANK_INVESTMENT_RETURN_TIERS.get(investment_type, 7.00)
 
-    account = await _get_or_create_primary_account(db_session, current_user)
+    primary_cand = await _get_or_create_primary_account(db_session, current_user)
+    acc_res = await db_session.execute(select(Account).where(Account.id == primary_cand.id).with_for_update())
+    account = acc_res.scalar_one()
+    if (getattr(account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+        raise HTTPException(status_code=403, detail=f"Account {account.account_number} is currently {account.status}.")
     available = float(account.balance or 0)
     if available < amount:
         raise HTTPException(
@@ -2375,16 +2502,37 @@ async def initiate_account_funding(
     Record an external funding request (Payment Gateway Pay-In or Mobile Check Deposit).
     External funds are marked 'pending' until webhook or back-office clearing confirms settlement.
     """
-    amount = float(payload.get("amount") or 0)
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Deposit amount must be greater than $0.00")
+    try:
+        amount = float(payload.get("amount") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid deposit amount")
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Deposit amount must be a finite number greater than $0.00")
+    amount = round(amount, 2)
 
     method = (payload.get("method") or "payment_gateway").strip().lower()
     provider = (payload.get("provider") or "stripe").strip()
     check_number = (payload.get("check_number") or "").strip()
     notes = (payload.get("notes") or "").strip()
 
-    account = await _get_or_create_primary_account(db_session, current_user)
+    req_account_id = payload.get("account_id")
+    if req_account_id is not None and str(req_account_id).strip() != "":
+        try:
+            parsed_acc_id = int(req_account_id)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid target account ID")
+        acc_res = await db_session.execute(
+            select(Account).where(Account.id == parsed_acc_id, Account.owner_id == current_user.id)
+        )
+        account = acc_res.scalar_one_or_none()
+        if not account:
+            raise HTTPException(status_code=404, detail="Target account not found")
+    else:
+        account = await _get_or_create_primary_account(db_session, current_user)
+
+    if (getattr(account, "status", "active") or "active").lower() == "closed":
+        raise HTTPException(status_code=400, detail="Cannot deposit into a closed account")
+
     ref_num = f"FND-{uuid.uuid4().hex[:10].upper()}"
 
     if method == "mobile_check":
@@ -2406,6 +2554,20 @@ async def initiate_account_funding(
         kyc_status_at_time=current_user.kyc_status,
     )
     db_session.add(txn)
+
+    mobile_dep = None
+    if method == "mobile_check":
+        from models import MobileDeposit
+        mobile_dep = MobileDeposit(
+            user_id=current_user.id,
+            account_id=account.id,
+            amount=Decimal(str(round(amount, 2))),
+            check_number=check_number or None,
+            issuer_name=notes or None,
+            status="pending_review",
+        )
+        db_session.add(mobile_dep)
+
     await db_session.commit()
     await db_session.refresh(txn)
 
@@ -2413,6 +2575,8 @@ async def initiate_account_funding(
         "success": True,
         "reference_number": ref_num,
         "transaction_id": txn.id,
+        "mobile_deposit_id": mobile_dep.id if mobile_dep else None,
+        "account_id": account.id,
         "amount": amount,
         "status": "pending",
         "message": (
@@ -2499,16 +2663,18 @@ async def liquidate_investment_endpoint(
 ):
     """Sell/liquidate an active investment and credit its current value back to the user's primary account."""
     res = await db_session.execute(
-        select(Investment).where(Investment.id == investment_id, Investment.user_id == current_user.id)
+        select(Investment).where(Investment.id == investment_id, Investment.user_id == current_user.id).with_for_update()
     )
     inv = res.scalar_one_or_none()
     if not inv:
         raise HTTPException(status_code=404, detail="Investment not found")
-    if (inv.status or "").lower() in ("sold", "liquidated", "closed"):
-        raise HTTPException(status_code=400, detail="This investment has already been liquidated.")
+    if (inv.status or "").lower() != "active":
+        raise HTTPException(status_code=400, detail=f"Only active investments can be liquidated (current status: {inv.status}).")
 
-    payout = float(inv.current_value or inv.amount or 0)
-    account = await _get_or_create_primary_account(db_session, current_user)
+    payout = round(float(inv.current_value or inv.amount or 0), 2)
+    primary_cand = await _get_or_create_primary_account(db_session, current_user)
+    acc_res = await db_session.execute(select(Account).where(Account.id == primary_cand.id).with_for_update())
+    account = acc_res.scalar_one()
     account.balance = Decimal(str(round(float(account.balance or 0) + payout, 2)))
     inv.status = "liquidated"
     db_session.add(account)
@@ -2527,6 +2693,17 @@ async def liquidate_investment_endpoint(
         kyc_status_at_time=current_user.kyc_status,
     )
     db_session.add(txn)
+    await _record_ledger_entry(
+        db_session,
+        txn=txn,
+        user_id=current_user.id,
+        entry_type="credit",
+        amount=txn.amount,
+        description=txn.description,
+        reference_number=ref_num,
+        source_user_id=1,
+        destination_user_id=current_user.id,
+    )
     await db_session.commit()
 
     return {
@@ -2697,20 +2874,13 @@ async def get_official_bank_statement(
     tx_res = await db_session.execute(txn_stmt.order_by(Transaction.created_at.desc()).limit(500))
     txns_desc = tx_res.scalars().all()
 
-    def _is_credit(t: Transaction) -> bool:
-        d = (t.direction or "").lower()
-        tt = (t.transaction_type or "").lower()
-        if d == "credit":
-            return True
-        if d == "debit":
-            return False
-        if tt in ("deposit", "credit", "transfer_received", "investment_liquidation"):
-            return True
-        return float(t.amount or 0) > 0 and tt not in ("withdrawal", "bill_pay", "debit", "loan_repayment")
+    from services.settlement_helper import is_credit_transaction as _is_credit
 
     total_credits = 0.0
     total_debits = 0.0
     for t in txns_desc:
+        if (t.status or "").lower() != "completed":
+            continue
         amt = abs(float(t.amount or 0))
         if _is_credit(t):
             total_credits += amt
@@ -2720,13 +2890,14 @@ async def get_official_bank_statement(
     net_change = round(total_credits - total_debits, 2)
     opening_balance = round(closing_balance - net_change, 2)
 
-    # Compute running balance chronologically
+    # Compute running balance chronologically (only completed transactions alter running balance)
     running = opening_balance
     chronological_items = []
     for t in reversed(txns_desc):
         amt = abs(float(t.amount or 0))
         is_cr = _is_credit(t)
-        running = round(running + (amt if is_cr else -amt), 2)
+        if (t.status or "").lower() == "completed":
+            running = round(running + (amt if is_cr else -amt), 2)
         chronological_items.append({
             "id": t.id,
             "date": (t.created_at or now).strftime("%Y-%m-%d %H:%M UTC"),
@@ -3714,17 +3885,25 @@ async def create_user_insurance_policy(
     else:
         full_policy_title = plan_type
 
-    premium = float(payload.get("premium") or payload.get("amount") or 150.0)
-    if premium <= 0:
-        raise HTTPException(status_code=400, detail="Premium amount must be greater than $0.00")
+    BANK_INSURANCE_PLANS = {
+        "executive life & family shield": (150.0, 500000.0),
+        "premier global health & medical": (240.0, 1000000.0),
+        "residential property & casualty": (180.0, 750000.0),
+        "cyber, wire & identity protection": (45.0, 250000.0),
+        "comprehensive health & travel": (240.0, 1000000.0),
+        "commercial & cyber liability": (45.0, 250000.0),
+    }
+    plan_key = plan_type.lower()
+    if plan_key in BANK_INSURANCE_PLANS:
+        premium, coverage_amount = BANK_INSURANCE_PLANS[plan_key]
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported insurance plan: {plan_type}")
 
-    raw_cov = str(payload.get("coverage_amount") or "500000").replace("$", "").replace(",", "").strip()
-    try:
-        coverage_amount = float(raw_cov)
-    except ValueError:
-        coverage_amount = 500000.0
-
-    source_account = await _get_or_create_primary_account(db_session, current_user)
+    primary_cand = await _get_or_create_primary_account(db_session, current_user)
+    acc_res = await db_session.execute(select(Account).where(Account.id == primary_cand.id).with_for_update())
+    source_account = acc_res.scalar_one()
+    if (getattr(source_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+        raise HTTPException(status_code=403, detail=f"Account {source_account.account_number} is currently {source_account.status}.")
     available = float(source_account.balance or 0)
     if available < premium:
         raise HTTPException(
@@ -3772,6 +3951,7 @@ async def create_user_insurance_policy(
         destination_user_id=1,
         description=f"Insurance premium for {policy_num}",
         status="posted",
+        posted_at=now,
     )
     db_session.add(ledger_entry)
     await db_session.commit()

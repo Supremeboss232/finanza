@@ -97,7 +97,7 @@ async function loadAnalyticsPage() {
         const cash = accounts.reduce((s, a) => s + Number(a.balance || 0), 0);
         const cds = deposits.filter(d => (d.status || '') === 'active').reduce((s, d) => s + Number(d.current_balance || d.amount || 0), 0);
         const inv = investments.filter(i => (i.status || '') === 'active').reduce((s, i) => s + Number(i.current_value || i.amount || 0), 0);
-        const debt = loans.filter(l => (l.status || '') !== 'paid').reduce((s, l) => s + Number(l.remaining_balance ?? l.amount ?? 0), 0);
+        const debt = loans.filter(l => ['active', 'approved', 'disbursed'].includes((l.status || '').toLowerCase())).reduce((s, l) => s + Number(l.remaining_balance ?? l.amount ?? 0), 0);
 
         const assets = cash + cds + inv;
         const netWorth = assets - debt;

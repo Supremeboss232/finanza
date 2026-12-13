@@ -277,8 +277,8 @@ async function loadDashboardWorkspace() {
         const totalDeps = activeDeps.reduce((s, d) => s + Number(d.current_balance || d.amount || 0), 0);
         const activeInvs = investments.filter(i => (i.status || '').toLowerCase() === 'active');
         const totalInvs = activeInvs.reduce((s, i) => s + Number(i.current_value || i.amount || 0), 0);
-        const activeLoans = loans.filter(l => ['active', 'approved', 'pending'].includes((l.status || '').toLowerCase()));
-        const totalLoans = activeLoans.reduce((s, l) => s + Number(l.remaining_balance || l.amount || 0), 0);
+        const activeLoans = loans.filter(l => ['active', 'approved', 'disbursed'].includes((l.status || '').toLowerCase()));
+        const totalLoans = activeLoans.reduce((s, l) => s + Number(l.remaining_balance ?? l.amount ?? 0), 0);
 
         document.getElementById('kpiTotalBalance').textContent = FinanzaShell.fmt(totalCash);
         document.getElementById('kpiAccountCount').textContent = `${accounts.length} Active Account${accounts.length === 1 ? '' : 's'}`;
@@ -389,8 +389,7 @@ async function loadDashboardWorkspace() {
             tbody.innerHTML = `<tr><td colspan="6" class="text-center py-4 text-muted">No ledger transactions recorded yet.</td></tr>`;
         } else {
             tbody.innerHTML = txns.slice(0, 8).map((t, idx) => {
-                const isCredit = (t.direction || '').toLowerCase() === 'credit' ||
-                                 ['deposit', 'credit', 'transfer_received', 'investment_liquidation'].includes((t.type || t.transaction_type || '').toLowerCase());
+                const isCredit = FinanzaShell.isCreditTxn(t);
                 const st = (t.status || 'completed').toLowerCase();
                 const badge = st === 'completed' ? 'fb-badge-success' : (st === 'pending' ? 'fb-badge-warning' : 'fb-badge-danger');
                 return `

@@ -31,7 +31,8 @@ from models import (
     KYCInfo,
     Transaction,
     DeviceFingerprint,
-    AuditLog
+    AuditLog,
+    Notification as DBNotification
 )
 from balance_service_ledger import BalanceServiceLedger
 

@@ -687,7 +687,7 @@ async function loadTransfersWorkspace() {
             tbody.innerHTML = `<tr><td colspan="4" class="text-center py-4 text-muted small">No transfers executed yet.</td></tr>`;
         } else {
             tbody.innerHTML = transferHistory.slice(0, 12).map((t, idx) => {
-                const isCredit = (t.direction || '').toLowerCase() === 'credit';
+                const isCredit = FinanzaShell.isCreditTxn(t);
                 return `
                     <tr>
                         <td class="text-nowrap small">${escHtml(FinanzaShell.fmtDate(t.created_at))}</td>

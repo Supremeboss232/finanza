@@ -717,13 +717,30 @@
         }
     }
 
+    const CREDIT_TXN_TYPES = new Set([
+        'deposit', 'external_deposit', 'mobile_deposit', 'credit',
+        'transfer_received', 'transfer_in', 'deposit_withdrawal',
+        'loan_disbursement', 'investment_liquidation', 'card_withdrawal',
+        'card_purchase_credit', 'admin_fund', 'admin_credit', 'bulk_fund',
+        'interest', 'dispute_credit', 'cross_currency_transfer_in',
+        'interbank_settlement_credit', 'system_seed'
+    ]);
+
+    function isCreditTxn(txn) {
+        if (!txn) return false;
+        const dir = String(txn.direction || '').toLowerCase().trim();
+        if (dir === 'credit') return true;
+        if (dir === 'debit') return false;
+        const tt = String(txn.transaction_type || txn.type || '').toLowerCase().trim();
+        return CREDIT_TXN_TYPES.has(tt);
+    }
+
     function showReceipt(txn) {
         const body = document.getElementById('fbReceiptBody');
         const modalEl = document.getElementById('fbReceiptModal');
         if (!body || !modalEl || !txn) return;
 
-        const isCredit = (txn.direction || '').toLowerCase() === 'credit' ||
-                         ['deposit', 'credit', 'transfer_received', 'loan_disbursement', 'investment_liquidation'].includes((txn.type || txn.transaction_type || '').toLowerCase());
+        const isCredit = isCreditTxn(txn);
         const status = (txn.status || 'completed').toLowerCase();
         const badgeCls = status === 'completed' ? 'fb-badge-success' : (status === 'pending' ? 'fb-badge-warning' : 'fb-badge-danger');
 
@@ -804,6 +821,7 @@
         refreshUserContext,
         openAddMoneyModal,
         switchAddMoneyTab,
+        isCreditTxn,
         showReceipt,
         logout
     };

@@ -8,7 +8,7 @@ from typing import Optional
 import logging
 
 from database import get_sync_db as get_db
-from deps import get_current_user
+from deps import get_current_user, get_current_admin_user
 from models import Account, MobileDeposit, User
 from mobile_check_deposit_service import (
     MobileDepositService,
@@ -20,6 +20,24 @@ from audit_service import AuditService
 
 router = APIRouter(prefix="/api/v1/mobile-deposit", tags=["Mobile Deposit"], dependencies=[Depends(get_current_user)])
 log = logging.getLogger(__name__)
+
+
+def _require_deposit_access(db: Session, deposit_id: int, current_user: User) -> MobileDeposit:
+    deposit = db.query(MobileDeposit).filter(MobileDeposit.id == deposit_id).first()
+    if not deposit:
+        raise HTTPException(status_code=404, detail="Deposit not found")
+    if deposit.user_id != current_user.id and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Not authorized to access this mobile deposit")
+    return deposit
+
+
+def _require_account_access(db: Session, account_id: int, current_user: User) -> Account:
+    account = db.query(Account).filter(Account.id == account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if account.owner_id != current_user.id and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Not authorized to access this account")
+    return account
 
 
 # ==================== DEPOSIT INITIATION ====================
@@ -60,7 +78,7 @@ async def initiate_deposit(
                 action="MOBILE_DEPOSIT_INITIATED",
                 entity_type="MobileDeposit",
                 entity_id=result["deposit_id"],
-                actor_id=current_user_id,
+                actor_id=current_user.id,
                 details=f"Initiated deposit of ${check_amount}"
             )
             return result
@@ -84,6 +102,7 @@ async def upload_check_front(
 ):
     """Upload front side of check image"""
     try:
+        _require_deposit_access(db, deposit_id, current_user)
         # Read image file
         contents = await file.read()
         
@@ -109,7 +128,7 @@ async def upload_check_front(
                 action="CHECK_IMAGE_UPLOADED",
                 entity_type="CheckImage",
                 entity_id=result["image_id"],
-                actor_id=current_user_id,
+                actor_id=current_user.id,
                 details="Uploaded front image"
             )
             return result
@@ -131,6 +150,7 @@ async def upload_check_back(
 ):
     """Upload back side of check image"""
     try:
+        _require_deposit_access(db, deposit_id, current_user)
         # Read image file
         contents = await file.read()
         
@@ -156,7 +176,7 @@ async def upload_check_back(
                 action="CHECK_IMAGE_UPLOADED",
                 entity_type="CheckImage",
                 entity_id=result["image_id"],
-                actor_id=current_user_id,
+                actor_id=current_user.id,
                 details="Uploaded back image"
             )
             return result
@@ -179,6 +199,7 @@ async def verify_check_images(
 ):
     """Verify check images and extract OCR data"""
     try:
+        _require_deposit_access(db, deposit_id, current_user)
         # Check image quality first
         quality_result = await QualityCheckService.check_image_quality(
             db=db,
@@ -233,7 +254,7 @@ async def verify_check_images(
                 action="CHECK_VERIFIED",
                 entity_type="MobileDeposit",
                 entity_id=deposit_id,
-                actor_id=current_user_id,
+                actor_id=current_user.id,
                 details="Check images verified and OCR completed"
             )
             
@@ -261,6 +282,7 @@ async def submit_deposit(
 ):
     """Submit deposit for processing after verification"""
     try:
+        _require_deposit_access(db, deposit_id, current_user)
         # Perform fraud detection first
         fraud_result = await CheckProcessingService.detect_fraud(
             db=db,
@@ -297,7 +319,7 @@ async def submit_deposit(
             from models import DepositHold
             
             # Rules: Up to $100 immediate, rest held for standard processing
-            if deposit.check_amount <= 100:
+            if float(deposit.amount or 0) <= 100:
                 hold_until = datetime.utcnow()  # No hold
             else:
                 hold_until = datetime.utcnow() + timedelta(days=1)  # 1 business day hold
@@ -305,7 +327,7 @@ async def submit_deposit(
             hold = DepositHold(
                 account_id=deposit.account_id,
                 deposit_id=deposit_id,
-                hold_amount=max(0, deposit.check_amount - 100),  # Hold amount above $100
+                hold_amount=max(0, float(deposit.amount or 0) - 100),  # Hold amount above $100
                 hold_until=hold_until,
                 hold_reason="standard_processing"
             )
@@ -319,17 +341,17 @@ async def submit_deposit(
                 action="DEPOSIT_SUBMITTED",
                 entity_type="MobileDeposit",
                 entity_id=deposit_id,
-                actor_id=current_user_id,
-                details=f"Submitted ${deposit.check_amount} check deposit"
+                actor_id=current_user.id,
+                details=f"Submitted ${float(deposit.amount or 0)} check deposit"
             )
             
             return {
                 "success": True,
                 "deposit_id": deposit_id,
                 "status": "submitted",
-                "amount": deposit.check_amount,
-                "immediate_available": min(100, deposit.check_amount),
-                "hold_amount": max(0, deposit.check_amount - 100),
+                "amount": float(deposit.amount or 0),
+                "immediate_available": min(100, float(deposit.amount or 0)),
+                "hold_amount": max(0, float(deposit.amount or 0) - 100),
                 "hold_until": hold.hold_until.isoformat()
             }
         else:
@@ -346,8 +368,10 @@ async def submit_deposit(
 @router.get("/{deposit_id}/status")
 async def get_deposit_status(
     deposit_id: int = Path(..., gt=0),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    _require_deposit_access(db, deposit_id, current_user)
     """Get current status of a mobile deposit"""
     try:
         result = await DepositStatusService.get_deposit_status(
@@ -369,8 +393,10 @@ async def get_deposit_status(
 @router.get("/account/{account_id}/holds")
 async def get_deposit_holds(
     account_id: int = Path(..., gt=0),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    _require_account_access(db, account_id, current_user)
     """Get all active deposit holds for an account"""
     try:
         result = await DepositStatusService.get_hold_information(
@@ -390,8 +416,10 @@ async def get_deposit_holds(
 @router.get("/account/{account_id}/available-funds")
 async def get_available_funds(
     account_id: int = Path(..., gt=0),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    _require_account_access(db, account_id, current_user)
     """Get available funds considering deposit holds"""
     try:
         result = await DepositStatusService.get_available_funds(
@@ -414,8 +442,10 @@ async def get_available_funds(
 async def get_deposit_history(
     account_id: int = Path(..., gt=0),
     limit: int = Query(50, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    _require_account_access(db, account_id, current_user)
     """Get deposit history for an account"""
     try:
         deposits = db.query(MobileDeposit).filter(
@@ -428,11 +458,11 @@ async def get_deposit_history(
             "deposits": [
                 {
                     "deposit_id": d.id,
-                    "check_amount": d.check_amount,
+                    "check_amount": float(d.amount or 0),
                     "check_number": d.check_number,
                     "status": d.status,
                     "created_at": d.created_at.isoformat(),
-                    "submitted_at": d.submitted_at.isoformat() if d.submitted_at else None
+                    "submitted_at": d.updated_at.isoformat() if d.updated_at else None
                 }
                 for d in deposits
             ]
@@ -447,8 +477,10 @@ async def get_deposit_history(
 @router.get("/{deposit_id}/exceptions")
 async def get_deposit_exceptions(
     deposit_id: int = Path(..., gt=0),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    _require_deposit_access(db, deposit_id, current_user)
     """Get any exceptions or issues with a deposit"""
     try:
         from models import DepositException
@@ -480,7 +512,7 @@ async def get_deposit_exceptions(
 
 @router.post("/process-batch")
 async def process_deposits_batch(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -529,7 +561,7 @@ async def process_deposits_batch(
             action="BATCH_DEPOSIT_PROCESSING",
             entity_type="MobileDeposit",
             entity_id=None,
-            actor_id=current_user_id,
+            actor_id=current_user.id,
             details=f"Processed {processed_count} deposits, {failed_count} issues"
         )
         

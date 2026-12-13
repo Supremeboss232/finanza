@@ -4411,7 +4411,17 @@ async def preview_bulk_admin_operation(
     elif op_type == "bulk_suspend_inactive":
         count = await db.scalar(select(func.count(models.User.id)).where(models.User.is_admin == False, models.User.is_suspended == False, models.User.kyc_status != "approved")) or 0
     elif op_type == "release_held_transactions":
-        count = await db.scalar(select(func.count(models.Transaction.id)).where(models.Transaction.status.in_(["pending", "blocked"]))) or 0
+        flagged_sub = select(models.FlaggedTransaction.transaction_id).where(models.FlaggedTransaction.status == "pending")
+        count = await db.scalar(
+            select(func.count(models.Transaction.id)).where(
+                models.Transaction.status.in_(["pending", "blocked"]),
+                ~models.Transaction.transaction_type.in_(["external_deposit", "mobile_deposit"]),
+                ~models.Transaction.id.in_(flagged_sub),
+            )
+        ) or 0
+    elif op_type == "reconcile_unsettled_deposits":
+        from services.settlement_helper import count_unsettled_external_deposits
+        count = await count_unsettled_external_deposits(db)
     elif op_type == "purge_failed_transactions":
         count = await db.scalar(select(func.count(models.Transaction.id)).where(models.Transaction.status.in_(["failed", "cancelled"]))) or 0
     return {"success": True, "operation": op_type, "affected_count": count, "processed": count}
@@ -4461,16 +4471,31 @@ async def execute_bulk_admin_operation(
             db.add(u)
             affected += 1
     elif op_type == "release_held_transactions":
-        # Only release non-AML pending items (never auto-clear AML flagged/blocked holds)
+        # Only release non-AML pending items and NEVER auto-clear unverified external gateway/check deposits
+        from services.settlement_helper import settle_transaction_atomic
         flagged_ids_res = await db.execute(select(models.FlaggedTransaction.transaction_id).where(models.FlaggedTransaction.status == "pending"))
         flagged_ids = {row[0] for row in flagged_ids_res.all() if row[0] is not None}
-        res = await db.execute(select(models.Transaction).where(models.Transaction.status == "pending"))
+        res = await db.execute(
+            select(models.Transaction).where(
+                models.Transaction.status == "pending",
+                ~models.Transaction.transaction_type.in_(["external_deposit", "mobile_deposit"]),
+            )
+        )
         for t in res.scalars().all():
             if t.id in flagged_ids:
                 continue
-            t.status = "completed"
-            db.add(t)
-            affected += 1
+            outcome = await settle_transaction_atomic(db, t.id, decision="approve", admin_id=current_admin.id)
+            if outcome.get("updated"):
+                affected += 1
+    elif op_type == "reconcile_unsettled_deposits":
+        from services.settlement_helper import reconcile_unsettled_external_deposits
+        target_uid = payload.get("user_id") if isinstance(payload, dict) else None
+        rec = await reconcile_unsettled_external_deposits(
+            db,
+            admin_id=current_admin.id,
+            user_id=int(target_uid) if target_uid is not None else None,
+        )
+        affected = int(rec.get("reconciled_count", 0))
     elif op_type == "purge_failed_transactions":
         # Archive failed/cancelled records without destroying financial ledger rows
         res = await db.execute(select(models.Transaction).where(models.Transaction.status.in_(["failed", "cancelled"])))
@@ -4723,7 +4748,7 @@ async def approve_loan_application(
 
     try:
 
-        result = await db.execute(select(models.Loan).filter(models.Loan.id == loan_id))
+        result = await db.execute(select(models.Loan).filter(models.Loan.id == loan_id).with_for_update())
 
         loan = result.scalar_one_or_none()
 
@@ -5018,42 +5043,90 @@ async def activate_approved_loan(
 
 
         disbursed_account_number = None
-        if loan.user_id and float(loan.amount or 0) > 0:
-            from decimal import Decimal
-            acct_res = await db.execute(
-                select(models.Account)
-                .filter(models.Account.owner_id == loan.user_id)
-                .order_by(models.Account.id.asc())
+        existing_disb = await db.execute(
+            select(models.Transaction.id).where(
+                models.Transaction.user_id == loan.user_id,
+                models.Transaction.transaction_type == "loan_disbursement",
+                models.Transaction.reference_number.like(f"LOAN-DISB-{loan.id}-%"),
             )
+        )
+        already_disbursed = existing_disb.scalar_one_or_none() is not None
+
+        if loan.user_id and float(loan.amount or 0) > 0 and not already_disbursed:
+
+            from decimal import Decimal
+
+            acct_res = await db.execute(
+
+                select(models.Account)
+
+                .filter(models.Account.owner_id == loan.user_id)
+
+                .order_by(models.Account.id.asc())
+
+                .with_for_update()
+
+            )
+
             acct = acct_res.scalars().first()
+
             if acct:
-                disb_amt = Decimal(str(loan.amount or 0))
-                acct.balance = Decimal(str(acct.balance or 0)) + disb_amt
+
+                disb_amt = Decimal(str(round(float(loan.amount or 0), 2)))
+
+                acct.balance = Decimal(str(round(float(acct.balance or 0) + float(disb_amt), 2)))
+
                 disbursed_account_number = acct.account_number
+
                 db.add(acct)
 
                 tx = models.Transaction(
+
                     user_id=loan.user_id,
+
                     account_id=acct.id,
-                    amount=float(disb_amt),
+
+                    amount=disb_amt,
+
                     transaction_type="loan_disbursement",
+
+                    direction="credit",
+
                     status="completed",
+
                     description=f"Loan #{loan.id} disbursement ({loan.loan_type or 'personal'})",
+
                     reference_number=f"LOAN-DISB-{loan.id}-{int(datetime.now(timezone.utc).timestamp())}",
+
                 )
+
                 db.add(tx)
+
                 await db.flush()
 
                 db.add(models.Ledger(
+
                     user_id=loan.user_id,
+
                     entry_type="credit",
+
                     amount=disb_amt,
+
                     transaction_id=tx.id,
+
+                    source_user_id=1,
+
+                    destination_user_id=loan.user_id,
+
                     description=f"Loan #{loan.id} disbursement ({loan.loan_type or 'personal'})",
+
+                    reference_number=tx.reference_number,
+
                     status="posted",
+
+                    posted_at=datetime.utcnow(),
+
                 ))
-
-
 
             db.add(models.Notification(
 

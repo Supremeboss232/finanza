@@ -11,6 +11,7 @@ import io
 
 from deps import SessionDep, get_current_admin_user
 from models import Transaction, TransactionDispute, ReturnProcessing, User as DBUser
+from services.settlement_helper import is_credit_transaction, reconcile_unsettled_external_deposits, count_unsettled_external_deposits
 
 
 admin_transactions_router = APIRouter(
@@ -93,7 +94,7 @@ async def list_transactions(
                 "status": txn.status or "completed",
                 "type": txn.transaction_type or "transfer",
                 "transaction_type": txn.transaction_type or "transfer",
-                "direction": getattr(txn, "direction", None) or "debit",
+                "direction": "credit" if is_credit_transaction(txn) else "debit",
                 "description": txn.description or "",
                 "reference_number": txn.reference_number or f"TXN-{txn.id}",
                 "timestamp": txn.created_at.isoformat() if txn.created_at else None,
@@ -348,3 +349,21 @@ async def get_transaction_returns(
             "data": [],
             "total": 0
         }
+
+
+@admin_transactions_router.get("/unsettled-deposits-count")
+async def get_unsettled_deposits_count(db_session: SessionDep):
+    """Count completed external_deposit/mobile_deposit rows missing posted ledger credits."""
+    pending_count = await count_unsettled_external_deposits(db_session)
+    return {"success": True, "unsettled_count": pending_count}
+
+
+@admin_transactions_router.post("/reconcile-unsettled")
+async def reconcile_unsettled_deposits_endpoint(
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(get_current_admin_user),
+):
+    """Reconcile and credit any completed external deposits missing posted ledger credits."""
+    result = await reconcile_unsettled_external_deposits(db_session, admin_id=current_admin.id)
+    await db_session.commit()
+    return result

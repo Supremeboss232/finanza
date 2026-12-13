@@ -442,13 +442,20 @@ async def get_active_users(
 ) -> Dict[str, Any]:
     users_res = await session.execute(select(User).order_by(User.id.asc()).limit(page_size))
     users = users_res.scalars().all()
+    user_ids = [u.id for u in users]
+    bal_map = {}
+    if user_ids:
+        from models import Account
+        acc_res = await session.execute(select(Account).where(Account.owner_id.in_(user_ids)))
+        for acc in acc_res.scalars().all():
+            bal_map[acc.owner_id] = bal_map.get(acc.owner_id, 0.0) + float(acc.balance or 0)
     items = [
         {
             "user_id": str(u.id),
             "email": mask_pii(u.email),
             "kyc_status": u.kyc_status or "pending",
             "transactions": 1,
-            "volume": float(u.balance or 0),
+            "volume": round(bal_map.get(u.id, 0.0), 2),
             "created_at": u.created_at.isoformat() if u.created_at else None,
         }
         for u in users

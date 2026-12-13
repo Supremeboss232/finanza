@@ -119,23 +119,28 @@ class ScheduledAdjustmentExecutor:
         if not user:
             raise ValueError(f"User {adjustment.user_id} not found")
         
-        # Apply the balance adjustment
-        old_balance = user.balance or Decimal("0")
-        new_balance = old_balance + adjustment.amount
+        from models import Account
+        acct_res = await session.execute(
+            select(Account).where(Account.owner_id == user.id).order_by(Account.id.asc()).with_for_update()
+        )
+        account = acct_res.scalars().first()
+        if not account:
+            raise ValueError(f"Account for user {adjustment.user_id} not found")
+
+        old_balance = Decimal(str(account.balance or 0))
+        new_balance = old_balance + Decimal(str(adjustment.amount))
         
         if new_balance < 0:
             raise ValueError(f"Insufficient balance: {old_balance} + {adjustment.amount} = {new_balance}")
         
-        user.balance = new_balance
-        user.updated_at = now
+        account.balance = new_balance
+        session.add(account)
         
         # Create audit log entry
         audit = AuditLog(
             action_type="SCHEDULED_ADJUSTMENT_EXECUTED",
             admin_id=adjustment.created_by,
             user_id=adjustment.user_id,
-            resource_type="ScheduledAdjustment",
-            resource_id=str(adjustment.id),
             details=f"Amount: {adjustment.amount}, Reason: {adjustment.reason}, Old Balance: {old_balance}, New Balance: {new_balance}"
         )
         session.add(audit)

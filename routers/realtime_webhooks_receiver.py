@@ -74,6 +74,21 @@ async def get_db():
         yield session
 
 
+async def _bg_process_stripe(payload: Dict[str, Any]):
+    async with SessionLocal() as bg_db:
+        await PaymentWebhookProcessor.process_stripe_payment(bg_db, payload)
+
+
+async def _bg_process_paystack(payload: Dict[str, Any]):
+    async with SessionLocal() as bg_db:
+        await PaymentWebhookProcessor.process_paystack_payment(bg_db, payload)
+
+
+async def _bg_process_kyc(payload: Dict[str, Any], provider: str):
+    async with SessionLocal() as bg_db:
+        await KYCWebhookProcessor.process_kyc_approval(bg_db, payload, provider)
+
+
 # ==================== PAYMENT WEBHOOKS ====================
 
 @router.post("/payment/stripe")
@@ -112,10 +127,7 @@ async def webhook_stripe(
         
         if event_type == 'charge.succeeded':
             logger.info(f"Stripe charge succeeded: {event_data.get('id')}")
-            background_tasks.add_task(
-                PaymentWebhookProcessor.process_stripe_payment,
-                db, {'charge': event_data}
-            )
+            background_tasks.add_task(_bg_process_stripe, {'charge': event_data})
         
         elif event_type == 'charge.failed':
             logger.warning(f"Stripe charge failed: {event_data.get('id')}")
@@ -167,10 +179,7 @@ async def webhook_paystack(
         
         if event_type == 'charge.success':
             logger.info(f"Paystack charge succeeded: {event_data.get('reference')}")
-            background_tasks.add_task(
-                PaymentWebhookProcessor.process_paystack_payment,
-                db, event
-            )
+            background_tasks.add_task(_bg_process_paystack, event)
         
         elif event_type == 'charge.failure':
             logger.warning(f"Paystack charge failed: {event_data.get('reference')}")
@@ -228,10 +237,7 @@ async def webhook_kyc_approval(
         
         logger.info(f"KYC approval from {provider}: {event.get('user_id')}")
         
-        background_tasks.add_task(
-            KYCWebhookProcessor.process_kyc_approval,
-            db, event, provider
-        )
+        background_tasks.add_task(_bg_process_kyc, event, provider)
         
         return {"success": True, "user_id": event.get("user_id")}
     

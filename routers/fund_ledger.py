@@ -294,20 +294,15 @@ async def fund_user_transfer(
         transaction.status = "completed"
         db_session.add(transaction)
         
-        # ISSUE #4 FIX: Do NOT manually update account.balance
-        # Balance is now calculated from ledger (source of truth)
-        # Removed: account.balance = new_balance
-        
-        # 7. Update fund transfer record
+        account.balance = Decimal(str(round(float(account.balance or 0) + float(amount), 2)))
+        db_session.add(account)
+
+        # 7. Record fund transfer audit row using real FundTransfer columns
         fund_transfer = DBFundTransfer(
-            user_id=user_id,
-            amount=Decimal(str(amount)),
-            account_type=account_type,
-            fund_source=fund_source,
-            transaction_ref=transaction_ref,
-            notes=notes,
+            from_user_id=1,
+            to_user_id=user_id,
+            amount=Decimal(str(round(float(amount), 2))),
             status="completed",
-            type="fund"
         )
         db_session.add(fund_transfer)
         
@@ -459,25 +454,20 @@ async def bulk_fund_users(
                 
                 # Mark completed
                 transaction.status = "completed"
-                # ISSUE #4 FIX: Do NOT manually update account.balance
-                # Balance is now calculated from ledger (source of truth)
-                # Removed: account.balance = new_balance
-                
-                # Create fund transfer record
+                account.balance = Decimal(str(round(float(account.balance or 0) + float(amount), 2)))
+
+                # Create fund transfer record using real FundTransfer columns
                 fund_transfer = DBFundTransfer(
-                    user_id=user.id,
-                    amount=Decimal(str(amount)),
-                    account_type=account_type,
-                    fund_source=fund_source,
-                    notes=reason,
+                    from_user_id=1,
+                    to_user_id=user.id,
+                    amount=Decimal(str(round(float(amount), 2))),
                     status="completed",
-                    type="fund"
                 )
                 db_session.add(fund_transfer)
                 db_session.add(transaction)
                 db_session.add(account)
                 
-                transaction_ids.append(fund_transfer.transaction_id)
+                transaction_ids.append(transaction.id)
                 successful += 1
                 
             except Exception as e:

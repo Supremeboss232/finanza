@@ -154,7 +154,10 @@
         <div class="dashboard-section">
             <div class="d-flex justify-content-between align-items-center mb-4">
                 <h5><i class="fas fa-list"></i> Recent Transactions</h5>
-                <div class="d-flex gap-2">
+                <div class="d-flex gap-2 flex-wrap">
+                    <button class="btn btn-warning btn-sm fw-semibold" id="reconcileDepositsBtn" onclick="reconcileUnsettledDeposits()">
+                        <i class="fas fa-scale-balanced"></i> Reconcile Unsettled Deposits <span class="badge bg-dark ms-1" id="unsettledDepositsBadge">0</span>
+                    </button>
                     <button class="btn btn-primary btn-sm" onclick="openModal('createTransactionModal')">
                         <i class="fas fa-plus"></i> New Transaction
                     </button>
@@ -709,7 +712,7 @@
                 
                 let url = '/api/v1/transactions?limit=100';
                 if (statusFilter) url += '&status=' + statusFilter;
-                if (typeFilter) url += '&type=' + typeFilter;
+                if (typeFilter) url += '&transaction_type=' + encodeURIComponent(typeFilter);
                 if (directionFilter) url += '&direction=' + directionFilter;
                 if (startDate) url += '&start_date=' + startDate;
                 if (endDate) url += '&end_date=' + endDate;
@@ -1156,9 +1159,33 @@
             } catch(e) { alert('Error exporting: ' + e.message); }
         }
 
+        async function refreshUnsettledDepositsCount() {
+            try {
+                const res = await fetchAPI('/api/v1/transactions/unsettled-deposits-count');
+                const badge = document.getElementById('unsettledDepositsBadge');
+                if (badge && res && typeof res.unsettled_count === 'number') {
+                    badge.textContent = String(res.unsettled_count);
+                }
+            } catch (_) {}
+        }
+
+        async function reconcileUnsettledDeposits() {
+            if (!confirm('Credit and reconcile all completed external deposits that are missing posted ledger credits?')) return;
+            try {
+                const res = await fetchAPI('/api/v1/transactions/reconcile-unsettled', { method: 'POST' });
+                const cnt = (res && res.reconciled_count) || 0;
+                const amt = (res && res.total_credited) || 0;
+                alert(`Reconciled ${cnt} unsettled deposit(s), crediting ${formatCurrency(amt)} to user account(s).`);
+                await Promise.all([loadTransactions(), refreshSystemReserve(), refreshUnsettledDepositsCount()]);
+            } catch (e) {
+                alert('Error reconciling deposits: ' + e.message);
+            }
+        }
+
         // Load on startup
         document.addEventListener('DOMContentLoaded', function() {
             refreshSystemReserve();
+            refreshUnsettledDepositsCount();
             setInterval(refreshSystemReserve, 60000); // Refresh every minute
         });
     </script>

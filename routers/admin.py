@@ -2454,25 +2454,54 @@ async def approve_deposit_admin(
     db_session: SessionDep
 ):
     """Approve a pending deposit."""
+    from decimal import Decimal
     result = await db_session.execute(
-        select(DBDeposit).filter(DBDeposit.id == deposit_id)
+        select(DBDeposit).filter(DBDeposit.id == deposit_id).with_for_update()
     )
     deposit = result.scalar_one_or_none()
     if not deposit:
         raise HTTPException(status_code=404, detail="Deposit not found")
     
-    if deposit.status != "pending":
+    if deposit.status not in ("pending", "pending_payment"):
         raise HTTPException(status_code=400, detail="Only pending deposits can be approved")
     
-    deposit.status = "completed"
-    
-    # Update user balance
-    user_result = await db_session.execute(
-        select(DBUser).filter(DBUser.id == deposit.user_id)
+    dep_amt = Decimal(str(round(float(deposit.amount or 0), 2)))
+    deposit.status = "active" if (getattr(deposit, "term_months", 0) or 0) > 0 else "completed"
+    deposit.current_balance = dep_amt
+    db_session.add(deposit)
+
+    acc_res = await db_session.execute(
+        select(DBAccount).filter(DBAccount.owner_id == deposit.user_id).order_by(DBAccount.id.asc()).with_for_update()
     )
-    user = user_result.scalar_one_or_none()
-    if user:
-        user.balance = (user.balance or 0) + deposit.amount
+    acct = acc_res.scalars().first()
+    if acct and dep_amt > 0:
+        acct.balance = Decimal(str(round(float(acct.balance or 0) + float(dep_amt), 2)))
+        db_session.add(acct)
+        ref_num = f"DEP-ADM-{deposit.id}-{int(datetime.utcnow().timestamp())}"
+        tx = DBTransaction(
+            user_id=deposit.user_id,
+            account_id=acct.id,
+            amount=dep_amt,
+            transaction_type="deposit",
+            direction="credit",
+            status="completed",
+            description=f"Approved Deposit #{deposit.id}",
+            reference_number=ref_num,
+        )
+        db_session.add(tx)
+        await db_session.flush()
+        db_session.add(DBLedger(
+            user_id=deposit.user_id,
+            entry_type="credit",
+            amount=dep_amt,
+            transaction_id=tx.id,
+            source_user_id=1,
+            destination_user_id=deposit.user_id,
+            description=tx.description,
+            reference_number=ref_num,
+            status="posted",
+            posted_at=datetime.utcnow(),
+        ))
     
     await db_session.commit()
     

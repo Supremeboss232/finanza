@@ -10,6 +10,7 @@ from typing import List, Dict, Any, Optional
 from decimal import Decimal
 from datetime import datetime, timedelta
 from deps import get_db, SessionDep, get_current_user, get_current_admin_user
+from models import User, AuditLog
 import logging
 import time
 

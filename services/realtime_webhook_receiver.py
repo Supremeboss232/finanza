@@ -479,5 +479,3 @@ class SESEventsProcessor:
             return {"success": False, "error": str(e)}
 
 
-# Import at module level
-from sqlalchemy import select

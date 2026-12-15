@@ -783,9 +783,9 @@
                 const fallbackAdmin = {
                     user_id: 1,
                     email: localStorage.getItem('user_email') || 'admin@finanza.com',
-                    admin_role: localStorage.getItem('admin_role') || 'SUPER_ADMIN',
+                    admin_role: localStorage.getItem('admin_role') || 'SUPPORT',
                     is_superadmin: true,
-                    permissions: ['*']
+                    permissions: []
                 };
                 if (!token || token === 'cookie-session' || token.split('.').length !== 3) {
                     return fallbackAdmin;
@@ -802,9 +802,9 @@
                     return {
                         user_id: decoded.user_id || decoded.sub || 1,
                         email: decoded.email || fallbackAdmin.email,
-                        admin_role: decoded.admin_role || localStorage.getItem('admin_role') || 'SUPER_ADMIN',
+                        admin_role: decoded.admin_role || localStorage.getItem('admin_role') || 'SUPPORT',
                         is_superadmin: true,
-                        permissions: decoded.permissions || ['*']
+                        permissions: decoded.permissions || []
                     };
                 } catch (e) {
                     return fallbackAdmin;
@@ -1021,9 +1021,9 @@
                     api.adminInfo = {
                         user_id: ev.detail.id || 1,
                         email: ev.detail.email || 'admin@finanza.com',
-                        admin_role: ev.detail.admin_role || 'SUPER_ADMIN',
+                        admin_role: ev.detail.admin_role || 'SUPPORT',
                         is_superadmin: ev.detail.admin_role === 'SUPER_ADMIN',
-                        permissions: ev.detail.permissions || ['*']
+                        permissions: ev.detail.permissions || []
                     };
                     applyRoleBasedVisibility();
                 }
@@ -1887,7 +1887,7 @@
             document.getElementById('editUserId').value = u.id;
             document.getElementById('editUserName').value = u.full_name || '';
             document.getElementById('editUserEmail').value = u.email || '';
-            document.getElementById('editUserAccountType').value = u.account_type || 'Checking';
+            document.getElementById('editUserAccountType').value = (u.account_type || 'checking').toLowerCase();
             document.getElementById('editUserKycStatus').value = u.kyc_status || 'not_started';
             document.getElementById('editUserActive').value = u.is_active ? 'true' : 'false';
             document.getElementById('editUserFrozen').value = u.is_frozen ? 'true' : 'false';

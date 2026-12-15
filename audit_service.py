@@ -1,23 +1,69 @@
 """
-Audit Logging Service - Immutable audit trail for regulatory compliance
+Audit Logging Service - Persistent audit trail for regulatory compliance.
+Supports both AsyncSession and synchronous SQLAlchemy Session callers.
 """
 
-from datetime import datetime
-from typing import Optional, Dict, Any
-from sqlalchemy.orm import Session
-from models import User, Account, Transaction, Loan
+from datetime import datetime, date
+from typing import Optional, Dict, Any, List
 import json
 import logging
+
+from sqlalchemy import select, func, or_
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from models import User, Account, Transaction, AuditLog, Settlement
 
 log = logging.getLogger(__name__)
 
 
+async def _exec(db: Any, stmt: Any):
+    if isinstance(db, AsyncSession):
+        return await db.execute(stmt)
+    return db.execute(stmt)
+
+
+async def _commit(db: Any) -> None:
+    if isinstance(db, AsyncSession):
+        await db.commit()
+    else:
+        db.commit()
+
+
+async def _rollback(db: Any) -> None:
+    if isinstance(db, AsyncSession):
+        await db.rollback()
+    else:
+        db.rollback()
+
+
+async def _flush(db: Any) -> None:
+    if isinstance(db, AsyncSession):
+        await db.flush()
+    else:
+        db.flush()
+
+
 class AuditService:
-    """Immutable audit logging service"""
-    
+    """Persistent audit logging service backed by the AuditLog table."""
+
+    @staticmethod
+    async def _resolve_actor_id(db: Any, preferred_user_id: Optional[int]) -> Optional[int]:
+        if preferred_user_id:
+            res = await _exec(db, select(User.id).where(User.id == preferred_user_id).limit(1))
+            uid = res.scalar_one_or_none()
+            if uid is not None:
+                return int(uid)
+        res = await _exec(db, select(User.id).where(User.is_admin == True).order_by(User.id.asc()).limit(1))
+        admin_uid = res.scalar_one_or_none()
+        if admin_uid is not None:
+            return int(admin_uid)
+        res_any = await _exec(db, select(User.id).order_by(User.id.asc()).limit(1))
+        any_uid = res_any.scalar_one_or_none()
+        return int(any_uid) if any_uid is not None else None
+
     @staticmethod
     async def log_action(
-        db: Session,
+        db: Any,
         action: str,
         entity_type: str,
         entity_id: int,
@@ -28,54 +74,56 @@ class AuditService:
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
         api_endpoint: Optional[str] = None,
-        status_code: Optional[int] = None
+        status_code: Optional[int] = None,
     ) -> bool:
-        """
-        Log audit event (immutable append-only)
-        
-        Actions: create, read, update, delete, approve, reject, settle, block
-        Entity types: user, account, transaction, loan, deposit, card, kyc
-        """
+        """Persist an immutable audit log record to `audit_logs`."""
         try:
-            # Note: In a real system, you'd use a dedicated AuditLog model
-            # For now we're logging, but we need to add proper immutable storage
-            
-            audit_entry = {
-                "timestamp": datetime.utcnow().isoformat(),
-                "action": action,
+            payload = {
                 "entity_type": entity_type,
                 "entity_id": entity_id,
-                "user_id": user_id,
                 "old_value": old_value,
                 "new_value": new_value,
-                "reason": reason,
                 "ip_address": ip_address,
                 "user_agent": user_agent,
                 "api_endpoint": api_endpoint,
-                "status_code": status_code
+                "status_code": status_code,
             }
-            
-            # Log to application logs
-            log.info(f"AUDIT: {json.dumps(audit_entry)}")
-            
-            # In production: Write to immutable audit table
-            # Could also write to: S3, WORM (Write-Once-Read-Many) storage, blockchain, etc.
-            
+            log.info(f"AUDIT: {action} {entity_type}:{entity_id}")
+
+            actor_id = await AuditService._resolve_actor_id(db, user_id)
+            if actor_id is None:
+                return True
+
+            entry = AuditLog(
+                admin_id=actor_id,
+                user_id=entity_id if entity_type == "user" else user_id,
+                account_id=entity_id if entity_type == "account" else None,
+                action_type=action,
+                reason=reason,
+                details=json.dumps(payload, default=str),
+                status="success" if (status_code is None or status_code < 400) else "failed",
+                status_message=api_endpoint,
+            )
+            db.add(entry)
+            await _commit(db)
             return True
         except Exception as e:
-            log.error(f"Error logging audit: {str(e)}")
+            log.error(f"Error logging audit: {e}")
+            try:
+                await _rollback(db)
+            except Exception:
+                pass
             return False
-    
+
     @staticmethod
     async def log_user_action(
-        db: Session,
+        db: Any,
         action: str,
         target_user_id: int,
         current_user_id: Optional[int] = None,
         change_details: Optional[Dict] = None,
-        reason: Optional[str] = None
+        reason: Optional[str] = None,
     ) -> bool:
-        """Log user-related actions"""
         return await AuditService.log_action(
             db,
             action=action,
@@ -83,43 +131,47 @@ class AuditService:
             entity_id=target_user_id,
             user_id=current_user_id,
             new_value=change_details,
-            reason=reason
+            reason=reason,
         )
-    
+
     @staticmethod
     async def log_account_action(
-        db: Session,
+        db: Any,
         action: str,
         account_id: int,
         old_balance: Optional[float] = None,
         new_balance: Optional[float] = None,
         user_id: Optional[int] = None,
-        reason: Optional[str] = None
+        reason: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
     ) -> bool:
-        """Log account-related actions"""
+        merged: Dict[str, Any] = {}
+        if new_balance is not None:
+            merged["balance"] = new_balance
+        if details:
+            merged.update(details)
         return await AuditService.log_action(
             db,
             action=action,
             entity_type="account",
             entity_id=account_id,
             user_id=user_id,
-            old_value={"balance": old_balance},
-            new_value={"balance": new_balance},
-            reason=reason
+            old_value={"balance": old_balance} if old_balance is not None else None,
+            new_value=merged or None,
+            reason=reason,
         )
-    
+
     @staticmethod
     async def log_transaction_action(
-        db: Session,
+        db: Any,
         action: str,
         transaction_id: int,
         old_status: Optional[str] = None,
         new_status: Optional[str] = None,
         amount: Optional[float] = None,
         user_id: Optional[int] = None,
-        reason: Optional[str] = None
+        reason: Optional[str] = None,
     ) -> bool:
-        """Log transaction-related actions"""
         return await AuditService.log_action(
             db,
             action=action,
@@ -128,21 +180,20 @@ class AuditService:
             user_id=user_id,
             old_value={"status": old_status},
             new_value={"status": new_status, "amount": amount},
-            reason=reason
+            reason=reason,
         )
-    
+
     @staticmethod
     async def log_loan_action(
-        db: Session,
+        db: Any,
         action: str,
         loan_id: int,
         old_status: Optional[str] = None,
         new_status: Optional[str] = None,
         amount: Optional[float] = None,
         user_id: Optional[int] = None,
-        reason: Optional[str] = None
+        reason: Optional[str] = None,
     ) -> bool:
-        """Log loan-related actions"""
         return await AuditService.log_action(
             db,
             action=action,
@@ -151,172 +202,197 @@ class AuditService:
             user_id=user_id,
             old_value={"status": old_status},
             new_value={"status": new_status, "amount": amount},
-            reason=reason
+            reason=reason,
         )
-    
+
     @staticmethod
-    async def log_kyc_action(
-        db: Session,
-        action: str,
+    async def log_data_access(
+        db: Any,
         user_id: int,
-        old_status: Optional[str] = None,
-        new_status: Optional[str] = None,
-        reason: Optional[str] = None
+        entity_type: str,
+        entity_id: int,
+        fields_accessed: List[str],
+        ip_address: Optional[str] = None,
     ) -> bool:
-        """Log KYC-related actions"""
         return await AuditService.log_action(
             db,
-            action=action,
-            entity_type="kyc",
-            entity_id=user_id,
+            action="read",
+            entity_type=entity_type,
+            entity_id=entity_id,
             user_id=user_id,
-            old_value={"status": old_status},
-            new_value={"status": new_status},
-            reason=reason
+            new_value={"fields": fields_accessed},
+            ip_address=ip_address,
+            reason="Sensitive data access",
         )
-    
+
     @staticmethod
-    async def log_authentication(
-        db: Session,
+    async def log_auth_event(
+        db: Any,
         user_id: int,
-        action: str,  # login, logout, failed_login, password_reset, 2fa_enable
+        event_type: str,
+        success: bool,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
-        success: bool = True
     ) -> bool:
-        """Log authentication events"""
         return await AuditService.log_action(
             db,
-            action=f"auth_{action}",
+            action=event_type,
             entity_type="user",
             entity_id=user_id,
             user_id=user_id,
             new_value={"success": success},
             ip_address=ip_address,
-            user_agent=user_agent
+            user_agent=user_agent,
+            status_code=200 if success else 401,
         )
-    
+
     @staticmethod
     async def log_settlement(
-        db: Session,
+        db: Any,
         transaction_id: int,
         old_status: str,
         new_status: str,
         settlement_rail: str,
-        settlement_time: Optional[datetime] = None
+        settlement_time: Optional[datetime] = None,
     ) -> bool:
-        """Log settlement-related actions"""
         return await AuditService.log_action(
             db,
             action="settle",
             entity_type="transaction",
             entity_id=transaction_id,
             old_value={"status": old_status},
-            new_value={"status": new_status, "rail": settlement_rail, "time": settlement_time.isoformat() if settlement_time else None},
-            reason=f"Settlement via {settlement_rail}"
+            new_value={
+                "status": new_status,
+                "rail": settlement_rail,
+                "time": settlement_time.isoformat() if settlement_time else None,
+            },
+            reason=f"Settlement via {settlement_rail}",
         )
-    
+
     @staticmethod
     async def log_compliance_action(
-        db: Session,
+        db: Any,
         action: str,
         user_id: int,
-        compliance_type: str,  # sanctions, kyc, aml, fraud, sar
+        compliance_type: str,
         details: Optional[Dict] = None,
-        outcome: Optional[str] = None
+        outcome: Optional[str] = None,
     ) -> bool:
-        """Log compliance-related actions"""
         return await AuditService.log_action(
             db,
             action=f"compliance_{action}",
             entity_type=compliance_type,
             entity_id=user_id,
             user_id=user_id,
-            new_value={"outcome": outcome, **details} if details else {"outcome": outcome}
+            new_value={"outcome": outcome, **details} if details else {"outcome": outcome},
         )
-    
+
     @staticmethod
     async def get_audit_trail(
-        db: Session,
+        db: Any,
         entity_type: str,
         entity_id: int,
-        limit: int = 100
-    ) -> Dict:
-        """
-        Retrieve audit trail for entity
-        
-        In production, this would query the immutable audit table
-        """
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        """Retrieve persisted audit trail entries from `audit_logs`."""
         try:
-            # This is a placeholder - would query AuditLog table in production
-            log.info(f"Retrieved audit trail for {entity_type} {entity_id}")
+            stmt = select(AuditLog)
+            if entity_type == "account":
+                stmt = stmt.where(AuditLog.account_id == entity_id)
+            elif entity_type == "user":
+                stmt = stmt.where(or_(AuditLog.user_id == entity_id, AuditLog.admin_id == entity_id))
+            else:
+                stmt = stmt.where(AuditLog.details.contains(f'"entity_type": "{entity_type}"'))
+            stmt = stmt.order_by(AuditLog.created_at.desc()).limit(limit)
+            res = await _exec(db, stmt)
+            rows = res.scalars().all()
+            entries = []
+            for r in rows:
+                parsed_details = None
+                if r.details:
+                    try:
+                        parsed_details = json.loads(r.details)
+                    except Exception:
+                        parsed_details = r.details
+                entries.append({
+                    "id": r.id,
+                    "admin_id": r.admin_id,
+                    "user_id": r.user_id,
+                    "account_id": r.account_id,
+                    "action": r.action_type,
+                    "reason": r.reason,
+                    "details": parsed_details,
+                    "status": r.status,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                })
             return {
                 "success": True,
                 "entity_type": entity_type,
                 "entity_id": entity_id,
-                "entries": []  # Would contain audit entries
+                "entries": entries,
             }
         except Exception as e:
-            log.error(f"Error retrieving audit trail: {str(e)}")
+            log.error(f"Error retrieving audit trail: {e}")
             return {"success": False, "error": str(e)}
 
 
 class ReconciliationService:
-    """Daily/periodic reconciliation of settlement and accounting"""
-    
+    """Daily/periodic reconciliation of settlement and accounting."""
+
     @staticmethod
-    async def daily_reconciliation(db: Session) -> Dict:
-        """Perform daily reconciliation of settled transactions"""
+    async def _calc_account_tx_balance(db: Any, account_id: int) -> float:
+        cred_res = await _exec(
+            db,
+            select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+                Transaction.account_id == account_id,
+                Transaction.direction == "credit",
+                Transaction.status == "completed",
+            ),
+        )
+        deb_res = await _exec(
+            db,
+            select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+                Transaction.account_id == account_id,
+                Transaction.direction == "debit",
+                Transaction.status == "completed",
+            ),
+        )
+        return float(cred_res.scalar() or 0) - float(deb_res.scalar() or 0)
+
+    @staticmethod
+    async def daily_reconciliation(db: Any) -> Dict[str, Any]:
+        """Perform daily reconciliation of settled transactions and account balances."""
         try:
-            from sqlalchemy import func
-            from models import Settlement
-            from datetime import date
-            
             today = date.today()
-            
-            # Get all settled transactions today
-            settled_txns = db.query(Settlement).filter(
-                Settlement.status == "settled",
-                Settlement.settlement_date == today
-            ).all()
-            
-            if not settled_txns:
-                return {
-                    "success": True,
-                    "reconciliation_date": today.isoformat(),
-                    "message": "No transactions to reconcile"
-                }
-            
-            # Calculate totals
-            total_settled = sum(
-                db.query(Transaction).filter(Transaction.id == s.transaction_id).first().amount
-                for s in settled_txns if db.query(Transaction).filter(Transaction.id == s.transaction_id).first()
+            settled_res = await _exec(
+                db,
+                select(Settlement).where(Settlement.status == "settled"),
             )
-            
-            # Verify account balances
+            settled_txns = [
+                s for s in settled_res.scalars().all()
+                if s.settled_at and s.settled_at.date() == today
+            ]
+
+            total_settled = 0.0
+            for s in settled_txns:
+                tx_res = await _exec(db, select(Transaction).where(Transaction.id == s.transaction_id))
+                tx = tx_res.scalar_one_or_none()
+                if tx:
+                    total_settled += float(tx.amount or 0)
+
             discrepancies = []
-            accounts = db.query(Account).all()
-            for account in accounts:
-                # Calculate balance from transactions
-                from sqlalchemy import func
-                calculated_balance = db.query(func.sum(Transaction.amount)).filter(
-                    Transaction.receiver_account_id == account.id,
-                    Transaction.status == "completed"
-                ).scalar() or 0
-                
-                calculated_balance -= db.query(func.sum(Transaction.amount)).filter(
-                    Transaction.sender_account_id == account.id,
-                    Transaction.status == "completed"
-                ).scalar() or 0
-                
-                if abs(calculated_balance - account.balance) > 0.01:
+            acc_res = await _exec(db, select(Account).where(Account.status != "closed"))
+            for account in acc_res.scalars().all():
+                calculated_balance = await ReconciliationService._calc_account_tx_balance(db, account.id)
+                stored_balance = float(account.balance or 0)
+                if abs(calculated_balance - stored_balance) > 0.01:
                     discrepancies.append({
                         "account_id": account.id,
-                        "stored_balance": account.balance,
+                        "stored_balance": stored_balance,
                         "calculated_balance": calculated_balance,
-                        "difference": calculated_balance - account.balance
+                        "difference": round(calculated_balance - stored_balance, 2),
                     })
-            
+
             await AuditService.log_action(
                 db,
                 action="reconcile",
@@ -326,55 +402,43 @@ class ReconciliationService:
                     "date": today.isoformat(),
                     "total_settled": total_settled,
                     "transaction_count": len(settled_txns),
-                    "discrepancies": len(discrepancies)
-                }
+                    "discrepancies": len(discrepancies),
+                },
             )
-            
-            log.info(f"Daily reconciliation: {len(settled_txns)} transactions, {len(discrepancies)} discrepancies")
-            
+
             return {
                 "success": True,
                 "reconciliation_date": today.isoformat(),
                 "transactions_reconciled": len(settled_txns),
                 "total_amount": total_settled,
                 "discrepancies": discrepancies,
-                "status": "success" if not discrepancies else "warning"
+                "status": "success" if not discrepancies else "warning",
             }
         except Exception as e:
-            log.error(f"Error in daily reconciliation: {str(e)}")
+            log.error(f"Error in daily reconciliation: {e}")
             return {"success": False, "error": str(e)}
-    
+
     @staticmethod
-    async def verify_balances(db: Session, account_id: int) -> Dict:
-        """Verify account balance integrity"""
+    async def verify_balances(db: Any, account_id: int) -> Dict[str, Any]:
+        """Verify account balance integrity against completed transactions."""
         try:
-            from sqlalchemy import func
-            
-            account = db.query(Account).filter(Account.id == account_id).first()
+            acc_res = await _exec(db, select(Account).where(Account.id == account_id))
+            account = acc_res.scalar_one_or_none()
             if not account:
                 return {"success": False, "error": "Account not found"}
-            
-            # Calculate balance from transaction ledger
-            calculated = db.query(func.sum(Transaction.amount)).filter(
-                Transaction.receiver_account_id == account_id,
-                Transaction.status == "completed"
-            ).scalar() or 0
-            
-            calculated -= db.query(func.sum(Transaction.amount)).filter(
-                Transaction.sender_account_id == account_id,
-                Transaction.status == "completed"
-            ).scalar() or 0
-            
-            difference = calculated - account.balance
-            
+
+            calculated = await ReconciliationService._calc_account_tx_balance(db, account_id)
+            stored = float(account.balance or 0)
+            difference = round(calculated - stored, 2)
+
             return {
                 "success": True,
                 "account_id": account_id,
-                "stored_balance": account.balance,
+                "stored_balance": stored,
                 "calculated_balance": calculated,
                 "difference": difference,
-                "in_balance": abs(difference) < 0.01
+                "in_balance": abs(difference) < 0.01,
             }
         except Exception as e:
-            log.error(f"Error verifying balance: {str(e)}")
+            log.error(f"Error verifying balance: {e}")
             return {"success": False, "error": str(e)}

@@ -3257,13 +3257,28 @@ async def approve_resolution(
                         tx.status = "completed"
                         db.add(tx)
                         if tx.recipient_user_id and tx.recipient_user_id != tx.user_id:
-                            rec_acc_res = await db.execute(
-                                select(Account)
-                                .where(Account.owner_id == tx.recipient_user_id)
-                                .order_by(Account.id.asc())
-                                .with_for_update()
-                            )
-                            rec_acc = rec_acc_res.scalars().first()
+                            import re as _re
+                            dest_match = _re.search(r"\[dest_account_id=(\d+)\]", getattr(ft, "reason", "") or "")
+                            rec_acc = None
+                            if dest_match:
+                                rec_acc_res = await db.execute(
+                                    select(Account)
+                                    .where(
+                                        Account.id == int(dest_match.group(1)),
+                                        Account.owner_id == tx.recipient_user_id,
+                                        Account.status != "closed",
+                                    )
+                                    .with_for_update()
+                                )
+                                rec_acc = rec_acc_res.scalars().first()
+                            if rec_acc is None:
+                                rec_acc_res = await db.execute(
+                                    select(Account)
+                                    .where(Account.owner_id == tx.recipient_user_id, Account.status != "closed")
+                                    .order_by(Account.id.asc())
+                                    .with_for_update()
+                                )
+                                rec_acc = rec_acc_res.scalars().first()
                             if rec_acc:
                                 raw_amt = float(tx.amount or 0)
                                 is_intl = "international" in (tx.transaction_type or "").lower()

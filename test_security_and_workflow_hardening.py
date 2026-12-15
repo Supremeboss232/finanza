@@ -40,6 +40,12 @@ def test_robots_and_manifest_hardened():
 
 
 def test_hardening_end_to_end():
+    import asyncio as _aio
+    from database import engine as _db_engine
+    try:
+        _aio.run(_db_engine.dispose())
+    except Exception:
+        pass
     if os.path.exists("/tmp/finanza_hardening_test.db"):
         os.remove("/tmp/finanza_hardening_test.db")
 
@@ -507,8 +513,14 @@ def test_live_audit_fixes_and_idor_hardening():
         assert len(ws_other.sent) == 0, "Unrelated customer received someone else's transfer event!"
     asyncio.run(_check_ws_scope())
 
-    if os.path.exists("/tmp/finanza_live_audit_test.db"):
-        os.remove("/tmp/finanza_live_audit_test.db")
+    import asyncio as _aio
+    from database import engine as _db_engine
+    try:
+        _aio.run(_db_engine.dispose())
+    except Exception:
+        pass
+    if os.path.exists("/tmp/finanza_hardening_test.db"):
+        os.remove("/tmp/finanza_hardening_test.db")
     get_rate_limiter().requests.clear()
 
     with TestClient(main_mod.app, raise_server_exceptions=False) as client:
@@ -706,12 +718,12 @@ def test_live_audit_fixes_and_idor_hardening():
             ).status_code == 400
 
         assert client.post(
-            "/api/user/accounts/open",
+            "/api/user/accounts",
             headers=eve_hdrs,
             json={"account_type": "savings", "currency": "USD", "initial_deposit": -250},
         ).status_code == 400
         assert client.post(
-            "/api/user/accounts/open",
+            "/api/user/accounts",
             headers=eve_hdrs,
             json={"account_type": "savings", "currency": "USD", "initial_deposit": "NaN"},
         ).status_code == 400

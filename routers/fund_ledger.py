@@ -24,6 +24,7 @@ import json
 import uuid
 
 from deps import get_current_admin_user, SessionDep
+from rbac import require_permission
 from models import (
     User as DBUser,
     Transaction as DBTransaction,
@@ -181,7 +182,7 @@ async def validate_fund_source(db_session: SessionDep, fund_source: str):
 async def fund_user_transfer(
     payload: FundTransferRequest,
     db_session: SessionDep,
-    current_user: PydanticUser = Depends(get_current_admin_user)
+    current_user: PydanticUser = Depends(require_permission("balance:adjust"))
 ):
     """
     Fund a single user account using double-entry accounting.
@@ -204,7 +205,7 @@ async def fund_user_transfer(
     try:
         user_id = payload.user_id
         amount = float(payload.amount)
-        account_type = payload.account_type
+        account_type = (payload.account_type or "checking").strip().lower()
         fund_source = payload.fund_source
         transaction_ref = payload.transaction_ref or str(uuid.uuid4())[:12].upper()
         notes = payload.notes
@@ -231,11 +232,12 @@ async def fund_user_transfer(
             select(DBAccount).where(
                 and_(
                     DBAccount.owner_id == user_id,
-                    DBAccount.account_type == account_type
+                    DBAccount.account_type == account_type,
+                    DBAccount.status != "closed"
                 )
-            )
+            ).order_by(DBAccount.id.asc())
         )
-        account = result.scalar_one_or_none()
+        account = result.scalars().first()
         
         if not account:
             # Generate unique account number
@@ -366,13 +368,14 @@ async def fund_user_transfer(
 @fund_router.post("/bulk")
 async def bulk_fund_users(
     payload: BulkFundRequest,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin: PydanticUser = Depends(require_permission("balance:adjust")),
 ):
     """Fund multiple users at once using ledger"""
     try:
         users = payload.users
         amount = float(payload.amount)
-        account_type = payload.account_type
+        account_type = (payload.account_type or "checking").strip().lower()
         fund_source = payload.fund_source
         reason = payload.reason
         send_notification = payload.send_notification
@@ -408,11 +411,12 @@ async def bulk_fund_users(
                     select(DBAccount).where(
                         and_(
                             DBAccount.owner_id == user.id,
-                            DBAccount.account_type == account_type
+                            DBAccount.account_type == account_type,
+                            DBAccount.status != "closed"
                         )
-                    )
+                    ).order_by(DBAccount.id.asc())
                 )
-                account = result.scalar_one_or_none()
+                account = result.scalars().first()
                 
                 if not account:
                     import time
@@ -514,7 +518,7 @@ async def bulk_fund_users(
 
 
 @fund_router.get("/reconciliation")
-async def get_reconciliation_status(db_session: SessionDep):
+async def get_reconciliation_status(db_session: SessionDep, current_admin: PydanticUser = Depends(require_permission("balance:reconcile"))):
     """Get current ledger reconciliation status"""
     try:
         reconciliation = await LedgerService.reconcile_ledger(db_session)

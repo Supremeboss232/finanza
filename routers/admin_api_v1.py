@@ -84,50 +84,31 @@ _LAST_BACKUP_INFO: Dict[str, Any] = {
 async def get_current_admin_info(
     current_user: CurrentAdminUserDep
 ):
-    """
-    Get current admin user information and permissions.
-    Used by admin_settings.html and admin_reporting.html to verify admin status and RBAC scopes.
-    """
-    all_scopes = [
-        "*",
-        "reporting:view",
-        "reporting:write",
-        "settings:read",
-        "settings:write",
-        "settings:api_management",
-        "audit:read",
-        "audit:view",
-        "audit:export",
-        "backup:read",
-        "backup:write",
-        "backup:manage",
-        "admin:view",
-        "admin:create",
-        "admin:manage",
-        "users:view",
-        "kyc:review",
-        "ledger:adjust",
-    ]
-    role = getattr(current_user, "admin_role", None) or "SUPER_ADMIN"
+    """Get current admin user information and real RBAC permissions."""
+    from rbac import resolve_admin_role, get_effective_permissions, has_permission
+
+    role = resolve_admin_role(current_user)
+    effective_perms = get_effective_permissions(current_user)
+    is_super = role == "SUPER_ADMIN"
     return {
         "success": True,
         "id": current_user.id,
         "user_id": current_user.id,
         "email": current_user.email,
         "full_name": current_user.full_name,
-        "is_admin": True,
-        "is_superadmin": True,
+        "is_admin": bool(getattr(current_user, "is_admin", False)),
+        "is_superadmin": is_super,
         "role": role,
         "admin_role": role,
-        "scopes": all_scopes,
+        "scopes": effective_perms,
         "permissions": {
-            "settings_management": True,
-            "api_key_rotation": True,
-            "backup_management": True,
-            "audit_log_access": True,
-            "user_management": True,
-            "reporting_view": True,
-            "reporting_write": True,
+            "settings_management": has_permission(current_user, "system:config") or has_permission(current_user, "settings:write"),
+            "api_key_rotation": has_permission(current_user, "settings:api_management") or has_permission(current_user, "system:config"),
+            "backup_management": has_permission(current_user, "backup:manage") or has_permission(current_user, "system:config"),
+            "audit_log_access": has_permission(current_user, "audit:view"),
+            "user_management": has_permission(current_user, "users:edit"),
+            "reporting_view": has_permission(current_user, "reports:view"),
+            "reporting_write": has_permission(current_user, "reports:generate"),
         },
         "last_login": current_user.last_login.isoformat() if hasattr(current_user, "last_login") and current_user.last_login else None,
         "created_at": current_user.created_at.isoformat() if current_user.created_at else None,

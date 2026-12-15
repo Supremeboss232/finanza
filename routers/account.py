@@ -1,34 +1,76 @@
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status
-import os
+from io import BytesIO
+import json
 from pathlib import Path
-from deps import CurrentUserDep
+import uuid
+
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from PIL import Image, UnidentifiedImageError
+from sqlalchemy import select
+
+from deps import CurrentUserDep, SessionDep
+from models import UserSettings
 
 router = APIRouter(prefix="/api/v1/account", tags=["account"])
 
 UPLOAD_DIR = Path("static") / "uploads" / "profile_pics"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+MAX_AVATAR_BYTES = 5 * 1024 * 1024
+ALLOWED_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
 
 
 @router.post("/upload-profile-picture")
-async def upload_profile_picture(current_user: CurrentUserDep, file: UploadFile = File(...)):
-    """Accepts a multipart form file and saves it to `static/uploads/profile_pics`.
-
-    Returns the public URL for the uploaded image.
-    """
-    if not file.filename:
+async def upload_profile_picture(
+    current_user: CurrentUserDep,
+    db_session: SessionDep,
+    file: UploadFile = File(...),
+):
+    """Validate uploaded profile image via Pillow, save safely, and persist URL in UserSettings."""
+    if not file or not file.filename:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded")
 
-    # sanitize filename (simple approach)
-    filename = f"{current_user.id}_{os.path.basename(file.filename)}"
-    save_path = UPLOAD_DIR / filename
+    contents = await file.read()
+    if not contents or len(contents) > MAX_AVATAR_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Image must be non-empty and under 5 MB",
+        )
 
     try:
-        contents = await file.read()
-        with open(save_path, "wb") as f:
-            f.write(contents)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        with Image.open(BytesIO(contents)) as img:
+            img.verify()
+        with Image.open(BytesIO(contents)) as img2:
+            fmt = (img2.format or "").upper()
+    except (UnidentifiedImageError, Exception):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid image file. Allowed formats: JPEG, PNG, WEBP, GIF",
+        )
 
+    ext = ALLOWED_FORMATS.get(fmt)
+    if not ext:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image format. Allowed: JPEG, PNG, WEBP, GIF",
+        )
+
+    filename = f"{current_user.id}_{uuid.uuid4().hex[:12]}.{ext}"
+    save_path = UPLOAD_DIR / filename
+    save_path.write_bytes(contents)
     public_url = f"/static/uploads/profile_pics/{filename}"
-    # NOTE: Persisting this URL to the user's DB record is optional and not implemented here.
-    return {"url": public_url}
+
+    res = await db_session.execute(
+        select(UserSettings).where(UserSettings.user_id == current_user.id)
+    )
+    settings_row = res.scalar_one_or_none()
+    if settings_row is None:
+        settings_row = UserSettings(user_id=current_user.id)
+        db_session.add(settings_row)
+    try:
+        prefs = json.loads(settings_row.preferences) if settings_row.preferences else {}
+    except Exception:
+        prefs = {}
+    prefs["avatar_url"] = public_url
+    settings_row.preferences = json.dumps(prefs)
+    await db_session.commit()
+
+    return {"success": True, "url": public_url, "picture_url": public_url}

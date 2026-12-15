@@ -243,7 +243,7 @@ function normalizeAdminPath(path) {
 window.FinanzaAdminRBAC = {
     getActualRole: function () {
         return (window.__finanzaAdminUser && window.__finanzaAdminUser.admin_role) ||
-               localStorage.getItem('admin_role') || 'SUPER_ADMIN';
+               localStorage.getItem('admin_role') || 'SUPPORT';
     },
     getPreviewRole: function () {
         return sessionStorage.getItem('finanza_preview_role') || null;
@@ -278,7 +278,7 @@ window.FinanzaAdminRBAC = {
             if (Array.isArray(stored)) return stored;
         } catch (e) {}
         const role = this.getRole();
-        return (matrix[role] && matrix[role].permissions) || ['*'];
+        return (matrix[role] && matrix[role].permissions) || [];
     },
     hasPermission: function (perm) {
         const role = this.getRole();
@@ -298,7 +298,7 @@ window.FinanzaAdminRBAC = {
         return matrix[r] || matrix.ADMIN;
     },
     canAccessPage: function (pagePath, roleOverride) {
-        const role = (roleOverride || this.getRole() || 'SUPER_ADMIN').toUpperCase();
+        const role = (roleOverride || this.getRole() || 'SUPPORT').toUpperCase();
         if (role === 'SUPER_ADMIN') return true;
         const canonical = normalizeAdminPath(pagePath || window.location.pathname);
         if (['/user/admin/dashboard', '/user/admin/profile', '/user/admin/mfa_setup'].includes(canonical)) {

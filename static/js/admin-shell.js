@@ -150,7 +150,7 @@ window.navigateTo = window.navigateTo || function (url) {
     window.openAdminRolesMatrixModal = function () {
         let modal = document.getElementById("finanzaAdminRolesModal");
         const matrix = (window.FinanzaAdminRBAC && window.FinanzaAdminRBAC.getRoleMatrix()) || window.DEFAULT_ROLE_MATRIX || {};
-        const currentRole = (window.FinanzaAdminRBAC && window.FinanzaAdminRBAC.getRole()) || localStorage.getItem("admin_role") || "SUPER_ADMIN";
+        const currentRole = (window.FinanzaAdminRBAC && window.FinanzaAdminRBAC.getRole()) || localStorage.getItem("admin_role") || "SUPPORT";
         const actualRole = (window.FinanzaAdminRBAC && window.FinanzaAdminRBAC.getActualRole()) || currentRole;
         const isPreview = Boolean(window.FinanzaAdminRBAC && window.FinanzaAdminRBAC.getPreviewRole());
 
@@ -329,7 +329,7 @@ window.navigateTo = window.navigateTo || function (url) {
         });
 
         const isActive = (paths) => paths.some(p => normalizePath(p) === currentPath) ? "active" : "";
-        const initialRole = (window.FinanzaAdminRBAC && window.FinanzaAdminRBAC.getRole()) || localStorage.getItem("admin_role") || "SUPER_ADMIN";
+        const initialRole = (window.FinanzaAdminRBAC && window.FinanzaAdminRBAC.getRole()) || localStorage.getItem("admin_role") || "SUPPORT";
 
         const nav = document.createElement("nav");
         nav.id = "finanzaUnifiedAdminNav";

@@ -31,7 +31,8 @@ from typing import List, Optional, Dict
 from decimal import Decimal
 import logging
 
-from deps import get_current_admin_user, SessionDep
+from deps import get_current_admin_user, SessionDep, revoke_all_user_sessions
+from rbac import require_permission, resolve_admin_role
 from schemas import User as PydanticUser
 from models import (
     User as DBUser,
@@ -806,7 +807,7 @@ async def suspend_user(
     user_id: int,
     request_data: dict,
     db_session: SessionDep,
-    current_admin: PydanticUser = Depends(get_current_admin_user)
+    current_admin: PydanticUser = Depends(require_permission("users:suspend"))
 ):
     """
     Suspend a user account.
@@ -827,14 +828,20 @@ async def suspend_user(
         user = user_result.scalar_one_or_none()
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
+        if user_id == current_admin.id:
+            raise HTTPException(status_code=400, detail="Cannot suspend your own account")
+        if resolve_admin_role(user) == "SUPER_ADMIN" and resolve_admin_role(current_admin) != "SUPER_ADMIN":
+            raise HTTPException(status_code=403, detail="Only SUPER_ADMIN can suspend a SUPER_ADMIN")
 
         # Parse request
         reason = request_data.get("reason", "Admin suspension")
         note = request_data.get("note", "")
         duration_days = request_data.get("duration_days", 0)
 
-        # Suspend user (set is_active to False)
+        # Suspend user and revoke sessions
         user.is_active = False
+        user.is_suspended = True
+        await revoke_all_user_sessions(db_session, user_id)
         await db_session.flush()
 
         # Create audit log
@@ -872,7 +879,7 @@ async def freeze_account(
     user_id: int,
     request_data: dict,
     db_session: SessionDep,
-    current_admin: PydanticUser = Depends(get_current_admin_user)
+    current_admin: PydanticUser = Depends(require_permission("users:freeze"))
 ):
     """
     Freeze all accounts for a user.
@@ -899,9 +906,14 @@ async def freeze_account(
         note = request_data.get("note", "")
         duration_days = request_data.get("duration_days", 0)
 
-        # Get all user accounts
+        if user_id == current_admin.id:
+            raise HTTPException(status_code=400, detail="Cannot freeze your own account")
+        if resolve_admin_role(user) == "SUPER_ADMIN" and resolve_admin_role(current_admin) != "SUPER_ADMIN":
+            raise HTTPException(status_code=403, detail="Only SUPER_ADMIN can freeze a SUPER_ADMIN")
+
+        # Get all active/non-closed user accounts
         accounts_result = await db_session.execute(
-            select(DBAccount).where(DBAccount.owner_id == user_id)
+            select(DBAccount).where(DBAccount.owner_id == user_id, DBAccount.status != "closed")
         )
         accounts = accounts_result.scalars().all()
 

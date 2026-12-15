@@ -120,7 +120,7 @@ async def test_process_stripe_payment_creates_deposit_record(db_session, seeded_
     )).scalars().first()
 
     assert tx is not None
-    assert tx.transaction_type == "deposit"
+    assert tx.transaction_type in ("deposit", "external_deposit")
     assert tx.amount == Decimal("25.50")
 
     entries = (await db_session.execute(

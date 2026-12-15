@@ -1672,6 +1672,21 @@ class ExchangeRateHistory(Base):
     timestamp = Column(DateTime, default=datetime.utcnow, index=True)
 
 
+
+
+class SystemSetting(Base):
+    """Persistent key-value configuration and operational state store."""
+    __tablename__ = "system_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    key = Column(String(255), unique=True, nullable=False, index=True)
+    value = Column(Text, nullable=True)
+    is_secret = Column(Boolean, default=False, nullable=False)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 # Ensure all priority_3 models are registered on Base
 try:
     import models_priority_3  # noqa: F401

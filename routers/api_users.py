@@ -1430,14 +1430,31 @@ async def upload_profile_picture(
     current_user: User = Depends(get_current_user),
     file: Optional[UploadFile] = File(None),
 ):
-    """Upload user's profile picture and persist URL in UserSettings."""
+    """Upload user's profile picture (validated via Pillow) and persist URL in UserSettings."""
+    import io
+    import uuid
+    from PIL import Image, UnidentifiedImageError
+
     upload_dir = _Path("static") / "uploads" / "profile_pics"
     upload_dir.mkdir(parents=True, exist_ok=True)
 
     if file and file.filename:
-        safe_name = f"user_{current_user.id}_{os.path.basename(file.filename)}"
-        save_path = upload_dir / safe_name
         contents = await file.read()
+        if not contents or len(contents) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Image must be non-empty and under 5 MB")
+        try:
+            with Image.open(io.BytesIO(contents)) as img:
+                img.verify()
+            with Image.open(io.BytesIO(contents)) as img2:
+                fmt = (img2.format or "").upper()
+        except (UnidentifiedImageError, Exception):
+            raise HTTPException(status_code=400, detail="Invalid image file")
+        ext_map = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
+        ext = ext_map.get(fmt)
+        if not ext:
+            raise HTTPException(status_code=400, detail="Unsupported image format")
+        safe_name = f"user_{current_user.id}_{uuid.uuid4().hex[:12]}.{ext}"
+        save_path = upload_dir / safe_name
         save_path.write_bytes(contents)
         public_url = f"/static/uploads/profile_pics/{safe_name}"
     else:
@@ -1807,7 +1824,10 @@ async def execute_user_transfer(
                 user_id=current_user.id,
                 status="pending",
                 risk_level="high" if amount >= 25000.0 else "medium",
-                reason=f"High-value {transfer_type} (${amount:,.2f}) flagged for CTR/AML compliance review",
+                reason=(
+                    f"High-value {transfer_type} (${amount:,.2f}) flagged for CTR/AML compliance review"
+                    + (f" [dest_account_id={internal_recipient_account.id}]" if internal_recipient_account else "")
+                ),
             ))
         except Exception:
             pass

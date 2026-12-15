@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 
 from deps import CurrentAdminUserDep, get_current_admin_user, SessionDep, validate_password_length
+from rbac import require_permission, resolve_admin_role, has_permission
 from models import User as DBUser, Transaction as DBTransaction, FormSubmission as DBFormSubmission
 from models import Card as DBCard, Deposit as DBDeposit, Loan as DBLoan, Investment as DBInvestment, Account as DBAccount, Ledger as DBLedger, AccountHold, CreditScore
 from models import KYCSubmission, KYCInfo
@@ -344,12 +345,21 @@ async def read_all_form_submissions_admin(
 # Add more admin-specific routes for updates, deletions, etc.
 # For example, to change a user's admin status
 @admin_router.put("/users/{user_id}/set_admin", response_model=PydanticUser)
-async def set_user_admin_status(user_id: int, is_admin: bool, db_session: SessionDep):
+async def set_user_admin_status(
+    user_id: int,
+    is_admin: bool,
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(require_permission("admin:manage")),
+):
     from sqlalchemy import select
+    if user_id == current_admin.id and not is_admin:
+        raise HTTPException(status_code=400, detail="Cannot revoke your own admin status")
     db_user = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user_to_update = db_user.scalar_one_or_none()
     if not user_to_update:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if resolve_admin_role(user_to_update) == "SUPER_ADMIN" and resolve_admin_role(current_admin) != "SUPER_ADMIN":
+        raise HTTPException(status_code=403, detail="Only SUPER_ADMIN can modify a SUPER_ADMIN account")
     user_to_update.is_admin = is_admin
     await db_session.commit()
     await db_session.refresh(user_to_update)
@@ -361,19 +371,38 @@ async def set_user_admin_status(user_id: int, is_admin: bool, db_session: Sessio
 
 
 @admin_router.put("/users/{user_id}")
-async def update_user_admin(user_id: int, payload: dict, db_session: SessionDep):
+async def update_user_admin(
+    user_id: int,
+    payload: dict,
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(require_permission("users:edit")),
+):
     """Update user fields (admin-only). Payload is a dict of updatable fields."""
     from sqlalchemy import select
     db_user = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user_to_update = db_user.scalar_one_or_none()
     if not user_to_update:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    target_is_super = resolve_admin_role(user_to_update) == "SUPER_ADMIN"
+    actor_is_super = resolve_admin_role(current_admin) == "SUPER_ADMIN"
+    if target_is_super and not actor_is_super:
+        raise HTTPException(status_code=403, detail="Only SUPER_ADMIN can edit a SUPER_ADMIN account")
+    priv_fields = {"is_admin", "admin_role", "custom_permissions"}
+    if any(k in payload for k in priv_fields):
+        if not has_permission(current_admin, "admin:manage"):
+            raise HTTPException(status_code=403, detail="admin:manage permission required to modify admin roles")
+        if user_id == current_admin.id:
+            raise HTTPException(status_code=400, detail="Cannot modify your own admin role or privileges")
+    if user_id == current_admin.id and payload.get("is_active") is False:
+        raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
     allowed = {
         "full_name", "email", "is_active", "is_admin", "is_frozen", "is_suspended",
         "kyc_status", "account_number", "account_type", "admin_role", "address", "region"
     }
     for k, v in payload.items():
         if k in allowed and v is not None:
+            if k == "account_type":
+                v = str(v).strip().lower()
             setattr(user_to_update, k, v)
     if "is_active" in payload:
         user_to_update.is_suspended = not bool(payload["is_active"])
@@ -381,14 +410,18 @@ async def update_user_admin(user_id: int, payload: dict, db_session: SessionDep)
             from deps import revoke_all_user_sessions
             await revoke_all_user_sessions(db_session, user_id)
     if "account_type" in payload and payload["account_type"]:
-        acc_res = await db_session.execute(select(DBAccount).where(DBAccount.owner_id == user_id))
+        acc_res = await db_session.execute(
+            select(DBAccount).where(DBAccount.owner_id == user_id, DBAccount.status != "closed").order_by(DBAccount.id.asc())
+        )
         primary_acc = acc_res.scalars().first()
         if primary_acc:
             primary_acc.account_type = str(payload["account_type"]).strip().lower()
             db_session.add(primary_acc)
     if "is_frozen" in payload or ("is_active" in payload and not bool(payload["is_active"])):
         should_freeze = bool(payload["is_frozen"]) if "is_frozen" in payload else True
-        acc_res = await db_session.execute(select(DBAccount).where(DBAccount.owner_id == user_id))
+        acc_res = await db_session.execute(
+            select(DBAccount).where(DBAccount.owner_id == user_id, DBAccount.status != "closed")
+        )
         for acc in acc_res.scalars().all():
             acc.status = "frozen" if should_freeze else "active"
             db_session.add(acc)
@@ -421,7 +454,11 @@ async def update_user_admin(user_id: int, payload: dict, db_session: SessionDep)
 
 
 @admin_router.delete("/users/{user_id}")
-async def delete_user_admin(user_id: int, db_session: SessionDep):
+async def delete_user_admin(
+    user_id: int,
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(require_permission("users:delete")),
+):
     from sqlalchemy import select, delete, or_
     from models import (
         UserSettings as DBUserSettings,
@@ -446,8 +483,15 @@ async def delete_user_admin(user_id: int, db_session: SessionDep):
     user_to_delete = db_user.scalar_one_or_none()
     if not user_to_delete:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    if user_to_delete.admin_role == "SUPER_ADMIN":
+    if user_id == current_admin.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete your own admin account")
+    if resolve_admin_role(user_to_delete) == "SUPER_ADMIN":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete SUPER_ADMIN account")
+    try:
+        from deps import revoke_all_user_sessions
+        await revoke_all_user_sessions(db_session, user_id)
+    except Exception:
+        pass
 
     try:
         # Clean up dependent records safely so foreign keys do not block deletion
@@ -645,20 +689,7 @@ async def get_credit_scores(
         )
         credit_scores = result.scalars().all()
 
-        # If CreditScore table is empty, auto-seed baseline scores for existing non-admin users
-        if not credit_scores and skip == 0:
-            users_res = await db_session.execute(select(DBUser).limit(50))
-            all_users = users_res.scalars().all()
-            for u in all_users:
-                base_score = 745 if u.kyc_status == "approved" else (685 if u.kyc_status == "pending" else 650)
-                cs_new = CreditScore(user_id=u.id, score=base_score)
-                db_session.add(cs_new)
-            if all_users:
-                await db_session.commit()
-                result = await db_session.execute(
-                    select(CreditScore).offset(skip).limit(limit).order_by(CreditScore.created_at.desc())
-                )
-                credit_scores = result.scalars().all()
+        # Return persisted CreditScore records only (never fabricate scores on GET)
 
         scores_list = []
         for cs in credit_scores:
@@ -733,33 +764,7 @@ async def get_device_fingerprints(
                 "last_active": dev.last_used.isoformat() if dev.last_used else None
             })
 
-        # Ensure every user has at least one tracked session record so admins can inspect/revoke sessions
-        users_res = await db_session.execute(select(DBUser).offset(skip).limit(limit))
-        for user in users_res.scalars().all():
-            if user.id not in seen_user_ids:
-                new_dev = DBDeviceFingerprint(
-                    user_id=user.id,
-                    device_id=f"FIN-{user.id:04d}-WEB",
-                    ip_address="197.210.54.171" if not user.is_admin else "127.0.0.1",
-                    user_agent="Mozilla/5.0 (Linux; Android 13; Mobile) Chrome/120.0" if not user.is_admin else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0",
-                )
-                db_session.add(new_dev)
-                await db_session.flush()
-                devices_list.append({
-                    "id": new_dev.id,
-                    "device_record_id": new_dev.id,
-                    "user_id": user.id,
-                    "user_email": user.email,
-                    "email": user.email,
-                    "device_id": new_dev.device_id,
-                    "device_type": "Android / Mobile" if not user.is_admin else "Desktop / Web",
-                    "ip_address": new_dev.ip_address,
-                    "browser_info": "Chrome Mobile" if not user.is_admin else "Chrome",
-                    "status": "active",
-                    "first_seen": user.created_at.isoformat() if user.created_at else None,
-                    "last_active": (user.updated_at or user.created_at).isoformat() if (user.updated_at or user.created_at) else None
-                })
-        await db_session.commit()
+        # Return real recorded DeviceFingerprint rows only (never fabricate devices/IPs on GET)
 
         return {"success": True, "data": devices_list, "total": len(devices_list)}
     except Exception as e:
@@ -881,7 +886,8 @@ async def get_kyc_submission(submission_id: int, db_session: SessionDep):
 async def admin_approve_kyc(
     submission_id: int,
     db_session: SessionDep,
-    payload: Optional[dict] = Body(default=None)
+    payload: Optional[dict] = Body(default=None),
+    current_admin: DBUser = Depends(require_permission("kyc:approve")),
 ):
     from admin_service import admin_service
     try:
@@ -908,7 +914,8 @@ async def admin_reject_kyc(
     submission_id: int,
     db_session: SessionDep,
     reason: Optional[str] = None,
-    payload: Optional[dict] = Body(default=None)
+    payload: Optional[dict] = Body(default=None),
+    current_admin: DBUser = Depends(require_permission("kyc:reject")),
 ):
     from admin_service import admin_service
     try:
@@ -1317,23 +1324,26 @@ async def admin_delete_user_investment(
 async def admin_fund_user(
     user_id: int,
     payload: FundUserRequest,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(require_permission("balance:adjust")),
 ):
-    """Fund a user's account (admin operation)."""
+    """Fund a user's active account (admin operation)."""
+    import secrets as _secrets
     db_user = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user = db_user.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
+
     amount = payload.amount
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be positive")
-    
-    # Get or create user's account
+
     db_account = await db_session.execute(
-        select(DBAccount).filter(DBAccount.owner_id == user_id)
+        select(DBAccount)
+        .filter(DBAccount.owner_id == user_id, DBAccount.status != "closed")
+        .order_by(DBAccount.is_admin_account.asc(), DBAccount.id.asc())
     )
-    account = db_account.scalar_one_or_none()
+    account = db_account.scalars().first()
     
     if not account:
         # Create account if it doesn't exist
@@ -1350,7 +1360,7 @@ async def admin_fund_user(
     account.balance = round(float(account.balance or 0) + float(amount), 2)
     db_session.add(account)
 
-    ref_no = payload.reference_number or f"ADMIN_FUND_{user_id}_{int(__import__('time').time())}"
+    ref_no = payload.reference_number or f"ADMIN_FUND_{user_id}_{_secrets.token_hex(4).upper()}"
     txn = DBTransaction(
         user_id=user_id,
         account_id=account.id,
@@ -1397,26 +1407,29 @@ async def admin_fund_user(
 async def admin_adjust_balance(
     user_id: int,
     payload: AdjustBalanceRequest,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(require_permission("balance:adjust")),
 ):
-    """Adjust a user's balance (credit or debit)."""
+    """Adjust a user's active account balance (credit or debit)."""
+    import secrets as _secrets
     db_user = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user = db_user.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
+
     amount = payload.amount
     adj_type = payload.operation_type
     reason = payload.description or "Balance adjustment"
-    
+
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be positive")
-    
-    # Get or create user's account
+
     db_account = await db_session.execute(
-        select(DBAccount).filter(DBAccount.owner_id == user_id)
+        select(DBAccount)
+        .filter(DBAccount.owner_id == user_id, DBAccount.status != "closed")
+        .order_by(DBAccount.is_admin_account.asc(), DBAccount.id.asc())
     )
-    account = db_account.scalar_one_or_none()
+    account = db_account.scalars().first()
     
     if not account:
         # Create account if it doesn't exist
@@ -1446,7 +1459,7 @@ async def admin_adjust_balance(
         account.balance = round(current_balance - float(amount), 2)
     db_session.add(account)
 
-    ref_no = f"ADMIN_ADJ_{user_id}_{int(__import__('time').time())}"
+    ref_no = f"ADMIN_ADJ_{user_id}_{_secrets.token_hex(4).upper()}"
     txn = DBTransaction(
         user_id=user_id,
         account_id=account.id,
@@ -1596,7 +1609,8 @@ async def get_kyc_submission_details(
 async def approve_kyc_submission_admin(
     submission_id: int,
     db_session: SessionDep,
-    payload: Optional[KYCApprovalRequest] = Body(default=None)
+    payload: Optional[KYCApprovalRequest] = Body(default=None),
+    current_admin: DBUser = Depends(require_permission("kyc:approve")),
 ):
     """Approve a KYC submission with optional notes."""
     from models import KYCSubmission as DBKYCSubmission
@@ -1638,7 +1652,8 @@ async def approve_kyc_submission_admin(
 async def reject_kyc_submission_admin(
     submission_id: int,
     db_session: SessionDep,
-    payload: Optional[KYCRejectionRequest] = Body(default=None)
+    payload: Optional[KYCRejectionRequest] = Body(default=None),
+    current_admin: DBUser = Depends(require_permission("kyc:reject")),
 ):
     """Reject a KYC submission with reason."""
     from models import KYCSubmission as DBKYCSubmission
@@ -1778,26 +1793,28 @@ async def get_admin_reports(db_session: SessionDep):
 @admin_router.get("/users/{user_id}/accounts")
 async def get_user_accounts(
     user_id: int,
-    db_session: SessionDep
+    db_session: SessionDep,
+    include_closed: bool = False,
 ):
-    """Get user accounts."""
-    # Get all accounts for the user
-    result = await db_session.execute(
-        select(DBAccount).filter(DBAccount.owner_id == user_id)
-    )
+    """Get active user accounts (optionally including closed accounts)."""
+    stmt = select(DBAccount).filter(DBAccount.owner_id == user_id)
+    if not include_closed:
+        stmt = stmt.filter(DBAccount.status != "closed")
+    stmt = stmt.order_by(DBAccount.id.asc())
+    result = await db_session.execute(stmt)
     accounts = result.scalars().all()
-    
     if not accounts:
         raise HTTPException(status_code=404, detail="No accounts found for user")
-    
+    first_id = accounts[0].id
     return [{
         "id": acc.id,
         "account_number": acc.account_number,
-        "account_type": acc.account_type,
-        "balance": acc.balance,
+        "account_type": (acc.account_type or "checking").lower(),
+        "balance": float(acc.balance or 0),
         "currency": acc.currency,
         "status": acc.status,
-        "created_at": acc.created_at
+        "is_primary": acc.id == first_id,
+        "created_at": acc.created_at,
     } for acc in accounts]
 
 
@@ -1805,49 +1822,51 @@ async def get_user_accounts(
 async def create_user_account(
     user_id: int,
     payload: CreateAccountRequest,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(require_permission("users:edit")),
 ):
-    """Create a new account for a user."""
-    result = await db_session.execute(
-        select(DBUser).filter(DBUser.id == user_id)
-    )
+    """Create an additional or primary account for a user with normalized account type."""
+    import secrets as _secrets
+    result = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
-    # Check if user already has an account
-    existing_account = await db_session.execute(
-        select(DBAccount).filter(DBAccount.owner_id == user_id)
+
+    normalized_type = (payload.account_type or "checking").strip().lower()
+    allowed_types = {"checking", "savings", "business", "investment", "money_market"}
+    if normalized_type not in allowed_types:
+        raise HTTPException(status_code=400, detail=f"Invalid account_type. Allowed: {sorted(allowed_types)}")
+    if float(payload.initial_balance or 0) < 0:
+        raise HTTPException(status_code=400, detail="Initial balance cannot be negative")
+
+    existing_res = await db_session.execute(
+        select(DBAccount).filter(DBAccount.owner_id == user_id, DBAccount.status != "closed")
     )
-    if existing_account.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="User already has an account")
-    
-    # Create new account
-    account_number = payload.account_number or f"ACC{user_id}_{int(__import__('time').time())}"
-    
-    # Update user's account_number if not set
+    is_first = len(existing_res.scalars().all()) == 0
+    account_number = payload.account_number or f"ACC{user_id}_{_secrets.token_hex(4).upper()}"
     if not user.account_number:
         user.account_number = account_number
-    
+
     new_account = DBAccount(
         owner_id=user_id,
         account_number=account_number,
+        account_type=normalized_type,
         balance=payload.initial_balance,
-        currency=payload.currency,
-        status="active"
+        currency=payload.currency or "USD",
+        status="active",
     )
     db_session.add(new_account)
-    
     await db_session.commit()
     await db_session.refresh(new_account)
-    
+
     return {
         "id": new_account.id,
         "account_number": new_account.account_number,
-        "balance": float(new_account.balance),
+        "balance": float(new_account.balance or 0),
         "currency": new_account.currency,
-        "account_type": payload.account_type,
-        "created_at": new_account.created_at
+        "account_type": new_account.account_type,
+        "is_primary": is_first,
+        "created_at": new_account.created_at,
     }
 
 
@@ -2047,7 +2066,8 @@ async def list_all_admins(
 @admin_router.post("/admins/{user_id}/promote")
 async def promote_user_to_admin(
     user_id: int,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(require_permission("admin:manage")),
 ):
     """Promote a user to admin status."""
     result = await db_session.execute(
@@ -2079,20 +2099,24 @@ async def promote_user_to_admin(
 @admin_router.post("/admins/{user_id}/demote")
 async def demote_admin_to_user(
     user_id: int,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(require_permission("admin:manage")),
 ):
     """Demote an admin to regular user status."""
+    if user_id == current_admin.id:
+        raise HTTPException(status_code=400, detail="Cannot demote your own admin account")
     result = await db_session.execute(
         select(DBUser).filter(DBUser.id == user_id)
     )
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
+    if resolve_admin_role(user) == "SUPER_ADMIN" and resolve_admin_role(current_admin) != "SUPER_ADMIN":
+        raise HTTPException(status_code=403, detail="Only SUPER_ADMIN can demote a SUPER_ADMIN")
     if not user.is_admin:
         raise HTTPException(status_code=400, detail="User is not an admin")
-    
     user.is_admin = False
+    user.admin_role = "STANDARD"
     await db_session.commit()
     await db_session.refresh(user)
     
@@ -2117,8 +2141,11 @@ async def suspend_user_account(
     user_id: int,
     db_session: SessionDep,
     payload: Optional[dict] = Body(default=None),
+    current_admin: DBUser = Depends(require_permission("users:suspend")),
 ):
-    """Suspend a user account (disable access)."""
+    """Suspend a user account and revoke active sessions."""
+    if user_id == current_admin.id:
+        raise HTTPException(status_code=400, detail="Cannot suspend your own account")
     body = payload or {}
     result = await db_session.execute(
         select(DBUser).filter(DBUser.id == user_id)
@@ -2126,6 +2153,8 @@ async def suspend_user_account(
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if resolve_admin_role(user) == "SUPER_ADMIN" and resolve_admin_role(current_admin) != "SUPER_ADMIN":
+        raise HTTPException(status_code=403, detail="Only SUPER_ADMIN can suspend a SUPER_ADMIN")
 
     reason = body.get("reason", "Admin suspension")
     note = body.get("note", "")
@@ -2134,10 +2163,15 @@ async def suspend_user_account(
     user.is_active = False
     user.is_suspended = True
     db_session.add(user)
+    try:
+        from deps import revoke_all_user_sessions
+        await revoke_all_user_sessions(db_session, user_id)
+    except Exception:
+        pass
 
     from models import AuditLog as DBAuditLog
     db_session.add(DBAuditLog(
-        admin_id=1,
+        admin_id=current_admin.id,
         user_id=user_id,
         action_type="USER_SUSPENDED",
         reason=reason,
@@ -2169,6 +2203,7 @@ async def activate_user_account(
     user_id: int,
     db_session: SessionDep,
     payload: Optional[dict] = Body(default=None),
+    current_admin: DBUser = Depends(require_permission("users:suspend")),
 ):
     """Activate (unsuspend) a suspended user account."""
     body = payload or {}
@@ -2186,7 +2221,7 @@ async def activate_user_account(
 
     from models import AuditLog as DBAuditLog
     db_session.add(DBAuditLog(
-        admin_id=1,
+        admin_id=current_admin.id,
         user_id=user_id,
         action_type="USER_ACTIVATED",
         reason=reason,
@@ -2217,13 +2252,18 @@ async def freeze_user_accounts_admin(
     user_id: int,
     db_session: SessionDep,
     payload: Optional[dict] = Body(default=None),
+    current_admin: DBUser = Depends(require_permission("users:freeze")),
 ):
-    """Freeze all accounts for a user and record an AccountHold."""
+    """Freeze all active accounts for a user and record an AccountHold."""
+    if user_id == current_admin.id:
+        raise HTTPException(status_code=400, detail="Cannot freeze your own account")
     body = payload or {}
     result = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if resolve_admin_role(user) == "SUPER_ADMIN" and resolve_admin_role(current_admin) != "SUPER_ADMIN":
+        raise HTTPException(status_code=403, detail="Only SUPER_ADMIN can freeze a SUPER_ADMIN")
 
     reason = body.get("reason", "Admin freeze")
     note = body.get("note", "")
@@ -2233,7 +2273,9 @@ async def freeze_user_accounts_admin(
     user.is_frozen = True
     db_session.add(user)
 
-    acc_res = await db_session.execute(select(DBAccount).where(DBAccount.owner_id == user_id))
+    acc_res = await db_session.execute(
+        select(DBAccount).where(DBAccount.owner_id == user_id, DBAccount.status != "closed")
+    )
     accounts = acc_res.scalars().all()
     if not accounts:
         new_acc = DBAccount(
@@ -2262,7 +2304,7 @@ async def freeze_user_accounts_admin(
 
     from models import AuditLog as DBAuditLog
     db_session.add(DBAuditLog(
-        admin_id=1,
+        admin_id=current_admin.id,
         user_id=user_id,
         action_type="ACCOUNT_FROZEN",
         reason=reason,
@@ -2286,8 +2328,9 @@ async def unfreeze_user_accounts_admin(
     user_id: int,
     db_session: SessionDep,
     payload: Optional[dict] = Body(default=None),
+    current_admin: DBUser = Depends(require_permission("users:freeze")),
 ):
-    """Unfreeze all accounts for a user and release active AccountHolds."""
+    """Unfreeze all frozen (non-closed) accounts for a user and release active AccountHolds."""
     body = payload or {}
     result = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user = result.scalar_one_or_none()
@@ -2298,7 +2341,9 @@ async def unfreeze_user_accounts_admin(
     user.is_frozen = False
     db_session.add(user)
 
-    acc_res = await db_session.execute(select(DBAccount).where(DBAccount.owner_id == user_id))
+    acc_res = await db_session.execute(
+        select(DBAccount).where(DBAccount.owner_id == user_id, DBAccount.status != "closed")
+    )
     accounts = acc_res.scalars().all()
     unfrozen_count = 0
     for acc in accounts:
@@ -2316,7 +2361,7 @@ async def unfreeze_user_accounts_admin(
 
     from models import AuditLog as DBAuditLog
     db_session.add(DBAuditLog(
-        admin_id=1,
+        admin_id=current_admin.id,
         user_id=user_id,
         action_type="ACCOUNT_UNFROZEN",
         reason=reason,
@@ -2362,7 +2407,9 @@ async def reset_user_password(
         user = result.scalar_one_or_none()
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        
+        if user.is_admin and resolve_admin_role(current_admin) != "SUPER_ADMIN":
+            raise HTTPException(status_code=403, detail="Only SUPER_ADMIN can reset an administrator password")
+
         # Get password and reason from payload
         new_password = payload.get("new_password")
         reason = payload.get("reason", "Admin initiated password reset")

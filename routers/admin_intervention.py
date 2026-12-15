@@ -22,6 +22,7 @@ from datetime import datetime
 import logging
 
 from deps import SessionDep, get_current_admin_user
+from rbac import require_permission
 from models import (
     User as DBUser,
     Account as DBAccount,
@@ -105,7 +106,7 @@ class AuditLogRequest(BaseModel):
 async def manual_balance_adjustment(
     request: ManualBalanceAdjustmentRequest,
     db_session: SessionDep,
-    current_admin = Depends(get_current_admin_user)
+    current_admin = Depends(require_permission("balance:adjust"))
 ):
     """
     Manually adjust user balance with audit trail.
@@ -174,7 +175,7 @@ async def manual_balance_adjustment(
 
         # Get or create user's primary account
         acc_res = await db_session.execute(
-            select(DBAccount).where(DBAccount.owner_id == request.user_id)
+            select(DBAccount).where(DBAccount.owner_id == request.user_id, DBAccount.status != "closed").order_by(DBAccount.id.asc())
         )
         account = acc_res.scalars().first()
         if not account:
@@ -284,7 +285,7 @@ async def manual_balance_adjustment(
 async def release_hold(
     request: ReleaseHoldRequest,
     db_session: SessionDep,
-    current_admin = Depends(get_current_admin_user)
+    current_admin = Depends(require_permission("users:freeze"))
 ):
     """Release a hold and restore account status if no other active holds remain"""
     try:
@@ -309,7 +310,7 @@ async def release_hold(
                     (AccountHold.account_id == account.id) & (AccountHold.released_at == None)
                 )
             )
-            if (rem_res.scalar() or 0) == 0:
+            if (rem_res.scalar() or 0) == 0 and account.status != "closed":
                 account.status = "active"
                 db_session.add(account)
                 user = await db_session.get(DBUser, account.owner_id)
@@ -357,7 +358,8 @@ async def release_hold(
 @router.post("/holds/extend")
 async def extend_hold(
     request: ExtendHoldRequest,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin = Depends(require_permission("users:freeze")),
 ):
     """Extend an existing hold"""
     try:
@@ -394,7 +396,8 @@ async def extend_hold(
 @router.post("/sessions/revoke")
 async def revoke_session(
     request: RevokeSessionRequest,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin = Depends(require_permission("users:suspend")),
 ):
     """Revoke a specific device session"""
     try:
@@ -659,7 +662,8 @@ async def global_search(
 @router.post("/bulk-email")
 async def bulk_email_users(
     request: BulkEmailRequest,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin = Depends(require_permission("users:bulk_actions"))
 ):
     """
     Send bulk email to users based on KYC status.
@@ -827,7 +831,7 @@ async def approve_kyc(
     user_id: int,
     request: ApproveKYCRequest,
     db_session: SessionDep,
-    current_admin = Depends(get_current_admin_user)
+    current_admin = Depends(require_permission("kyc:approve"))
 ):
     """
     Approve a user's KYC submission.
@@ -866,7 +870,7 @@ async def reject_kyc(
     user_id: int,
     request: RejectKYCRequest,
     db_session: SessionDep,
-    current_admin = Depends(get_current_admin_user)
+    current_admin = Depends(require_permission("kyc:reject"))
 ):
     """
     Reject a user's KYC submission.
@@ -907,7 +911,7 @@ async def reject_kyc(
 async def create_hold(
     request: CreateHoldRequest,
     db_session: SessionDep,
-    current_admin = Depends(get_current_admin_user)
+    current_admin = Depends(require_permission("users:freeze"))
 ):
     """
     Create a new account hold for a user.
@@ -925,7 +929,7 @@ async def create_hold(
             raise HTTPException(status_code=404, detail="User not found")
 
         accounts_result = await db_session.execute(
-            select(DBAccount).where(DBAccount.owner_id == request.user_id)
+            select(DBAccount).where(DBAccount.owner_id == request.user_id, DBAccount.status != "closed")
         )
         accounts = accounts_result.scalars().all()
         if not accounts:

@@ -29,7 +29,10 @@ class BalanceServiceLedger:
         """
         acc_result = await db.execute(
             select(func.coalesce(func.sum(DBAccount.balance), 0), func.count(DBAccount.id)).where(
-                DBAccount.owner_id == user_id
+                DBAccount.owner_id == user_id,
+                DBAccount.status != "closed",
+                DBAccount.is_system_account == False,
+                DBAccount.account_number != "SYS-RESERVE-0001",
             )
         )
         acc_row = acc_result.one()
@@ -59,7 +62,9 @@ class BalanceServiceLedger:
         debits = float(debits_result.scalar() or 0)
         ledger_balance = credits - debits
 
-        if acc_count > 0 and (acc_balance != 0 or ledger_balance == 0):
+        if acc_count == 0:
+            return 0.0
+        if acc_balance != 0 or ledger_balance == 0:
             return acc_balance
         return ledger_balance
 
@@ -70,14 +75,17 @@ class BalanceServiceLedger:
             select(DBAccount).where(DBAccount.id == account_id)
         )
         account = account_result.scalar_one_or_none()
-        if not account:
+        if not account or account.status == "closed":
             return 0.0
         if account.balance is not None and float(account.balance) != 0:
             return float(account.balance)
-        # Only fall back to user-level ledger balance if the user has a single account;
-        # for multi-account owners, a $0 account must not inherit another account's balance.
         acc_count_res = await db.execute(
-            select(func.count(DBAccount.id)).where(DBAccount.owner_id == account.owner_id)
+            select(func.count(DBAccount.id)).where(
+                DBAccount.owner_id == account.owner_id,
+                DBAccount.status != "closed",
+                DBAccount.is_system_account == False,
+                DBAccount.account_number != "SYS-RESERVE-0001",
+            )
         )
         if int(acc_count_res.scalar() or 0) > 1:
             return float(account.balance or 0)
@@ -153,7 +161,9 @@ class BalanceServiceLedger:
     @staticmethod
     async def get_all_user_balances(db: AsyncSession) -> Dict[int, float]:
         """Get balances for all users."""
-        result = await db.execute(select(DBUser.id))
+        result = await db.execute(
+            select(DBUser.id).where(DBUser.email != "system-reserve@finanza.local")
+        )
         user_ids = result.scalars().all()
 
         balances = {}
@@ -176,7 +186,11 @@ class BalanceServiceLedger:
         )
         ledger_deposits = float(result.scalar() or 0)
         acc_result = await db.execute(
-            select(func.coalesce(func.sum(DBAccount.balance), 0))
+            select(func.coalesce(func.sum(DBAccount.balance), 0)).where(
+                DBAccount.status != "closed",
+                DBAccount.is_system_account == False,
+                DBAccount.account_number != "SYS-RESERVE-0001",
+            )
         )
         acc_deposits = float(acc_result.scalar() or 0)
         return max(ledger_deposits, acc_deposits)

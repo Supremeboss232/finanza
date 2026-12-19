@@ -375,7 +375,7 @@ async def disable_2fa(
     }
 
 
-@router.get("/2fa/backup-codes")
+@router.post("/2fa/backup-codes")
 async def get_backup_codes(
     current_user: User = Depends(get_current_user),
     db_session: SessionDep = None,

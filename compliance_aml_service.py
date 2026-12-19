@@ -7,8 +7,7 @@ from typing import Dict, Optional, List
 from urllib.parse import quote
 from sqlalchemy.orm import Session
 from models import (
-    User, Transaction, TransactionMonitoring, SanctionsCheck, SAR,
-    KYCReverification
+    User, Transaction, TransactionMonitoring, SanctionsCheck, ComplianceReport, AuditLog
 )
 import httpx
 import logging
@@ -381,14 +380,12 @@ class SARFilingService:
             # Create SAR record
             filing_id = f"SAR{datetime.utcnow().strftime('%Y%m%d%H%M%S')}{user_id}"
             
-            sar = SAR(
-                filing_id=filing_id,
+            sar = AuditLog(
+                admin_id=1,
                 user_id=user_id,
-                transaction_ids=",".join(map(str, transaction_ids)),
-                suspicious_activity_description=description,
-                threshold_amount=threshold_amount,
-                filing_date=date.today(),
-                status="draft"
+                action_type="SAR_FILING",
+                reason=filing_id,
+                details=json.dumps({"filing_id": filing_id, "transaction_ids": transaction_ids, "description": description, "threshold_amount": threshold_amount, "status": "draft"}),
             )
             db.add(sar)
             db.flush()
@@ -432,36 +429,17 @@ class KYCReverificationService:
         try:
             from datetime import timedelta
             
-            reverif = db.query(KYCReverification).filter(
-                KYCReverification.user_id == user_id
-            ).first()
-            
-            if reverif:
-                reverif.reason = reason
-                reverif.next_reverification_date = (
-                    date.today() + timedelta(days=KYCReverificationService.REVERIFICATION_INTERVAL_DAYS)
-                )
-                reverif.status = "pending"
-            else:
-                reverif = KYCReverification(
-                    user_id=user_id,
-                    last_verified=date.today(),
-                    next_reverification_date=(
-                        date.today() + timedelta(days=KYCReverificationService.REVERIFICATION_INTERVAL_DAYS)
-                    ),
-                    reason=reason,
-                    status="pending"
-                )
-                db.add(reverif)
-            
+            next_date = date.today() + timedelta(days=KYCReverificationService.REVERIFICATION_INTERVAL_DAYS)
+            db.add(AuditLog(
+                admin_id=1,
+                user_id=user_id,
+                action_type="KYC_REVERIFICATION_SCHEDULED",
+                reason=reason,
+                details=json.dumps({"next_reverification": next_date.isoformat(), "reason": reason}),
+            ))
             db.commit()
             log.info(f"KYC re-verification scheduled for user {user_id}: {reason}")
-            
-            return {
-                "success": True,
-                "next_reverification": reverif.next_reverification_date.isoformat(),
-                "reason": reason
-            }
+            return {"success": True, "next_reverification": next_date.isoformat(), "reason": reason}
         except Exception as e:
             db.rollback()
             log.error(f"Error scheduling re-verification: {str(e)}")

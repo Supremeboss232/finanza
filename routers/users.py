@@ -148,7 +148,6 @@ async def get_user_deposits_total(current_user: CurrentUserDep, db_session: Sess
 
 
 @users_router.get("/me", response_model=PydanticUser)
-@users_router.get("/me/", response_model=PydanticUser)
 async def read_users_me(current_user: CurrentUserDep):
     return current_user
 
@@ -162,10 +161,10 @@ async def read_users_profile(current_user: CurrentUserDep, db_session: SessionDe
         "id": current_user.id,
         "email": current_user.email,
         "full_name": current_user.full_name or current_user.email,
-        "phone": getattr(current_user, "phone", None) or "+1 (555) 019-2834",
-        "address": getattr(current_user, "address", None) or "100 Financial Plaza, Suite 400",
-        "country": getattr(current_user, "country", None) or "United States",
-        "region": getattr(current_user, "region", None) or "NY",
+        "phone": getattr(current_user, "phone", None) or "",
+        "address": getattr(current_user, "address", None) or "",
+        "country": getattr(current_user, "country", None) or "",
+        "region": getattr(current_user, "region", None) or "",
         "account_number": getattr(current_user, "account_number", None) or f"ACC-{current_user.id:06d}",
         "account_type": getattr(current_user, "account_type", None) or ("admin" if current_user.is_admin else "checking"),
         "role": getattr(current_user, "admin_role", None) or ("SUPER_ADMIN" if current_user.is_admin else "USER"),

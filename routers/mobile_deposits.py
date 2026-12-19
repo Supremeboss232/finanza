@@ -56,6 +56,12 @@ async def add_deposit_image(
     db_session: SessionDep = None,
 ):
     """Upload front or back image of check."""
+    from models import MobileDeposit
+    deposit = await db_session.get(MobileDeposit, deposit_id)
+    if not deposit:
+        raise HTTPException(status_code=404, detail="Deposit not found")
+    if deposit.user_id != current_user.id and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Not authorized to modify this deposit")
     result = await MobileDepositsService.add_deposit_image(
         db=db_session,
         deposit_id=deposit_id,

@@ -286,7 +286,6 @@ LEGACY_ADMIN_PAGE_MAP = {
 
 @private_router.get("/superadmin/dashboard", tags=["Admin UI"])
 @private_router.get("/admin", tags=["Admin UI"])
-@private_router.get("/admin/", tags=["Admin UI"])
 @private_router.get("/admin/dashboard", tags=["Admin UI"])
 async def admin_dashboard(request: Request, current_user: User = Depends(get_current_admin_user)):
     if not current_user:

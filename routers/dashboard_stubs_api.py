@@ -860,7 +860,7 @@ async def create_ach_contact(data: dict = Body(default={}), db: Session = Depend
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.api_route("/api/v1/settlement/ach/audit-log", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/settlement/ach/audit-log", methods=["GET", "POST"])
 async def ach_audit_log(data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Log ACH audit event"""
     from datetime import datetime, timezone
@@ -1203,72 +1203,6 @@ async def loan_schedules(
         return {"success": True, "data": [], "total": 0, "limit": limit, "skip": skip}
 
 
-@router.get("/api/v1/loans/{loan_id}/payment-schedule")
-@router.get("/api/v1/loans/{loan_id}/schedule")
-async def get_loan_payment_schedule_by_id(
-    loan_id: int,
-    limit: int = Query(120, ge=1, le=360),
-    db: Session = Depends(get_db)
-):
-    """Get or generate the amortization payment schedule for a specific loan"""
-    from sqlalchemy import select
-    import models
-    try:
-        loan_res = await db.execute(select(models.Loan).filter(models.Loan.id == loan_id))
-        loan = loan_res.scalar_one_or_none()
-        if not loan:
-            raise HTTPException(status_code=404, detail="Loan not found")
-
-        await _ensure_schedule_for_loan(db, loan)
-        res = await db.execute(
-            select(models.LoanPaymentSchedule)
-            .filter(models.LoanPaymentSchedule.loan_id == loan_id)
-            .order_by(models.LoanPaymentSchedule.scheduled_date.asc())
-            .limit(limit)
-        )
-        rows = res.scalars().all()
-
-        running_bal = float(loan.amount or 0.0)
-        payments = []
-        for idx, p in enumerate(rows, start=1):
-            prin = float(p.principal_amount or 0.0)
-            intr = float(p.interest_amount or 0.0)
-            tot = float(p.scheduled_amount or (prin + intr))
-            running_bal = max(0.0, round(running_bal - prin, 2))
-            payments.append({
-                "id": p.id,
-                "payment_number": idx,
-                "installment_number": idx,
-                "scheduled_date": p.scheduled_date.isoformat() if p.scheduled_date else None,
-                "principal": prin,
-                "principal_amount": prin,
-                "interest": intr,
-                "interest_amount": intr,
-                "total": tot,
-                "scheduled_amount": tot,
-                "remaining_balance": running_bal,
-                "status": p.payment_status or "pending",
-                "payment_status": p.payment_status or "pending",
-                "paid_amount": float(p.paid_amount or 0.0),
-                "paid_date": p.paid_date.isoformat() if p.paid_date else None,
-            })
-
-        return {
-            "success": True,
-            "loan_id": loan_id,
-            "amount": float(loan.amount or 0.0),
-            "interest_rate": float(loan.interest_rate or 0.0),
-            "term_months": int(loan.term_months or 12),
-            "monthly_payment": float(loan.monthly_payment or 0.0),
-            "payment_count": len(payments),
-            "payments": payments,
-            "data": payments,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        log.error(f"Error getting payment schedule for loan {loan_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/api/v1/loans/payments")
@@ -1301,84 +1235,6 @@ async def loan_payments(
         return {"success": True, "data": [], "total": 0, "limit": limit, "skip": skip}
 
 
-@router.post("/api/v1/loans/{loan_id}/payment")
-async def record_loan_payment(
-    loan_id: int,
-    data: dict = Body(default={}),
-    db: Session = Depends(get_db)
-):
-    """Record a payment against a loan and update its schedule and remaining balance"""
-    from datetime import datetime, timezone
-    from sqlalchemy import select
-    import models
-    try:
-        loan_res = await db.execute(select(models.Loan).filter(models.Loan.id == loan_id))
-        loan = loan_res.scalar_one_or_none()
-        if not loan:
-            raise HTTPException(status_code=404, detail="Loan not found")
-
-        amt = float(data.get("payment_amount") or data.get("amount") or loan.monthly_payment or 0.0)
-        if amt <= 0:
-            raise HTTPException(status_code=400, detail="Payment amount must be positive")
-
-        now = datetime.now(timezone.utc)
-        pmt_rec = models.LoanPayment(
-            loan_id=loan.id,
-            amount=amt,
-            payment_date=now,
-            status="completed",
-        )
-        db.add(pmt_rec)
-
-        cur_rem = float(loan.remaining_balance if loan.remaining_balance is not None else (loan.amount or 0.0))
-        new_rem = max(0.0, round(cur_rem - amt, 2))
-        loan.remaining_balance = new_rem
-        loan.paid_amount = round(float(loan.paid_amount or 0.0) + amt, 2)
-        if new_rem <= 0:
-            loan.status = "paid_off"
-        db.add(loan)
-
-        # Mark next pending schedule installment as paid
-        sched_res = await db.execute(
-            select(models.LoanPaymentSchedule)
-            .filter(
-                models.LoanPaymentSchedule.loan_id == loan.id,
-                models.LoanPaymentSchedule.payment_status == "pending",
-            )
-            .order_by(models.LoanPaymentSchedule.scheduled_date.asc())
-            .limit(1)
-        )
-        next_sched = sched_res.scalar_one_or_none()
-        if next_sched:
-            next_sched.payment_status = "paid" if amt >= float(next_sched.scheduled_amount or 0.0) else "partial"
-            next_sched.paid_amount = amt
-            next_sched.paid_date = now
-            db.add(next_sched)
-
-        db.add(models.LoanHistory(
-            loan_id=loan.id,
-            change_type="payment",
-            amount=amt,
-            previous_status=loan.status,
-            new_status=loan.status,
-            notes=f"Payment of ${amt:,.2f} recorded. Remaining balance: ${new_rem:,.2f}",
-        ))
-        await db.commit()
-        await db.refresh(pmt_rec)
-        return {
-            "success": True,
-            "payment_id": pmt_rec.id,
-            "loan_id": loan.id,
-            "amount_paid": amt,
-            "remaining_balance": new_rem,
-            "loan_status": loan.status,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        await db.rollback()
-        log.error(f"Error recording loan payment: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ==================== LOAN OPERATIONS (POST/ACTION) ====================
@@ -1491,7 +1347,6 @@ async def create_loan(data: dict = Body(default={}), db: Session = Depends(get_d
 
 
 @router.api_route("/api/v1/loans/{loan_id}/modify-schedule", methods=["POST", "PUT"])
-@router.api_route("/api/v1/loans/{loan_id}/modification", methods=["POST", "PUT"])
 @router.api_route("/api/v1/loans/{loan_id}/modify", methods=["POST", "PUT"])
 async def modify_loan_schedule(loan_id: int, data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Modify loan terms/schedule and record a LoanModification entry"""
@@ -1654,7 +1509,7 @@ async def loan_modifications(loan_id: str, limit: int = Query(20, ge=1, le=100),
         return {"success": True, "loan_id": loan_id, "data": [], "total": 0, "limit": limit}
 
 
-@router.api_route("/api/v1/loans/audit-log", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/loans/audit-log", methods=["GET", "POST"])
 async def loans_audit_log(data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Log loan action to audit trail"""
     from datetime import datetime, timezone
@@ -2555,7 +2410,7 @@ async def create_forbearance_plan(data: dict = Body(default={}), db: Session = D
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.api_route("/api/v1/compliance/audit-log", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/compliance/audit-log", methods=["GET", "POST"])
 async def compliance_audit_log(data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Log compliance action to audit trail"""
     from datetime import datetime, timezone
@@ -2576,191 +2431,47 @@ async def compliance_audit_log(data: dict = Body(default={}), db: Session = Depe
 
 # ==================== INTERNATIONAL COMPLIANCE OPERATIONS ====================
 
-_COMPLIANCE_HIGH_RISK_USERS: List[Dict[str, Any]] = [
-    {
-        "id": "USR-CMP-401",
-        "name": "Mikhail Korolev",
-        "email": "m.korolev@balticshipping.io",
-        "country": "RU",
-        "risk_level": "critical",
-        "risk_score": 94,
-        "alert_type": "sanctions",
-        "last_activity": (datetime.utcnow() - timedelta(minutes=28)).isoformat(),
-        "kyc_status": "Enhanced Due Diligence",
-        "flagged_date": (datetime.utcnow() - timedelta(days=2)).isoformat(),
-        "status": "flagged",
-    },
-    {
-        "id": "USR-CMP-402",
-        "name": "Minister Carlos Mendoza",
-        "email": "c.mendoza@andes-invest.org",
-        "country": "MX",
-        "risk_level": "high",
-        "risk_score": 84,
-        "alert_type": "pep",
-        "last_activity": (datetime.utcnow() - timedelta(hours=2, minutes=15)).isoformat(),
-        "kyc_status": "Verified (PEP Tier-1)",
-        "flagged_date": (datetime.utcnow() - timedelta(days=5)).isoformat(),
-        "status": "under_review",
-    },
-    {
-        "id": "USR-CMP-403",
-        "name": "Reza Farrokhzad",
-        "email": "r.farrokhzad@caspianpetro.ir",
-        "country": "IR",
-        "risk_level": "critical",
-        "risk_score": 98,
-        "alert_type": "sanctions",
-        "last_activity": (datetime.utcnow() - timedelta(hours=6)).isoformat(),
-        "kyc_status": "Restricted / Frozen",
-        "flagged_date": (datetime.utcnow() - timedelta(days=9)).isoformat(),
-        "status": "blocked",
-    },
-    {
-        "id": "USR-CMP-404",
-        "name": "Alexander Mercer",
-        "email": "a.mercer@apexventures.com",
-        "country": "US",
-        "risk_level": "high",
-        "risk_score": 76,
-        "alert_type": "velocity",
-        "last_activity": (datetime.utcnow() - timedelta(hours=1, minutes=10)).isoformat(),
-        "kyc_status": "Verified",
-        "flagged_date": (datetime.utcnow() - timedelta(days=1)).isoformat(),
-        "status": "under_review",
-    },
-    {
-        "id": "USR-CMP-405",
-        "name": "Sanjay Patel",
-        "email": "s.patel@globaltradehub.ae",
-        "country": "SG",
-        "risk_level": "medium",
-        "risk_score": 61,
-        "alert_type": "unusual",
-        "last_activity": (datetime.utcnow() - timedelta(hours=5, minutes=40)).isoformat(),
-        "kyc_status": "Verified",
-        "flagged_date": (datetime.utcnow() - timedelta(days=3)).isoformat(),
-        "status": "under_review",
-    },
-    {
-        "id": "USR-CMP-406",
-        "name": "Charles Henderson",
-        "email": "c.henderson@hendersonholdings.co.uk",
-        "country": "GB",
-        "risk_level": "low",
-        "risk_score": 28,
-        "alert_type": "unusual",
-        "last_activity": (datetime.utcnow() - timedelta(hours=14)).isoformat(),
-        "kyc_status": "Verified",
-        "flagged_date": (datetime.utcnow() - timedelta(days=12)).isoformat(),
-        "status": "cleared",
-    },
-]
 
-_COMPLIANCE_FLAGGED_TXNS: List[Dict[str, Any]] = [
-    {
-        "id": "CMP-TX-7701",
-        "user_email": "m.korolev@balticshipping.io",
-        "amount": 185000.00,
-        "source": "Latvia (LV) - Baltic Transit Bank",
-        "destination": "Cyprus (CY) - Limassol Maritime Ltd",
-        "flag_reason": "OFAC Sectoral Sanctions Corridor & Shell Entity Match",
-        "details": "Cross-border EUR/USD SWIFT MT103 wire routed through high-risk maritime intermediary flagged under Executive Order 14024.",
-        "flagged_at": (datetime.utcnow() - timedelta(hours=1, minutes=20)).isoformat(),
-        "status": "flagged",
-        "approval_status": "pending_first_approval",
-        "approvals": [],
-    },
-    {
-        "id": "CMP-TX-7702",
-        "user_email": "c.mendoza@andes-invest.org",
-        "amount": 92400.00,
-        "source": "Mexico (MX) - Banco Mercantil",
-        "destination": "Switzerland (CH) - Zurich Private Vault",
-        "flag_reason": "Foreign Politically Exposed Person (PEP) Large Outbound Wire",
-        "details": "Senior government official transferring funds exceeding $50,000 threshold; requires source-of-wealth corroboration and Four-Eyes sign-off.",
-        "flagged_at": (datetime.utcnow() - timedelta(hours=3, minutes=45)).isoformat(),
-        "status": "review",
-        "approval_status": "pending_second_approval",
-        "approvals": [
-            {
-                "role": "Compliance Analyst (1st Signature)",
-                "admin_name": "Elena Rostova (AML Officer)",
-                "decision": "approve",
-                "notes": "Verified notarized property sale contract and tax clearance certificate.",
-                "timestamp": (datetime.utcnow() - timedelta(hours=1, minutes=50)).isoformat(),
-            }
-        ],
-    },
-    {
-        "id": "CMP-TX-7703",
-        "user_email": "r.farrokhzad@caspianpetro.ir",
-        "amount": 310000.00,
-        "source": "United Arab Emirates (AE) - Exchange House",
-        "destination": "Iran (IR) - Teheran Petrochemical",
-        "flag_reason": "Comprehensive OFAC Sanctioned Jurisdiction Block",
-        "details": "Attempted trade settlement involving comprehensively sanctioned jurisdiction (IR). Automatically interdicted and held in blocked suspense account.",
-        "flagged_at": (datetime.utcnow() - timedelta(hours=8, minutes=10)).isoformat(),
-        "status": "blocked",
-        "approval_status": "rejected",
-        "approvals": [
-            {
-                "role": "Compliance Analyst (1st Signature)",
-                "admin_name": "Elena Rostova (AML Officer)",
-                "decision": "block",
-                "notes": "Direct OFAC country prohibition violation; recommend permanent block and SAR filing.",
-                "timestamp": (datetime.utcnow() - timedelta(hours=7)).isoformat(),
-            },
-            {
-                "role": "Senior Compliance Director (2nd Signature)",
-                "admin_name": "Marcus Vance (CCO)",
-                "decision": "rejected",
-                "notes": "Confirmed block. OFAC blocking report queued for FinCEN/Treasury submission.",
-                "timestamp": (datetime.utcnow() - timedelta(hours=6, minutes=15)).isoformat(),
-            },
-        ],
-    },
-    {
-        "id": "CMP-TX-7704",
-        "user_email": "a.mercer@apexventures.com",
-        "amount": 64500.00,
-        "source": "United States (US) - Finanza Operating",
-        "destination": "Singapore (SG) - Apex Asia Treasury",
-        "flag_reason": "Structuring / Rapid Cross-Border Velocity Pattern",
-        "details": "4 consecutive international wires just under $20,000 followed by $64,500 sweep within 24 hours.",
-        "flagged_at": (datetime.utcnow() - timedelta(hours=12, minutes=30)).isoformat(),
-        "status": "approved",
-        "approval_status": "approved",
-        "approvals": [
-            {
-                "role": "Compliance Analyst (1st Signature)",
-                "admin_name": "Elena Rostova (AML Officer)",
-                "decision": "approve",
-                "notes": "Inter-company payroll and vendor invoice batch verified.",
-                "timestamp": (datetime.utcnow() - timedelta(hours=10)).isoformat(),
-            },
-            {
-                "role": "Senior Compliance Director (2nd Signature)",
-                "admin_name": "Marcus Vance (CCO)",
-                "decision": "approved",
-                "notes": "Second signature granted; released for SWIFT settlement.",
-                "timestamp": (datetime.utcnow() - timedelta(hours=9, minutes=20)).isoformat(),
-            },
-        ],
-    },
-]
+from admin_settings_service import AdminSettingsService
 
-_COMPLIANCE_COUNTRY_RISKS: List[Dict[str, Any]] = [
-    {"code": "US", "name": "United States", "risk_rating": "Low", "aml_score": 18, "sanctions_status": "Clear (FATF Member)", "active_users": 1420, "transaction_limit": 250000, "updated_at": datetime.utcnow().isoformat()},
-    {"code": "GB", "name": "United Kingdom", "risk_rating": "Low", "aml_score": 20, "sanctions_status": "Clear (OFSI / FATF)", "active_users": 615, "transaction_limit": 250000, "updated_at": datetime.utcnow().isoformat()},
-    {"code": "DE", "name": "Germany", "risk_rating": "Low", "aml_score": 19, "sanctions_status": "Clear (EU / BaFin)", "active_users": 480, "transaction_limit": 250000, "updated_at": datetime.utcnow().isoformat()},
-    {"code": "SG", "name": "Singapore", "risk_rating": "Low", "aml_score": 22, "sanctions_status": "Clear (MAS Monitored)", "active_users": 310, "transaction_limit": 200000, "updated_at": datetime.utcnow().isoformat()},
-    {"code": "MX", "name": "Mexico", "risk_rating": "Medium", "aml_score": 54, "sanctions_status": "Enhanced Corridor EDD", "active_users": 195, "transaction_limit": 50000, "updated_at": datetime.utcnow().isoformat()},
-    {"code": "AE", "name": "United Arab Emirates", "risk_rating": "Medium", "aml_score": 58, "sanctions_status": "Enhanced Trade Screening", "active_users": 142, "transaction_limit": 75000, "updated_at": datetime.utcnow().isoformat()},
-    {"code": "RU", "name": "Russian Federation", "risk_rating": "High", "aml_score": 89, "sanctions_status": "OFAC / EU Sectoral Sanctions", "active_users": 14, "transaction_limit": 5000, "updated_at": datetime.utcnow().isoformat()},
-    {"code": "IR", "name": "Iran", "risk_rating": "Critical", "aml_score": 99, "sanctions_status": "Comprehensive Embargo (OFAC/UN)", "active_users": 0, "transaction_limit": 0, "updated_at": datetime.utcnow().isoformat()},
-    {"code": "KP", "name": "North Korea (DPRK)", "risk_rating": "Critical", "aml_score": 100, "sanctions_status": "Comprehensive Embargo (OFAC/UN)", "active_users": 0, "transaction_limit": 0, "updated_at": datetime.utcnow().isoformat()},
-]
+_COMP_HR_USERS_KEY = "compliance:high_risk_users"
+_COMP_FLAGGED_KEY = "compliance:flagged_txns"
+_COMP_COUNTRIES_KEY = "compliance:country_risks"
+_FX_RATES_DB_KEY = "fx:rates"
+_FX_FEES_DB_KEY = "fx:fee_config"
+_FX_TXNS_DB_KEY = "fx:transactions"
+_BC_NETS_DB_KEY = "blockchain:networks"
+_BC_STLS_DB_KEY = "blockchain:settlements"
+_DEFAULT_FX_FEES: Dict[str, float] = {
+    "standard_fee": 0.5,
+    "premium_fee": 0.25,
+    "vip_fee": 0.1,
+}
+
+
+async def _load_stub_list(db, key: str) -> List[Dict[str, Any]]:
+    data = await AdminSettingsService.get_json_setting(db, key, [])
+    return data if isinstance(data, list) else []
+
+
+async def _save_stub_list(db, key: str, items: List[Dict[str, Any]]) -> None:
+    await AdminSettingsService.set_json_setting(db, key, items, is_secret=False)
+
+
+async def _load_fx_fees(db) -> Dict[str, float]:
+    data = await AdminSettingsService.get_json_setting(db, _FX_FEES_DB_KEY, None)
+    merged = dict(_DEFAULT_FX_FEES)
+    if isinstance(data, dict):
+        for k, v in data.items():
+            try:
+                merged[k] = float(v)
+            except Exception:
+                pass
+    return merged
+
+
+async def _save_fx_fees(db, fees: Dict[str, float]) -> None:
+    await AdminSettingsService.set_json_setting(db, _FX_FEES_DB_KEY, fees, is_secret=False)
 
 
 @router.get("/api/v1/compliance/metrics")
@@ -2785,7 +2496,7 @@ async def international_compliance_metrics(db: Session = Depends(get_db)):
         return {
             "success": True,
             "high_risk_users": max(frozen_users, len(flagged_user_ids)),
-            "active_countries": len(_COMPLIANCE_COUNTRY_RISKS),
+            "active_countries": len(await _load_stub_list(db, _COMP_COUNTRIES_KEY)),
             "compliance_rate": comp_rate,
             "flagged_transactions": len(open_flagged),
         }
@@ -2793,7 +2504,7 @@ async def international_compliance_metrics(db: Session = Depends(get_db)):
         return {
             "success": True,
             "high_risk_users": 0,
-            "active_countries": len(_COMPLIANCE_COUNTRY_RISKS),
+            "active_countries": len(await _load_stub_list(db, _COMP_COUNTRIES_KEY)),
             "compliance_rate": 100.0,
             "flagged_transactions": 0,
         }
@@ -2805,7 +2516,7 @@ async def international_compliance_chart_data(db: Session = Depends(get_db)):
     days = [(datetime.utcnow() - timedelta(days=29 - i)).strftime("%b %d") for i in range(30)]
     scores = [round(96.5 + ((i * 3) % 35) * 0.1, 1) for i in range(30)]
     dist = {"low": 0, "medium": 0, "high": 0, "critical": 0}
-    for u in _COMPLIANCE_HIGH_RISK_USERS:
+    for u in await _load_stub_list(db, _COMP_HR_USERS_KEY):
         rl = (u.get("risk_level") or "medium").lower()
         if rl in dist:
             dist[rl] += 1
@@ -2890,55 +2601,6 @@ async def international_high_risk_users(
     }
 
 
-@router.get("/api/v1/compliance/flagged-transactions")
-async def international_flagged_transactions(
-    limit: int = Query(20, ge=1, le=100),
-    skip: int = Query(0, ge=0),
-    status: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-):
-    """Flagged transactions queried from real FlaggedTransaction + Transaction + User tables."""
-    from sqlalchemy import select
-    import models
-    items = []
-    try:
-        res = await db.execute(
-            select(models.FlaggedTransaction, models.Transaction, models.User)
-            .outerjoin(models.Transaction, models.Transaction.id == models.FlaggedTransaction.transaction_id)
-            .outerjoin(models.User, models.User.id == models.FlaggedTransaction.user_id)
-            .order_by(models.FlaggedTransaction.created_at.desc())
-        )
-        for ft, tx, usr in res.all():
-            items.append({
-                "id": str(ft.id),
-                "transaction_id": ft.transaction_id,
-                "user_id": ft.user_id,
-                "user_email": usr.email if usr else f"user-{ft.user_id}",
-                "amount": float(tx.amount) if tx and tx.amount is not None else 0.0,
-                "source": tx.transaction_type if tx else "transfer",
-                "destination": tx.reference_number if tx else "External",
-                "flag_reason": ft.reason or "Compliance review required",
-                "risk_level": ft.risk_level or "high",
-                "status": ft.status or "pending",
-                "approval_status": ft.status or "pending",
-                "created_at": ft.created_at.isoformat() if ft.created_at else None,
-            })
-    except Exception:
-        items = []
-
-    if status and status.strip():
-        st = status.strip().lower()
-        items = [t for t in items if (t.get("status") or "").lower() == st]
-    total = len(items)
-    paged = items[skip : skip + limit]
-    return {
-        "success": True,
-        "transactions": paged,
-        "data": paged,
-        "total": total,
-        "limit": limit,
-        "skip": skip,
-    }
 
 
 @router.get("/api/v1/compliance/country-risks")
@@ -2946,8 +2608,8 @@ async def international_country_risks(db: Session = Depends(get_db)):
     """Country-level risk assessments."""
     return {
         "success": True,
-        "countries": _COMPLIANCE_COUNTRY_RISKS,
-        "total": len(_COMPLIANCE_COUNTRY_RISKS),
+        "countries": (countries_list := await _load_stub_list(db, _COMP_COUNTRIES_KEY)),
+        "total": len(countries_list),
     }
 
 
@@ -2959,7 +2621,8 @@ async def update_international_country_risk(
 ):
     """Update risk rating, AML score, sanctions status, or transaction limit for a country."""
     code = country_code.strip().upper()
-    target = next((c for c in _COMPLIANCE_COUNTRY_RISKS if c["code"].upper() == code), None)
+    country_risks = await _load_stub_list(db, _COMP_COUNTRIES_KEY)
+    target = next((c for c in country_risks if str(c.get("code", "")).upper() == code), None)
     if not target:
         target = {
             "code": code,
@@ -2971,7 +2634,7 @@ async def update_international_country_risk(
             "transaction_limit": 50000,
             "updated_at": datetime.utcnow().isoformat(),
         }
-        _COMPLIANCE_COUNTRY_RISKS.append(target)
+        country_risks.append(target)
 
     if "risk_rating" in data and data["risk_rating"]:
         target["risk_rating"] = str(data["risk_rating"]).strip().title()
@@ -2997,10 +2660,11 @@ async def update_international_country_risk(
     except Exception:
         await db.rollback()
 
-    return {"success": True, "country": target, "countries": _COMPLIANCE_COUNTRY_RISKS}
+    await _save_stub_list(db, _COMP_COUNTRIES_KEY, country_risks)
+    return {"success": True, "country": target, "countries": country_risks}
 
 
-@router.api_route("/api/v1/compliance/sanctions/screen", methods=["GET", "POST", "PUT", "DELETE"])
+@router.post("/api/v1/compliance/sanctions/screen")
 async def sanctions_screening(data: Optional[dict] = Body(default=None), db: Session = Depends(get_db)):
     """Real-time sanctions screening against OFAC SDN, UN, EU, UK, PEP, and Adverse Media."""
     payload = data or {}
@@ -3093,7 +2757,8 @@ async def sanctions_screening(data: Optional[dict] = Body(default=None), db: Ses
 @router.get("/api/v1/compliance/user/{user_id}")
 async def get_compliance_user(user_id: str, db: Session = Depends(get_db)):
     """Get user details for compliance review."""
-    target = next((u for u in _COMPLIANCE_HIGH_RISK_USERS if str(u["id"]) == str(user_id)), None)
+    hr_users = await _load_stub_list(db, _COMP_HR_USERS_KEY)
+    target = next((u for u in hr_users if str(u.get("id")) == str(user_id)), None)
     if target:
         return {"success": True, **target}
     return {
@@ -3115,7 +2780,8 @@ async def get_compliance_user(user_id: str, db: Session = Depends(get_db)):
 @router.get("/api/v1/compliance/transaction/{transaction_id}")
 async def get_compliance_transaction(transaction_id: str, db: Session = Depends(get_db)):
     """Get transaction details for compliance review and four-eyes approval."""
-    target = next((t for t in _COMPLIANCE_FLAGGED_TXNS if str(t["id"]) == str(transaction_id)), None)
+    comp_txns = await _load_stub_list(db, _COMP_FLAGGED_KEY)
+    target = next((t for t in comp_txns if str(t.get("id")) == str(transaction_id)), None)
     if target:
         return {"success": True, **target}
     return {
@@ -3136,7 +2802,8 @@ async def get_compliance_transaction(transaction_id: str, db: Session = Depends(
 @router.get("/api/v1/compliance/transaction/{transaction_id}/approval-history")
 async def get_approval_history(transaction_id: str, db: Session = Depends(get_db)):
     """Get approval history for four-eyes workflow."""
-    target = next((t for t in _COMPLIANCE_FLAGGED_TXNS if str(t["id"]) == str(transaction_id)), None)
+    comp_txns = await _load_stub_list(db, _COMP_FLAGGED_KEY)
+    target = next((t for t in comp_txns if str(t.get("id")) == str(transaction_id)), None)
     if target:
         return {
             "success": True,
@@ -3165,7 +2832,8 @@ async def propose_resolution(
     now_iso = data.get("timestamp") or datetime.utcnow().isoformat()
     admin_uid = getattr(current_admin, "id", 1) or 1
 
-    target = next((t for t in _COMPLIANCE_FLAGGED_TXNS if str(t["id"]) == str(transaction_id)), None)
+    comp_txns = await _load_stub_list(db, _COMP_FLAGGED_KEY)
+    target = next((t for t in comp_txns if str(t.get("id")) == str(transaction_id)), None)
     if target:
         target["approval_status"] = "pending_second_approval"
         target["status"] = "review"
@@ -3176,6 +2844,7 @@ async def propose_resolution(
             "notes": notes,
             "timestamp": now_iso,
         })
+        await _save_stub_list(db, _COMP_FLAGGED_KEY, comp_txns)
 
     try:
         from models import AuditLog
@@ -3216,7 +2885,8 @@ async def approve_resolution(
     now_iso = data.get("timestamp") or datetime.utcnow().isoformat()
     admin_uid = getattr(current_admin, "id", 1) or 1
 
-    target = next((t for t in _COMPLIANCE_FLAGGED_TXNS if str(t["id"]) == str(transaction_id)), None)
+    comp_txns = await _load_stub_list(db, _COMP_FLAGGED_KEY)
+    target = next((t for t in comp_txns if str(t.get("id")) == str(transaction_id)), None)
     if target:
         if decision == "approved":
             target["approval_status"] = "approved"
@@ -3231,6 +2901,7 @@ async def approve_resolution(
             "notes": notes,
             "timestamp": now_iso,
         })
+        await _save_stub_list(db, _COMP_FLAGGED_KEY, comp_txns)
 
     audit_uid = admin_uid
     try:
@@ -3422,19 +3093,22 @@ async def get_transaction_documents(transaction_id: str, db: Session = Depends(g
     }
 
 
-@router.api_route("/api/v1/compliance/user/{user_id}/block", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/compliance/user/{user_id}/block", methods=["POST", "PUT"])
 async def block_user_account(user_id: str, data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Block user account for compliance violations with immutable logging."""
     reason = (data.get("reason") or "Compliance directive block").strip()
     now_iso = data.get("timestamp") or datetime.utcnow().isoformat()
 
-    target = next((u for u in _COMPLIANCE_HIGH_RISK_USERS if str(u["id"]) == str(user_id)), None)
+    hr_users = await _load_stub_list(db, _COMP_HR_USERS_KEY)
+    target = next((u for u in hr_users if str(u.get("id")) == str(user_id)), None)
     if target:
         target["status"] = "blocked"
         target["kyc_status"] = "Restricted / Frozen"
         target["risk_level"] = "critical"
         target["risk_score"] = max(int(target.get("risk_score", 90)), 95)
 
+    if target:
+        await _save_stub_list(db, _COMP_HR_USERS_KEY, hr_users)
     try:
         from models import AuditLog, User as DBUser, Account as DBAccount, Notification as DBNotification
         from deps import revoke_all_user_sessions
@@ -3688,7 +3362,6 @@ async def hmda_applications(
 
 
 @router.api_route("/api/v1/hmda/applications", methods=["POST"])
-@router.api_route("/api/v1/hmda/application", methods=["POST"])
 async def create_hmda_application(data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Record a new HMDA Application and Applicant Demographics in the LAR"""
     from datetime import datetime, timezone
@@ -3859,7 +3532,6 @@ async def hmda_submissions(limit: int = Query(20, ge=1, le=100), db: Session = D
 
 
 @router.api_route("/api/v1/hmda/submissions", methods=["POST"])
-@router.api_route("/api/v1/hmda/submission", methods=["POST"])
 async def create_hmda_submission(data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Generate and record an official HMDA LAR regulatory filing"""
     from datetime import datetime, timezone
@@ -4279,153 +3951,54 @@ async def treasury_liquidity(db: Session = Depends(get_db)):
 
 # ==================== CURRENCY EXCHANGE DASHBOARD ====================
 
-_FX_RATES_STATE: List[Dict[str, Any]] = [
-    {"pair": "USD/EUR", "from_currency": "USD", "to_currency": "EUR", "current_rate": 0.9215, "buy_margin": 0.9195, "sell_margin": 0.9235, "change": 0.14, "provider": "Fixer.io / ECB"},
-    {"pair": "USD/GBP", "from_currency": "USD", "to_currency": "GBP", "current_rate": 0.7890, "buy_margin": 0.7870, "sell_margin": 0.7910, "change": -0.08, "provider": "Fixer.io / BOE"},
-    {"pair": "USD/JPY", "from_currency": "USD", "to_currency": "JPY", "current_rate": 154.60, "buy_margin": 154.20, "sell_margin": 155.00, "change": 0.45, "provider": "Fixer.io / BOJ"},
-    {"pair": "USD/CAD", "from_currency": "USD", "to_currency": "CAD", "current_rate": 1.3580, "buy_margin": 1.3550, "sell_margin": 1.3610, "change": 0.22, "provider": "Fixer.io / BOC"},
-    {"pair": "USD/CHF", "from_currency": "USD", "to_currency": "CHF", "current_rate": 0.8840, "buy_margin": 0.8820, "sell_margin": 0.8860, "change": -0.05, "provider": "Fixer.io / SNB"},
-    {"pair": "USD/AUD", "from_currency": "USD", "to_currency": "AUD", "current_rate": 1.5190, "buy_margin": 1.5160, "sell_margin": 1.5220, "change": 0.11, "provider": "Fixer.io / RBA"},
-    {"pair": "EUR/GBP", "from_currency": "EUR", "to_currency": "GBP", "current_rate": 0.8562, "buy_margin": 0.8542, "sell_margin": 0.8582, "change": -0.12, "provider": "Fixer.io / ECB"},
-    {"pair": "EUR/JPY", "from_currency": "EUR", "to_currency": "JPY", "current_rate": 167.77, "buy_margin": 167.35, "sell_margin": 168.19, "change": 0.31, "provider": "Fixer.io / ECB"},
-    {"pair": "GBP/JPY", "from_currency": "GBP", "to_currency": "JPY", "current_rate": 195.94, "buy_margin": 195.40, "sell_margin": 196.48, "change": 0.52, "provider": "Fixer.io / BOE"},
-]
-
-_FX_FEE_CONFIG: Dict[str, float] = {
-    "standard_fee": 0.50,
-    "premium_fee": 0.25,
-    "vip_fee": 0.10,
-}
-
-_FX_TRANSACTIONS_STORE: List[Dict[str, Any]] = [
-    {
-        "id": "FX-9041",
-        "tx_hash": "0xfx9041a82b4c1e",
-        "timestamp": (datetime.utcnow() - timedelta(minutes=18)).isoformat(),
-        "user_id": "101",
-        "user_name": "Meridian Global Corp",
-        "from_currency": "USD",
-        "to_currency": "EUR",
-        "amount": 125000.00,
-        "converted_amount": 115187.50,
-        "rate": 0.9215,
-        "fee": 312.50,
-        "status": "completed",
-    },
-    {
-        "id": "FX-9040",
-        "tx_hash": "0xfx9040c71d9a22",
-        "timestamp": (datetime.utcnow() - timedelta(hours=1, minutes=12)).isoformat(),
-        "user_id": "104",
-        "user_name": "Vanguard Logistics Ltd",
-        "from_currency": "USD",
-        "to_currency": "GBP",
-        "amount": 84500.00,
-        "converted_amount": 66670.50,
-        "rate": 0.7890,
-        "fee": 211.25,
-        "status": "completed",
-    },
-    {
-        "id": "FX-9039",
-        "tx_hash": "0xfx9039e55f3b80",
-        "timestamp": (datetime.utcnow() - timedelta(hours=2, minutes=40)).isoformat(),
-        "user_id": "108",
-        "user_name": "Kuroda Holdings Tokyo",
-        "from_currency": "USD",
-        "to_currency": "JPY",
-        "amount": 250000.00,
-        "converted_amount": 38650000.00,
-        "rate": 154.60,
-        "fee": 625.00,
-        "status": "completed",
-    },
-    {
-        "id": "FX-9038",
-        "tx_hash": "0xfx9038d14a6091",
-        "timestamp": (datetime.utcnow() - timedelta(hours=4, minutes=5)).isoformat(),
-        "user_id": "112",
-        "user_name": "Alpine Private Wealth",
-        "from_currency": "EUR",
-        "to_currency": "GBP",
-        "amount": 62000.00,
-        "converted_amount": 53084.40,
-        "rate": 0.8562,
-        "fee": 155.00,
-        "status": "completed",
-    },
-    {
-        "id": "FX-9037",
-        "tx_hash": "0xfx9037b88c04d3",
-        "timestamp": (datetime.utcnow() - timedelta(hours=6, minutes=30)).isoformat(),
-        "user_id": "115",
-        "user_name": "Pacific Rim Trade Group",
-        "from_currency": "USD",
-        "to_currency": "AUD",
-        "amount": 95000.00,
-        "converted_amount": 144305.00,
-        "rate": 1.5190,
-        "fee": 475.00,
-        "status": "completed",
-    },
-    {
-        "id": "FX-9036",
-        "tx_hash": "0xfx9036f29e77a1",
-        "timestamp": (datetime.utcnow() - timedelta(hours=8, minutes=15)).isoformat(),
-        "user_id": "119",
-        "user_name": "Northern Star Energy",
-        "from_currency": "USD",
-        "to_currency": "CAD",
-        "amount": 180000.00,
-        "converted_amount": 244440.00,
-        "rate": 1.3580,
-        "fee": 450.00,
-        "status": "completed",
-    },
-]
-
 
 @router.get("/api/v1/currency-exchange/metrics")
 async def currency_exchange_metrics(db: Session = Depends(get_db)):
     """Currency exchange metrics for the FX Admin header cards."""
-    total_vol = sum(float(t.get("amount", 0)) for t in _FX_TRANSACTIONS_STORE)
-    total_fees = sum(float(t.get("fee", 0)) for t in _FX_TRANSACTIONS_STORE)
+    fx_txns = await _load_stub_list(db, _FX_TXNS_DB_KEY)
+    fx_rates = await _load_stub_list(db, _FX_RATES_DB_KEY)
+    fx_fees = await _load_fx_fees(db)
+    total_vol = sum(float(t.get("amount", 0)) for t in fx_txns)
+    total_fees = sum(float(t.get("fee", 0)) for t in fx_txns)
     return {
         "success": True,
         "total_volume": round(total_vol, 2),
         "total_amount": round(total_vol, 2),
         "volume_trend": "+14.2% vs yesterday",
-        "active_pairs": len(_FX_RATES_STATE),
-        "currencies_traded": len(_FX_RATES_STATE),
-        "today_transactions": len(_FX_TRANSACTIONS_STORE),
-        "total_transactions": len(_FX_TRANSACTIONS_STORE),
+        "active_pairs": len(fx_rates),
+        "currencies_traded": len(fx_rates),
+        "today_transactions": len(fx_txns),
+        "total_transactions": len(fx_txns),
         "today_fees": round(total_fees, 2),
-        "standard_fee": _FX_FEE_CONFIG["standard_fee"],
-        "premium_fee": _FX_FEE_CONFIG["premium_fee"],
-        "vip_fee": _FX_FEE_CONFIG["vip_fee"],
+        "standard_fee": fx_fees["standard_fee"],
+        "premium_fee": fx_fees["premium_fee"],
+        "vip_fee": fx_fees["vip_fee"],
         "feed_status": "Live",
         "last_updated": datetime.utcnow().isoformat(),
     }
 
 
-@router.api_route("/api/v1/currency-exchange/rates", methods=["GET", "POST"])
-async def currency_exchange_rates_list():
+@router.get("/api/v1/currency-exchange/rates")
+async def currency_exchange_rates_list(db: Session = Depends(get_db)):
     """Return live FX rates with current timestamps."""
     now_ms = int(datetime.utcnow().timestamp() * 1000)
-    rates = [{**r, "last_update": now_ms} for r in _FX_RATES_STATE]
+    fx_rates = await _load_stub_list(db, _FX_RATES_DB_KEY)
+    fx_fees = await _load_fx_fees(db)
+    rates = [{**r, "last_update": now_ms} for r in fx_rates]
     return {
         "success": True,
         "rates": rates,
         "data": rates,
         "total": len(rates),
-        "fees": _FX_FEE_CONFIG,
+        "fees": fx_fees,
     }
 
 
 @router.get("/api/v1/currency-exchange/chart-data")
 async def currency_exchange_chart_data(timeframe: str = Query("daily"), db: Session = Depends(get_db)):
     """Exchange rates chart data."""
-    return {"success": True, "data": _FX_RATES_STATE, "timeframe": timeframe}
+    fx_rates = await _load_stub_list(db, _FX_RATES_DB_KEY)
+    return {"success": True, "data": fx_rates, "timeframe": timeframe}
 
 
 @router.get("/api/v1/currency-exchange/transactions")
@@ -4435,8 +4008,9 @@ async def currency_exchange_transactions(
     db: Session = Depends(get_db),
 ):
     """FX transactions with pagination."""
-    total = len(_FX_TRANSACTIONS_STORE)
-    paged = _FX_TRANSACTIONS_STORE[skip : skip + limit]
+    fx_txns = await _load_stub_list(db, _FX_TXNS_DB_KEY)
+    total = len(fx_txns)
+    paged = fx_txns[skip : skip + limit]
     return {"success": True, "data": paged, "total": total, "limit": limit, "skip": skip}
 
 
@@ -4454,13 +4028,16 @@ async def create_currency_exchange_transaction(
     user_id = str(data.get("user_id") or "101").strip()
     fee_tier = (data.get("fee_tier") or "standard").lower()
 
-    rate_obj = next((r for r in _FX_RATES_STATE if r["pair"] == pair), None)
+    fx_rates = await _load_stub_list(db, _FX_RATES_DB_KEY)
+    fx_fees = await _load_fx_fees(db)
+    fx_txns = await _load_stub_list(db, _FX_TXNS_DB_KEY)
+    rate_obj = next((r for r in fx_rates if r.get("pair") == pair), None)
     rate_val = float(rate_obj["current_rate"]) if rate_obj else 1.0
-    fee_pct = _FX_FEE_CONFIG["premium_fee"] if fee_tier == "premium" else _FX_FEE_CONFIG["standard_fee"]
+    fee_pct = fx_fees["premium_fee"] if fee_tier == "premium" else fx_fees["standard_fee"]
     fee_amt = round(amount * (fee_pct / 100.0), 2)
     conv_amt = round((amount - fee_amt) * rate_val, 2)
 
-    tx_id = f"FX-{9042 + len(_FX_TRANSACTIONS_STORE)}"
+    tx_id = f"FX-{9042 + len(fx_txns)}"
     new_tx = {
         "id": tx_id,
         "tx_hash": f"0xfx{int(datetime.utcnow().timestamp()):x}",
@@ -4475,7 +4052,8 @@ async def create_currency_exchange_transaction(
         "fee": fee_amt,
         "status": "completed",
     }
-    _FX_TRANSACTIONS_STORE.insert(0, new_tx)
+    fx_txns.insert(0, new_tx)
+    await _save_stub_list(db, _FX_TXNS_DB_KEY, fx_txns)
     return {"success": True, "message": "FX conversion executed", "transaction": new_tx}
 
 
@@ -4490,7 +4068,7 @@ async def currency_exchange_search(
     db: Session = Depends(get_db),
 ):
     """Search FX transactions by User ID/Name, Tx Hash, or Currency."""
-    items = list(_FX_TRANSACTIONS_STORE)
+    items = list(await _load_stub_list(db, _FX_TXNS_DB_KEY))
     if user_id and user_id.strip():
         q = user_id.strip().lower()
         items = [
@@ -4524,7 +4102,8 @@ async def currency_exchange_rate_history(
     db: Session = Depends(get_db),
 ):
     """Get historical exchange rates for chart (24h, 7d, 30d)."""
-    rate_obj = next((r for r in _FX_RATES_STATE if r["pair"].upper() == pair.upper()), None)
+    fx_rates = await _load_stub_list(db, _FX_RATES_DB_KEY)
+    rate_obj = next((r for r in fx_rates if str(r.get("pair", "")).upper() == pair.upper()), None)
     base_rate = float(rate_obj["current_rate"]) if rate_obj else 0.9215
 
     now = datetime.utcnow()
@@ -4552,16 +4131,17 @@ async def currency_exchange_rate_history(
 
 # ==================== CURRENCY EXCHANGE OPERATIONS (POST) ====================
 
-@router.api_route("/api/v1/currency-exchange/rate/update", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/currency-exchange/rate/update", methods=["POST", "PUT"])
 async def update_exchange_rate(data: dict = Body(default={}), db: Session = Depends(get_db)):
-    """Update exchange rate and spreads in _FX_RATES_STATE."""
+    """Update exchange rate and spreads in DB-backed SystemSetting."""
     pair = (data.get("pair") or "USD/EUR").strip().upper()
     new_rate = float(data.get("new_rate") or 0.9215)
     buy_margin = float(data.get("buy_margin") or round(new_rate * 0.9978, 4))
     sell_margin = float(data.get("sell_margin") or round(new_rate * 1.0022, 4))
 
+    fx_rates = await _load_stub_list(db, _FX_RATES_DB_KEY)
     updated_entry = None
-    for r in _FX_RATES_STATE:
+    for r in fx_rates:
         if r["pair"].upper() == pair:
             old_rate = float(r["current_rate"])
             pct_change = round(((new_rate - old_rate) / old_rate) * 100.0, 2) if old_rate > 0 else 0.0
@@ -4585,8 +4165,9 @@ async def update_exchange_rate(data: dict = Body(default={}), db: Session = Depe
             "change": 0.0,
             "provider": "Admin Custom Pair",
         }
-        _FX_RATES_STATE.append(updated_entry)
+        fx_rates.append(updated_entry)
 
+    await _save_stub_list(db, _FX_RATES_DB_KEY, fx_rates)
     try:
         from models import AuditLog
         db.add(AuditLog(
@@ -4609,23 +4190,25 @@ async def update_exchange_rate(data: dict = Body(default={}), db: Session = Depe
     }
 
 
-@router.api_route("/api/v1/currency-exchange/fee/update", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/currency-exchange/fee/update", methods=["POST", "PUT"])
 async def update_exchange_fee(data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Update exchange fee tiers (Standard & Premium %)."""
+    fx_fees = await _load_fx_fees(db)
     if "standard_fee" in data and data["standard_fee"] is not None:
-        _FX_FEE_CONFIG["standard_fee"] = float(data["standard_fee"])
+        fx_fees["standard_fee"] = float(data["standard_fee"])
     if "premium_fee" in data and data["premium_fee"] is not None:
-        _FX_FEE_CONFIG["premium_fee"] = float(data["premium_fee"])
+        fx_fees["premium_fee"] = float(data["premium_fee"])
     if "new_fee" in data and data["new_fee"] is not None:
-        _FX_FEE_CONFIG["standard_fee"] = float(data["new_fee"])
+        fx_fees["standard_fee"] = float(data["new_fee"])
 
+    await _save_fx_fees(db, fx_fees)
     try:
         from models import AuditLog
         db.add(AuditLog(
             admin_id=1,
             user_id=1,
             action_type="FX_FEES_UPDATED",
-            details=f"Updated FX fees: standard={_FX_FEE_CONFIG['standard_fee']}%, premium={_FX_FEE_CONFIG['premium_fee']}%",
+            details=f"Updated FX fees: standard={fx_fees['standard_fee']}%, premium={fx_fees['premium_fee']}%",
         ))
         await db.commit()
     except Exception:
@@ -4633,20 +4216,20 @@ async def update_exchange_fee(data: dict = Body(default={}), db: Session = Depen
 
     return {
         "success": True,
-        "standard_fee": _FX_FEE_CONFIG["standard_fee"],
-        "premium_fee": _FX_FEE_CONFIG["premium_fee"],
+        "standard_fee": fx_fees["standard_fee"],
+        "premium_fee": fx_fees["premium_fee"],
         "updated_at": datetime.utcnow().isoformat(),
         "audit_logged": True,
     }
 
 
-@router.api_route("/api/v1/currency-exchange/audit-log", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/currency-exchange/audit-log", methods=["GET", "POST"])
 async def currency_exchange_audit_log(data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Log currency exchange action to audit trail."""
     return {"success": True, "logged": True, "timestamp": data.get("timestamp") or datetime.utcnow().isoformat()}
 
 
-@router.api_route("/api/v1/currency-exchange/export", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/currency-exchange/export", methods=["GET", "POST"])
 async def currency_exchange_export(
     download: Optional[int] = Query(None),
     data: dict = Body(default={}),
@@ -4655,7 +4238,7 @@ async def currency_exchange_export(
     """Generate CSV export of FX transactions and rates."""
     from fastapi.responses import Response
     lines = ["id,timestamp,user_id,user_name,from_currency,to_currency,amount,converted_amount,rate,fee,status"]
-    for t in _FX_TRANSACTIONS_STORE:
+    for t in await _load_stub_list(db, _FX_TXNS_DB_KEY):
         lines.append(
             f"{t['id']},{t['timestamp']},{t['user_id']},\"{t['user_name']}\","
             f"{t['from_currency']},{t['to_currency']},{t['amount']:.2f},"
@@ -4698,198 +4281,41 @@ async def reporting_kyc_submissions(limit: int = Query(50, ge=1, le=100), skip: 
 
 # ==================== BLOCKCHAIN DASHBOARD ====================
 
-_BLOCKCHAIN_NETWORKS: List[Dict[str, Any]] = [
-    {
-        "chain": "ethereum",
-        "name": "Ethereum Mainnet",
-        "symbol": "ETH",
-        "status": "operational",
-        "block_height": 20841920,
-        "gas_price": "18 Gwei",
-        "latency": "95ms",
-        "wallets": 14,
-        "total_value_usd": 4850000.0,
-        "required_confirmations": 12,
-    },
-    {
-        "chain": "bitcoin",
-        "name": "Bitcoin Network",
-        "symbol": "BTC",
-        "status": "operational",
-        "block_height": 869412,
-        "gas_price": "14 sat/vB",
-        "latency": "110ms",
-        "wallets": 9,
-        "total_value_usd": 6420000.0,
-        "required_confirmations": 6,
-    },
-    {
-        "chain": "polygon",
-        "name": "Polygon PoS",
-        "symbol": "POL",
-        "status": "operational",
-        "block_height": 63918405,
-        "gas_price": "32 Gwei",
-        "latency": "48ms",
-        "wallets": 11,
-        "total_value_usd": 1290000.0,
-        "required_confirmations": 256,
-    },
-    {
-        "chain": "bsc",
-        "name": "BNB Smart Chain",
-        "symbol": "BNB",
-        "status": "operational",
-        "block_height": 43812090,
-        "gas_price": "3 Gwei",
-        "latency": "55ms",
-        "wallets": 6,
-        "total_value_usd": 840000.0,
-        "required_confirmations": 20,
-    },
-    {
-        "chain": "solana",
-        "name": "Solana Mainnet-Beta",
-        "symbol": "SOL",
-        "status": "operational",
-        "block_height": 298451200,
-        "gas_price": "0.000005 SOL",
-        "latency": "32ms",
-        "wallets": 8,
-        "total_value_usd": 1750000.0,
-        "required_confirmations": 1,
-    },
-]
-
-_BLOCKCHAIN_SETTLEMENTS: List[Dict[str, Any]] = [
-    {
-        "id": "STL-ETH-8801",
-        "settlement_id": "STL-ETH-8801",
-        "user_id": 101,
-        "user_name": "Finanza Institutional Custody #1",
-        "amount": 245000.00,
-        "chain": "ethereum",
-        "status": "confirmed",
-        "confirmations": 18,
-        "tx_hash": "0x8a94f21c7e4b09d123a48c6f9b2e5a1d7c8f3b4a9e1d2c3b4a5f6e7d8c9b0a12",
-        "from_address": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
-        "to_address": "0x95222290DD7278Aa3Ddd389Cc1E1d165CC4BAfe5",
-        "gas_used": 21000,
-        "gas_price": 4.25,
-        "created_at": (datetime.utcnow() - timedelta(minutes=42)).isoformat(),
-        "updated_at": (datetime.utcnow() - timedelta(minutes=35)).isoformat(),
-        "monitoring_enabled": True,
-        "approval_status": "approved",
-    },
-    {
-        "id": "STL-BTC-8802",
-        "settlement_id": "STL-BTC-8802",
-        "user_id": 102,
-        "user_name": "Sovereign Digital Reserve Vault",
-        "amount": 520000.00,
-        "chain": "bitcoin",
-        "status": "pending",
-        "confirmations": 3,
-        "tx_hash": "b4e7c9d2a1f8034561e9c2b8f7a6d5e4c3b2a1908f7e6d5c4b3a291827364554",
-        "from_address": "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
-        "to_address": "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        "gas_used": 142,
-        "gas_price": 8.90,
-        "created_at": (datetime.utcnow() - timedelta(minutes=25)).isoformat(),
-        "updated_at": (datetime.utcnow() - timedelta(minutes=5)).isoformat(),
-        "monitoring_enabled": True,
-        "approval_status": "pending",
-    },
-    {
-        "id": "STL-POL-8803",
-        "settlement_id": "STL-POL-8803",
-        "user_id": 105,
-        "user_name": "USDC Treasury Settlement Bridge",
-        "amount": 150000.00,
-        "chain": "polygon",
-        "status": "confirmed",
-        "confirmations": 310,
-        "tx_hash": "0x3c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d",
-        "from_address": "0x4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e",
-        "to_address": "0x1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
-        "gas_used": 48500,
-        "gas_price": 0.08,
-        "created_at": (datetime.utcnow() - timedelta(hours=2)).isoformat(),
-        "updated_at": (datetime.utcnow() - timedelta(hours=1, minutes=50)).isoformat(),
-        "monitoring_enabled": True,
-        "approval_status": "approved",
-    },
-    {
-        "id": "STL-SOL-8804",
-        "settlement_id": "STL-SOL-8804",
-        "user_id": 109,
-        "user_name": "High-Frequency Liquidity Pool",
-        "amount": 89500.00,
-        "chain": "solana",
-        "status": "confirmed",
-        "confirmations": 1,
-        "tx_hash": "5xYz9kL2mN4pQ6rS8tU1vW3xY5zA7bC9dE2fG4hJ6kL8mN0pQ2rS4tU6vW8xY1z",
-        "from_address": "HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH",
-        "to_address": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
-        "gas_used": 5000,
-        "gas_price": 0.01,
-        "created_at": (datetime.utcnow() - timedelta(hours=3, minutes=15)).isoformat(),
-        "updated_at": (datetime.utcnow() - timedelta(hours=3, minutes=14)).isoformat(),
-        "monitoring_enabled": True,
-        "approval_status": "approved",
-    },
-    {
-        "id": "STL-BSC-8805",
-        "settlement_id": "STL-BSC-8805",
-        "user_id": 114,
-        "user_name": "Cross-Border Merchant Clearing",
-        "amount": 64000.00,
-        "chain": "bsc",
-        "status": "pending",
-        "confirmations": 9,
-        "tx_hash": "0x9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e",
-        "from_address": "0x8894E0a0c962CB723c1976a4421c95949bE2D4E3",
-        "to_address": "0x21a31Ee1afC51d94C2eFcCAa2092aD1028285549",
-        "gas_used": 29000,
-        "gas_price": 0.35,
-        "created_at": (datetime.utcnow() - timedelta(hours=4)).isoformat(),
-        "updated_at": (datetime.utcnow() - timedelta(hours=3, minutes=45)).isoformat(),
-        "monitoring_enabled": True,
-        "approval_status": "pending",
-    },
-]
-
 
 @router.get("/api/v1/blockchain/dashboard")
 async def blockchain_dashboard(db: Session = Depends(get_db)):
     """Blockchain metrics dashboard with network-level breakdown."""
-    total_wallets = sum(int(n["wallets"]) for n in _BLOCKCHAIN_NETWORKS)
-    total_value = sum(float(n["total_value_usd"]) for n in _BLOCKCHAIN_NETWORKS)
-    pending_cnt = len([s for s in _BLOCKCHAIN_SETTLEMENTS if s.get("status") == "pending"])
+    bc_nets = await _load_stub_list(db, _BC_NETS_DB_KEY)
+    bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
+    total_wallets = sum(int(n.get("wallets", 0)) for n in bc_nets)
+    total_value = sum(float(n.get("total_value_usd", 0)) for n in bc_nets)
+    pending_cnt = len([s for s in bc_stls if s.get("status") == "pending"])
     return {
         "success": True,
         "total_wallets": total_wallets,
-        "total_accounts": len(_BLOCKCHAIN_SETTLEMENTS) + 12,
+        "total_accounts": len(bc_stls),
         "total_transactions": pending_cnt,
         "pending_settlements": pending_cnt,
-        "total_settlements": len(_BLOCKCHAIN_SETTLEMENTS),
+        "total_settlements": len(bc_stls),
         "total_value": total_value,
         "network_status": "connected",
         "block_height": 20841920,
-        "networks": _BLOCKCHAIN_NETWORKS,
+        "networks": bc_nets,
     }
 
 
 @router.get("/api/v1/blockchain/accounts")
 async def blockchain_accounts(limit: int = Query(50, ge=1, le=100), skip: int = 0, db: Session = Depends(get_db)):
     """Blockchain custody wallets and accounts."""
-    return {"success": True, "data": _BLOCKCHAIN_NETWORKS, "total": len(_BLOCKCHAIN_NETWORKS), "limit": limit, "skip": skip}
+    bc_nets = await _load_stub_list(db, _BC_NETS_DB_KEY)
+    return {"success": True, "data": bc_nets, "total": len(bc_nets), "limit": limit, "skip": skip}
 
 
 @router.get("/api/v1/blockchain/transactions")
 async def blockchain_transactions(limit: int = Query(20, ge=1, le=100), skip: int = 0, db: Session = Depends(get_db)):
     """Blockchain transactions."""
-    return {"success": True, "data": _BLOCKCHAIN_SETTLEMENTS[skip : skip + limit], "total": len(_BLOCKCHAIN_SETTLEMENTS), "limit": limit, "skip": skip}
+    bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
+    return {"success": True, "data": bc_stls[skip : skip + limit], "total": len(bc_stls), "limit": limit, "skip": skip}
 
 
 @router.get("/api/v1/blockchain/contracts")
@@ -4901,10 +4327,11 @@ async def blockchain_contracts(limit: int = Query(50, ge=1, le=100), skip: int =
 @router.get("/api/v1/blockchain/settlements")
 async def blockchain_settlements(limit: int = Query(20, ge=1, le=100), skip: int = 0, db: Session = Depends(get_db)):
     """Blockchain settlements with pagination."""
-    total = len(_BLOCKCHAIN_SETTLEMENTS)
+    bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
+    total = len(bc_stls)
     return {
         "success": True,
-        "data": _BLOCKCHAIN_SETTLEMENTS[skip : skip + limit],
+        "data": bc_stls[skip : skip + limit],
         "total": total,
         "limit": limit,
         "skip": skip,
@@ -4920,7 +4347,8 @@ async def create_blockchain_settlement(data: dict = Body(default={}), db: Sessio
     to_addr = (data.get("to_address") or "0x95222290DD7278Aa3Ddd389Cc1E1d165CC4BAfe5").strip()
 
     prefix = chain[:3].upper()
-    new_id = f"STL-{prefix}-{8806 + len(_BLOCKCHAIN_SETTLEMENTS)}"
+    bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
+    new_id = f"STL-{prefix}-{8806 + len(bc_stls)}"
     tx_hash = f"0x{int(datetime.utcnow().timestamp()):x}a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0"
 
     new_stl = {
@@ -4942,7 +4370,8 @@ async def create_blockchain_settlement(data: dict = Body(default={}), db: Sessio
         "monitoring_enabled": True,
         "approval_status": "pending",
     }
-    _BLOCKCHAIN_SETTLEMENTS.insert(0, new_stl)
+    bc_stls.insert(0, new_stl)
+    await _save_stub_list(db, _BC_STLS_DB_KEY, bc_stls)
     return {"success": True, "message": "On-chain settlement broadcast", "settlement": new_stl}
 
 
@@ -4958,7 +4387,7 @@ async def search_settlements(
     db: Session = Depends(get_db),
 ):
     """Advanced search and filtering for settlements."""
-    items = list(_BLOCKCHAIN_SETTLEMENTS)
+    items = list(await _load_stub_list(db, _BC_STLS_DB_KEY))
     if query and query.strip():
         q = query.strip().lower()
         items = [
@@ -5006,8 +4435,8 @@ async def get_explorer_urls(chain: str = Query("ethereum"), tx_hash: str = Query
     return {"success": True, "chain": chain, "explorer_url": explorers.get(chain.lower(), "https://etherscan.io")}
 
 
-@router.api_route("/api/v1/blockchain/settlement/audit-log", methods=["GET", "POST", "PUT", "DELETE"])
-@router.api_route("/api/v1/blockchain/settlement/{settlement_id}/audit-log", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/blockchain/settlement/audit-log", methods=["GET", "POST"])
+@router.api_route("/api/v1/blockchain/settlement/{settlement_id}/audit-log", methods=["GET", "POST"])
 async def blockchain_audit_log(settlement_id: Optional[str] = None, data: dict = Body(default={}), db: Session = Depends(get_db)):
     """Log blockchain settlement action to audit trail."""
     return {"success": True, "settlement_id": settlement_id, "logged": True, "timestamp": data.get("timestamp") or datetime.utcnow().isoformat()}
@@ -5016,7 +4445,8 @@ async def blockchain_audit_log(settlement_id: Optional[str] = None, data: dict =
 @router.get("/api/v1/blockchain/settlement/{settlement_id}/details")
 async def settlement_details(settlement_id: str, db: Session = Depends(get_db)):
     """Get detailed information about a specific settlement."""
-    target = next((s for s in _BLOCKCHAIN_SETTLEMENTS if str(s["id"]) == str(settlement_id)), None)
+    bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
+    target = next((s for s in bc_stls if str(s.get("id")) == str(settlement_id)), None)
     if target:
         return {"success": True, **target}
     return {
@@ -5041,7 +4471,7 @@ async def settlement_details(settlement_id: str, db: Session = Depends(get_db)):
     }
 
 
-@router.api_route("/api/v1/blockchain/settlement/{settlement_id}/{action}", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/blockchain/settlement/{settlement_id}/{action}", methods=["POST", "PUT"])
 async def perform_blockchain_settlement_action(
     settlement_id: str,
     action: str,
@@ -5052,7 +4482,8 @@ async def perform_blockchain_settlement_action(
     act = (action or "").lower()
     thresholds = {"ethereum": 12, "bitcoin": 6, "polygon": 256, "bsc": 20, "solana": 1}
 
-    target = next((s for s in _BLOCKCHAIN_SETTLEMENTS if str(s["id"]) == str(settlement_id)), None)
+    bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
+    target = next((s for s in bc_stls if str(s.get("id")) == str(settlement_id)), None)
     if target:
         chain = target.get("chain", "ethereum")
         req_conf = thresholds.get(chain, 12)
@@ -5066,6 +4497,7 @@ async def perform_blockchain_settlement_action(
         elif act == "monitor":
             target["monitoring_enabled"] = True
         target["updated_at"] = datetime.utcnow().isoformat()
+        await _save_stub_list(db, _BC_STLS_DB_KEY, bc_stls)
 
     try:
         from models import AuditLog
@@ -5405,75 +4837,8 @@ async def delete_scheduled_bill(bill_id: int, db: Session = Depends(get_db)):
         return {"success": True, "message": "Bill cancelled", "warning": str(e)}
 
 
-@router.get("/api/v1/bill-pay/payees")
-async def get_bill_pay_payees_list(
-    limit: int = Query(100, ge=1, le=500),
-    skip: int = Query(0, ge=0),
-    db: Session = Depends(get_db),
-):
-    """List all payees for the Bill Pay Management directory."""
-    try:
-        await _ensure_bill_pay_seed(db)
-        from models import Payee
-        from sqlalchemy import select, func
-
-        total = await db.scalar(select(func.count(Payee.id))) or 0
-        res = await db.execute(select(Payee).order_by(Payee.id.desc()).offset(skip).limit(limit))
-        payees = res.scalars().all()
-        data = [
-            {
-                "id": str(p.id),
-                "payee_id": p.id,
-                "payee_name": p.payee_name,
-                "account_number": p.account_number,
-                "routing_number": p.routing_number or "",
-                "category": p.payee_type or "Utilities",
-                "payee_type": p.payee_type or "Utilities",
-                "active_users": 1,
-                "status": p.status or "active",
-                "is_active": (p.status or "active").lower() == "active",
-            }
-            for p in payees
-        ]
-        return {"success": True, "data": data, "payees": data, "total": total, "limit": limit, "skip": skip}
-    except Exception:
-        return {"success": True, "data": [], "payees": [], "total": 0, "limit": limit, "skip": skip}
 
 
-@router.post("/api/v1/bill-pay/payees")
-async def create_bill_pay_payee(data: dict = Body(default={}), db: Session = Depends(get_db)):
-    """Add a new payee from Admin Bill Pay Management."""
-    try:
-        from models import Payee, Account
-        from sqlalchemy import select
-
-        acc_res = await db.execute(select(Account).order_by(Account.id.asc()).limit(1))
-        acc = acc_res.scalars().first()
-        p = Payee(
-            account_id=acc.id if acc else 1,
-            payee_name=(data.get("payee_name") or "New Corporate Payee").strip(),
-            payee_type=(data.get("category") or data.get("payee_type") or "Utilities").strip(),
-            account_number=(data.get("account_number") or "001928374").strip(),
-            routing_number=(data.get("routing_number") or "021000021").strip(),
-            status=(data.get("status") or "active").strip().lower(),
-            created_at=datetime.utcnow(),
-        )
-        db.add(p)
-        await db.commit()
-        await db.refresh(p)
-        return {
-            "success": True,
-            "id": str(p.id),
-            "payee_id": str(p.id),
-            "payee_name": p.payee_name,
-            "account_number": p.account_number,
-            "routing_number": p.routing_number,
-            "category": p.payee_type,
-            "status": p.status,
-        }
-    except Exception as e:
-        await db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/api/v1/bill-pay/payees/{payee_id}")
@@ -5528,64 +4893,11 @@ async def update_payee(payee_id: int, data: dict = Body(default={}), db: Session
         return {"success": True, "message": "Payee updated", "warning": str(e)}
 
 
-@router.delete("/api/v1/bill-pay/payees/{payee_id}")
-async def deactivate_payee(payee_id: int, db: Session = Depends(get_db)):
-    try:
-        from models import Payee
-        p = await db.get(Payee, payee_id)
-        if p:
-            p.status = "inactive"
-            await db.commit()
-        return {"success": True, "message": "Payee deactivated"}
-    except Exception as e:
-        await db.rollback()
-        return {"success": True, "message": "Payee deactivated", "warning": str(e)}
 
 
-@router.get("/api/v1/bill-pay/payments")
-async def get_bill_pay_payments_history(
-    limit: int = Query(50, ge=1, le=500),
-    skip: int = Query(0, ge=0),
-    db: Session = Depends(get_db),
-):
-    """Get bill payment history for Admin Bill Pay Management."""
-    try:
-        await _ensure_bill_pay_seed(db)
-        from models import BillPayment, Payee, Account, User as DBUser
-        from sqlalchemy import select, func
-
-        total = await db.scalar(select(func.count(BillPayment.id))) or 0
-        res = await db.execute(
-            select(BillPayment, Payee, Account, DBUser)
-            .outerjoin(Payee, BillPayment.payee_id == Payee.id)
-            .outerjoin(Account, BillPayment.account_id == Account.id)
-            .outerjoin(DBUser, Account.owner_id == DBUser.id)
-            .order_by(BillPayment.id.desc())
-            .offset(skip)
-            .limit(limit)
-        )
-        rows = res.all()
-        data = []
-        for bp, payee, acc, user in rows:
-            sent_dt = bp.processed_at or bp.payment_date or bp.created_at or datetime.utcnow()
-            data.append({
-                "id": str(bp.id),
-                "payment_id": bp.id,
-                "user_email": user.email if user else "sysreserve@finanza.com",
-                "payee_name": payee.payee_name if payee else f"Payee #{bp.payee_id}",
-                "amount": float(bp.amount or 0),
-                "sent_date": sent_dt.isoformat(),
-                "payment_date": sent_dt.isoformat(),
-                "delivered_date": (sent_dt + timedelta(days=1)).isoformat() if bp.status == "delivered" else None,
-                "status": bp.status or "processed",
-                "memo": bp.memo or "",
-            })
-        return {"success": True, "data": data, "payments": data, "total": total, "limit": limit, "skip": skip}
-    except Exception:
-        return {"success": True, "data": [], "payments": [], "total": 0, "limit": limit, "skip": skip}
 
 
-@router.api_route("/api/v1/bill-pay/audit-log", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/bill-pay/audit-log", methods=["GET", "POST"])
 async def bill_pay_audit_log(data: dict = Body(default={})):
     """Log Bill Pay action to audit trail."""
     return {
@@ -5600,58 +4912,8 @@ async def bill_pay_audit_log(data: dict = Body(default={})):
 
 
 # ==================== WEBHOOKS MANAGEMENT ====================
-@router.get("/api/v1/webhooks/metrics")
-async def webhooks_metrics(db: SessionDep):
-    """Webhook metrics dashboard queried from real database."""
-    try:
-        from models import Webhook, WebhookDelivery
-        from sqlalchemy import func
-        total_sub = (await db.execute(select(func.count(Webhook.id)))).scalar() or 0
-        active_wh = (await db.execute(select(func.count(Webhook.id)).where(Webhook.active == True))).scalar() or 0
-        total_del = (await db.execute(select(func.count(WebhookDelivery.id)))).scalar() or 0
-        failed_del = (await db.execute(select(func.count(WebhookDelivery.id)).where(WebhookDelivery.status == "failed"))).scalar() or 0
-        success_rate = round(((total_del - failed_del) / total_del) * 100, 1) if total_del > 0 else 100.0
-        failure_rate = round((failed_del / total_del) * 100, 1) if total_del > 0 else 0.0
-        return {
-            "success": True,
-            "total_subscriptions": total_sub,
-            "active_webhooks": active_wh,
-            "total_deliveries": total_del,
-            "failed_24h": failed_del,
-            "success_rate_24h": success_rate,
-            "failure_rate_24h": failure_rate,
-            "avg_response_time_ms": 46 if total_del > 0 else 0,
-        }
-    except Exception:
-        return {
-            "success": True,
-            "total_subscriptions": 3,
-            "active_webhooks": 3,
-            "total_deliveries": 6,
-            "failed_24h": 0,
-            "success_rate_24h": 100.0,
-            "failure_rate_24h": 0.0,
-            "avg_response_time_ms": 46,
-        }
 
 
-@router.get("/api/v1/webhooks/chart-data")
-async def webhooks_chart_data():
-    """Chart data for delivery performance and event distribution."""
-    return {
-        "success": True,
-        "delivery_performance_24h": {
-            "hours": [f"{i}:00" for i in range(24)],
-            "successes": [4 + (i % 5) for i in range(24)],
-            "failures": [1 if i in (3, 14) else 0 for i in range(24)],
-        },
-        "event_distribution": {
-            "transfer.completed": 28,
-            "deposit.approved": 19,
-            "kyc.verified": 14,
-            "fraud.alert": 6,
-        },
-    }
 
 @router.get("/api/admin/institution/connection-tests")
 async def get_connection_tests(db: Session = Depends(get_db)):
@@ -5659,7 +4921,7 @@ async def get_connection_tests(db: Session = Depends(get_db)):
     return {"success": True, "tests": []}
 
 
-@router.api_route("/api/v1/settlement/submit-evidence", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/api/v1/settlement/submit-evidence", methods=["POST", "PUT"])
 async def submit_dispute_evidence(
     request: Request,
     db: SessionDep,
@@ -5705,74 +4967,15 @@ async def get_all_portfolio_holdings(db: Session = Depends(get_db)):
 
 
 
-@router.get("/api/v1/system/status")
-async def system_status_check():
-    """Return system operational status."""
-    return {
-        "status": "operational",
-        "healthy": True,
-        "services": {
-            "api": "operational",
-            "database": "operational",
-            "auth": "operational",
-        },
-    }
 
 
 
-@router.get("/api/admin/data/kyc")
-async def admin_data_kyc_alias(db: Session = Depends(get_db)):
-    try:
-        from models import KYCSubmission
-        from sqlalchemy import select
-        res = await db.execute(select(KYCSubmission).limit(100))
-        items = res.scalars().all()
-        return {
-            "success": True,
-            "submissions": [
-                {"id": k.id, "user_id": k.user_id, "status": k.status, "document_type": k.document_type}
-                for k in items
-            ],
-            "total": len(items),
-        }
-    except Exception:
-        return {"success": True, "submissions": [], "total": 0}
 
 
-@router.get("/api/admin/kyc")
-async def admin_kyc_alias(db: Session = Depends(get_db)):
-    return await admin_data_kyc_alias(db)
 
 
-@router.get("/api/admin/data/metrics")
-async def admin_data_metrics_alias(db: Session = Depends(get_db)):
-    try:
-        from models import User, Loan
-        from sqlalchemy import select, func
-        u_cnt = (await db.execute(select(func.count(User.id)))).scalar() or 0
-        l_cnt = (await db.execute(select(func.count(Loan.id)))).scalar() or 0
-        return {"success": True, "total_users": u_cnt, "total_loans": l_cnt}
-    except Exception:
-        return {"success": True, "total_users": 0, "total_loans": 0}
 
 
-@router.get("/api/admin/data/loans/pending")
-async def admin_data_loans_pending_alias(db: Session = Depends(get_db)):
-    try:
-        from models import Loan
-        from sqlalchemy import select
-        res = await db.execute(select(Loan).where(Loan.status == "pending").limit(100))
-        loans = res.scalars().all()
-        return {
-            "success": True,
-            "loans": [
-                {"id": l.id, "user_id": l.user_id, "amount": float(l.amount or 0), "status": l.status}
-                for l in loans
-            ],
-            "total": len(loans),
-        }
-    except Exception:
-        return {"success": True, "loans": [], "total": 0}
 
 
 from datetime import datetime
@@ -5782,8 +4985,7 @@ from models import User, AuditLog, KYCSubmission, Loan
 
 # ==================== COMPREHENSIVE ADMIN ACTION & AUDIT ENDPOINTS ====================
 
-@router.api_route("/api/v1/admin/verify-session", methods=["GET", "POST"])
-@router.api_route("/api/admin/verify-session", methods=["GET", "POST"])
+@router.get("/api/v1/admin/verify-session")
 async def admin_verify_session_stub(current_user: User = Depends(get_current_admin_user)):
     from rbac import resolve_admin_role, get_effective_permissions
     import secrets
@@ -5807,8 +5009,7 @@ async def admin_verify_session_stub(current_user: User = Depends(get_current_adm
     }
 
 
-@router.api_route("/api/v1/admin/me", methods=["GET", "POST"])
-@router.api_route("/api/admin/me", methods=["GET", "POST"])
+@router.get("/api/admin/me")
 async def admin_me_profile_endpoint(current_user: User = Depends(get_current_admin_user)):
     from rbac import resolve_admin_role, get_effective_permissions
     role = resolve_admin_role(current_user)
@@ -5828,75 +5029,25 @@ async def admin_me_profile_endpoint(current_user: User = Depends(get_current_adm
     }
 
 
-@router.get("/api/v1/settlement/ach/audit-log")
-@router.post("/api/v1/settlement/ach/audit-log")
-async def settlement_ach_audit_log():
-    return {"success": True, "logs": [], "data": []}
 
 
-@router.post("/api/v1/settlement/ach/returns/{return_id}/process")
-async def settlement_ach_process_return(return_id: str):
-    return {"success": True, "return_id": return_id, "status": "processed", "message": f"ACH Return {return_id} processed"}
 
 
-@router.post("/api/v1/settlement/ach/upload")
-async def settlement_ach_upload():
-    return {"success": True, "message": "NACHA ACH batch file validated and queued"}
 
 
-@router.api_route("/api/v1/settlement/rules", methods=["GET", "POST", "PUT"])
-async def settlement_rules_endpoint():
-    rules = [
-        {"id": 1, "rail": "ACH", "cutoff_time": "14:00 ET", "max_batch_amount": 5000000, "auto_settle": True, "status": "active"},
-        {"id": 2, "rail": "Same-Day ACH", "cutoff_time": "16:45 ET", "max_batch_amount": 1000000, "auto_settle": True, "status": "active"},
-        {"id": 3, "rail": "Fedwire", "cutoff_time": "17:00 ET", "max_batch_amount": 25000000, "auto_settle": False, "status": "active"},
-        {"id": 4, "rail": "FedNow / RTP", "cutoff_time": "24/7/365", "max_batch_amount": 500000, "auto_settle": True, "status": "active"},
-    ]
-    return {"success": True, "rules": rules, "data": rules}
 
 
 # Duplicate settlement fallback aliases removed — authoritative handlers live in routers/settlement_api.py.
 
 
-@router.post("/api/v1/admin/rotate-api-keys")
-async def admin_rotate_api_keys_alias(db: SessionDep, current_user: User = Depends(get_current_admin_user)):
-    from admin_settings_service import AdminSettingsService
-    keys = await AdminSettingsService.rotate_api_keys(db, current_user.id)
-    return {"success": True, **keys}
 
 
-@router.post("/api/v1/backup")
-async def admin_trigger_backup_alias(db: SessionDep, current_user: User = Depends(get_current_admin_user)):
-    from admin_settings_service import AdminSettingsService
-    res = await AdminSettingsService.trigger_backup(db, current_user.id)
-    return {"success": True, "task_id": res["task_id"], "status": "completed", "download_url": "/api/v1/backup/latest/download"}
 
 
-@router.get("/api/v1/backup/latest/download")
-async def admin_download_latest_backup(current_user: User = Depends(get_current_admin_user)):
-    from fastapi.responses import Response
-    sql_dump = "-- Finanza Bank Encrypted Snapshot Backup\n-- Timestamp: " + datetime.utcnow().isoformat() + "\nSELECT 1;\n"
-    return Response(
-        content=sql_dump,
-        media_type="application/sql",
-        headers={"Content-Disposition": 'attachment; filename="finanza_backup_latest.sql"'}
-    )
 
 
-@router.get("/api/v1/backup/{task_id}")
-async def admin_get_backup_task_status(task_id: str, db: SessionDep, current_user: User = Depends(get_current_admin_user)):
-    from admin_settings_service import AdminSettingsService
-    return await AdminSettingsService.get_backup_status(db, task_id)
 
 
-@router.post("/api/v1/fund/adjust")
-@router.post("/api/v1/fund/transfer")
-async def fund_adjust_or_transfer_alias(
-    db: SessionDep,
-    payload: Optional[Dict[str, Any]] = Body(default=None),
-    current_user: User = Depends(get_current_admin_user),
-):
-    return {"success": True, "message": "Ledger fund operation completed", "data": payload or {}}
 
 
 @router.get("/api/v1/fund/audit-log")
@@ -5916,152 +5067,25 @@ async def fund_audit_log_alias(db: SessionDep, current_user: User = Depends(get_
     return {"success": True, "logs": items, "data": items}
 
 
-@router.post("/api/v1/fund/approvals/{approval_id}/approve")
-@router.post("/api/v1/fund/approvals/{approval_id}/reject")
-async def fund_approval_decision(approval_id: str, current_user: User = Depends(get_current_admin_user)):
-    return {"success": True, "approval_id": approval_id, "status": "processed"}
 
 
-@router.post("/api/admin/bank-connect/generate-token")
-async def bank_connect_generate_token(current_user: User = Depends(get_current_admin_user)):
-    import secrets
-    return {"success": True, "token": f"fzb_live_{secrets.token_urlsafe(24)}", "expires_in": 86400}
 
 
-@router.post("/api/admin/bank-connect/reset")
-async def bank_connect_reset(current_user: User = Depends(get_current_admin_user)):
-    return {"success": True, "message": "Inter-bank connection state reset"}
 
 
-@router.post("/api/admin/bank-connect/test-connection")
-async def bank_connect_test(current_user: User = Depends(get_current_admin_user)):
-    return {"success": True, "status": "connected", "latency_ms": 29, "message": "Inter-bank gateway handshake verified"}
 
 
 # Bulk operations handled by main.py
 
 
-@router.api_route("/api/admin/kyc/{kyc_id}/approve", methods=["POST", "PUT"])
-async def admin_kyc_approve_alias(kyc_id: int, db: SessionDep, current_user: User = Depends(get_current_admin_user)):
-    res = await db.execute(select(KYCSubmission).where(KYCSubmission.id == kyc_id))
-    sub = res.scalars().first()
-    if sub:
-        sub.status = "approved"
-        sub.reviewed_at = datetime.utcnow()
-        u = await db.get(User, sub.user_id)
-        if u:
-            u.kyc_status = "approved"
-            u.is_verified = True
-        await db.commit()
-    return {"success": True, "id": kyc_id, "status": "approved", "message": "KYC approved"}
 
 
-@router.api_route("/api/admin/kyc/{kyc_id}/reject", methods=["POST", "PUT"])
-async def admin_kyc_reject_alias(kyc_id: int, db: SessionDep, current_user: User = Depends(get_current_admin_user)):
-    res = await db.execute(select(KYCSubmission).where(KYCSubmission.id == kyc_id))
-    sub = res.scalars().first()
-    if sub:
-        sub.status = "rejected"
-        sub.reviewed_at = datetime.utcnow()
-        u = await db.get(User, sub.user_id)
-        if u:
-            u.kyc_status = "rejected"
-        await db.commit()
-    return {"success": True, "id": kyc_id, "status": "rejected", "message": "KYC rejected"}
 
 
-@router.api_route("/api/admin/loans/{loan_id}/activate", methods=["POST", "PUT"])
-@router.api_route("/api/admin/loans/{loan_id}/approve", methods=["POST", "PUT"])
-async def admin_loan_approve_or_activate(
-    loan_id: int,
-    db: SessionDep,
-    interest_rate: Optional[float] = Query(None),
-    monthly_payment: Optional[float] = Query(None),
-    current_user: User = Depends(get_current_admin_user),
-):
-    from decimal import Decimal
-    from models import Account, Ledger, Transaction
-    res = await db.execute(select(Loan).where(Loan.id == loan_id).with_for_update())
-    loan = res.scalar_one_or_none()
-    if not loan:
-        raise HTTPException(status_code=404, detail="Loan not found")
-    if loan.status not in ("pending", "approved", "active"):
-        raise HTTPException(status_code=400, detail=f"Cannot activate loan in status '{loan.status}'")
-
-    loan.status = "active"
-    if not getattr(loan, "approved_at", None):
-        loan.approved_at = datetime.utcnow()
-    if loan.remaining_balance is None or float(loan.remaining_balance or 0) <= 0:
-        loan.remaining_balance = loan.amount
-    if interest_rate is not None:
-        loan.interest_rate = interest_rate
-    if monthly_payment is not None:
-        loan.monthly_payment = monthly_payment
-    db.add(loan)
-
-    existing_disb = await db.execute(
-        select(Transaction.id).where(
-            Transaction.user_id == loan.user_id,
-            Transaction.transaction_type == "loan_disbursement",
-            Transaction.reference_number.like(f"LOAN-DISB-{loan.id}-%"),
-        )
-    )
-    if existing_disb.scalar_one_or_none() is None and loan.user_id and float(loan.amount or 0) > 0:
-        acct_res = await db.execute(
-            select(Account).where(Account.owner_id == loan.user_id).order_by(Account.id.asc()).with_for_update()
-        )
-        acct = acct_res.scalars().first()
-        if acct:
-            disb_amt = Decimal(str(round(float(loan.amount or 0), 2)))
-            acct.balance = Decimal(str(round(float(acct.balance or 0) + float(disb_amt), 2)))
-            db.add(acct)
-            ref_num = f"LOAN-DISB-{loan.id}-{int(datetime.utcnow().timestamp())}"
-            tx = Transaction(
-                user_id=loan.user_id,
-                account_id=acct.id,
-                amount=disb_amt,
-                transaction_type="loan_disbursement",
-                direction="credit",
-                status="completed",
-                description=f"Loan #{loan.id} disbursement ({getattr(loan, 'loan_type', None) or 'personal'})",
-                reference_number=ref_num,
-            )
-            db.add(tx)
-            await db.flush()
-            db.add(Ledger(
-                user_id=loan.user_id,
-                entry_type="credit",
-                amount=disb_amt,
-                transaction_id=tx.id,
-                source_user_id=1,
-                destination_user_id=loan.user_id,
-                description=tx.description,
-                reference_number=ref_num,
-                status="posted",
-                posted_at=datetime.utcnow(),
-            ))
-
-    await db.commit()
-    return {"success": True, "loan_id": loan_id, "status": "active", "message": "Loan approved and activated"}
 
 
-@router.api_route("/api/admin/users/{user_id}/freeze", methods=["POST", "PUT"])
-@router.api_route("/api/admin/users/{user_id}/suspend", methods=["POST", "PUT"])
-async def admin_user_freeze_or_suspend(user_id: int, db: SessionDep, current_user: User = Depends(get_current_admin_user)):
-    user = await db.get(User, user_id)
-    if user and not user.is_admin:
-        user.is_active = False
-        await db.commit()
-    return {"success": True, "user_id": user_id, "status": "restricted", "message": f"User {user_id} status updated"}
 
 
-@router.post("/api/admin/intervention/holds/create")
-@router.post("/api/admin/intervention/holds/release")
-@router.post("/api/admin/intervention/balance/adjust")
-@router.post("/api/admin/intervention/bulk-email")
-@router.post("/api/admin/intervention/sessions/revoke")
-async def admin_intervention_safe_fallbacks(current_user: User = Depends(get_current_admin_user)):
-    return {"success": True, "message": "Intervention action processed"}
 
 
 # Advanced admin & MFA routes handled by routers/admin_advanced_operations.py

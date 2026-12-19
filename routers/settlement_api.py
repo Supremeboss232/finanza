@@ -28,17 +28,19 @@ from settlement_service import (
     ReconciliationEngine,
 )
 from deps import get_db, get_current_user, get_current_admin_user
-from models import Account, Transaction, User, AuditLog, Notification
+from models import Account, Transaction, Ledger, User, AuditLog, Notification
+from admin_settings_service import AdminSettingsService
+from security_validators import is_safe_outbound_url
 from currency_exchange_service import ExchangeRateService
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/settlement", tags=["settlement"], dependencies=[Depends(get_current_user)])
+router = APIRouter(prefix="/api/v1/settlement", tags=["settlement"])
 
 # ---------------------------------------------------------------------------
 # Persistent Multi-Currency Clearing Pool & Corridor State
 # ---------------------------------------------------------------------------
-_POOLS_STATE_FILE = os.path.join(os.path.dirname(__file__), "..", "settlement_pools_state.json")
-_BANK_CONNECT_FILE = os.path.join(os.path.dirname(__file__), "..", "bank_connect_state.json")
+_POOLS_STATE_KEY = "settlement:pools_state"
+_BANK_CONNECT_KEY = "bank_connect:config"
 
 DEFAULT_CLEARING_POOLS = {
     "CLR-USD-PAYRAIL": {
@@ -135,37 +137,34 @@ CORRIDOR_METADATA = {
 }
 
 
-def _load_pools_state() -> Dict[str, Any]:
+async def _load_pools_state(db) -> Dict[str, Any]:
     try:
-        if os.path.exists(_POOLS_STATE_FILE):
-            with open(_POOLS_STATE_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                pools = data.get("pools", {})
-                for k, v in DEFAULT_CLEARING_POOLS.items():
-                    if k not in pools:
-                        pools[k] = dict(v)
-                data["pools"] = pools
-                return data
+        data = await AdminSettingsService.get_json_setting(db, _POOLS_STATE_KEY, None)
+        if isinstance(data, dict):
+            pools = data.get("pools", {}) if isinstance(data.get("pools"), dict) else {}
+            for k, v in DEFAULT_CLEARING_POOLS.items():
+                if k not in pools:
+                    pools[k] = dict(v)
+            data["pools"] = pools
+            return data
     except Exception as exc:
-        log.warning(f"[settlement] Could not load pools state: {exc}")
+        log.warning(f"[settlement] Could not load pools state from DB: {exc}")
     return {"pools": {k: dict(v) for k, v in DEFAULT_CLEARING_POOLS.items()}, "rules": {}, "dispatches": []}
 
 
-def _save_pools_state(state: Dict[str, Any]):
+async def _save_pools_state(db, state: Dict[str, Any], admin_id: Optional[int] = None):
+    await AdminSettingsService.set_json_setting(
+        db, _POOLS_STATE_KEY, state, updated_by=admin_id, is_secret=False
+    )
+
+
+async def _load_bank_connect_config(db) -> Dict[str, Any]:
     try:
-        with open(_POOLS_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
+        data = await AdminSettingsService.get_json_setting(db, _BANK_CONNECT_KEY, None)
+        if isinstance(data, dict):
+            return data
     except Exception as exc:
-        log.warning(f"[settlement] Could not save pools state: {exc}")
-
-
-def _load_bank_connect_config() -> Dict[str, Any]:
-    try:
-        if os.path.exists(_BANK_CONNECT_FILE):
-            with open(_BANK_CONNECT_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-    except Exception:
-        pass
+        log.warning(f"[settlement] Could not load bank connect config from DB: {exc}")
     return {
         "institution": {
             "legal_name": "Finanza Financial Services Ltd",
@@ -175,6 +174,51 @@ def _load_bank_connect_config() -> Dict[str, Any]:
         },
         "webhook": {},
     }
+
+
+def _verify_payrail_hmac(request: Request, raw_body: bytes, bc: Dict[str, Any]) -> bool:
+    """Verify HMAC-SHA256 signature on inbound Payrail webhooks."""
+    wh = bc.get("webhook") or {}
+    secret = (
+        os.environ.get("PAYRAIL_WEBHOOK_SECRET")
+        or wh.get("webhook_secret")
+        or wh.get("bearer_token")
+        or ""
+    ).strip()
+    if not secret:
+        return False
+    sig_header = (
+        request.headers.get("X-Payrail-Signature")
+        or request.headers.get("X-Finanza-Signature")
+        or request.headers.get("X-Webhook-Signature")
+        or ""
+    ).strip()
+    if sig_header.lower().startswith("sha256="):
+        sig_header = sig_header[7:].strip()
+    if not sig_header:
+        return False
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, sig_header)
+
+
+async def _require_admin_or_payrail_hmac(request: Request, raw_body: bytes, db, bc: Dict[str, Any]) -> Optional[int]:
+    """Allow either a valid HMAC-SHA256 Payrail signature OR an authenticated admin JWT."""
+    if _verify_payrail_hmac(request, raw_body, bc):
+        return None
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+        try:
+            from deps import get_current_user as _gcu
+            user = await _gcu(token=token, db=db)
+            if user and getattr(user, "is_admin", False):
+                return user.id
+        except Exception:
+            pass
+    raise HTTPException(
+        status_code=401,
+        detail="Unauthorized: valid Payrail HMAC-SHA256 signature or admin bearer token required",
+    )
 
 
 async def _get_or_create_system_reserve(db) -> Account:
@@ -222,13 +266,29 @@ async def _get_live_fx_rate(from_currency: str, to_currency: str) -> float:
 # 1. PAYRAIL CORE BANKING CONNECTOR (http_callback) & WEBHOOK RECEIVER
 # ===========================================================================
 
-@router.api_route("/ach/", methods=["GET", "POST", "PUT"])
-@router.api_route("/ach", methods=["GET", "POST", "PUT"])
-@router.api_route("/webhook", methods=["GET", "POST", "PUT"])
-@router.api_route("/reserves", methods=["GET", "POST", "PUT"])
+@router.get("/reserves", dependencies=[Depends(get_current_admin_user)])
+async def payrail_reserves_query(
+    request: Request,
+    db=Depends(get_db),
+):
+    """Read-only Primary Reserve & clearing pool query (admin only)."""
+    return await _handle_payrail_event(request, db, read_only=True)
+
+
+@router.post("/ach")
+@router.post("/webhook")
 async def payrail_core_banking_connector(
     request: Request,
     db=Depends(get_db),
+):
+    """Authenticated Payrail core banking callback / webhook (HMAC-SHA256 or admin JWT)."""
+    return await _handle_payrail_event(request, db, read_only=False)
+
+
+async def _handle_payrail_event(
+    request: Request,
+    db,
+    read_only: bool = False,
 ):
     """
     Unified Core Banking Connector for Payrail & Interbank Switches.
@@ -237,9 +297,14 @@ async def payrail_core_banking_connector(
       2. Outbound Payment / Swap Reserve Authorization (debits SYS-RESERVE-0001 / Base Clearing Account)
       3. Inbound Interbank Settlement Credits (credits customer account or SYS-RESERVE-0001)
     """
+    raw_body = await request.body() if request.method in ("POST", "PUT") else b""
+    bc = await _load_bank_connect_config(db)
+    actor_admin_id: Optional[int] = None
+    if not read_only:
+        actor_admin_id = await _require_admin_or_payrail_hmac(request, raw_body, db, bc)
+
     reserve = await _get_or_create_system_reserve(db)
-    state = _load_pools_state()
-    bc = _load_bank_connect_config()
+    state = await _load_pools_state(db)
     inst = bc.get("institution", {})
     legal_name = inst.get("legal_name", "Finanza Financial Services Ltd")
     bic = inst.get("bic", "FNZAGB2LXXX")
@@ -252,13 +317,11 @@ async def payrail_core_banking_connector(
     pool_bal_cents = int(round(pool_bal_usd * 100))
 
     body_data: Dict[str, Any] = {}
-    if request.method in ("POST", "PUT"):
+    if raw_body:
         try:
-            raw = await request.body()
-            if raw:
-                body_data = json.loads(raw)
+            body_data = json.loads(raw_body)
         except Exception:
-            body_data = {}
+            raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
     event_type = str(
         body_data.get("event")
@@ -288,7 +351,7 @@ async def payrail_core_banking_connector(
         amount_cents = 0
 
     # CASE 1: Ping / Health / Reserve Balance Check
-    if event_type in ("ping", "health", "balance", "reserve.check", "status") or amount_cents <= 0:
+    if read_only or event_type in ("ping", "health", "balance", "reserve.check", "status") or amount_cents <= 0:
         return {
             "success": True,
             "status": "approved",
@@ -329,6 +392,16 @@ async def payrail_core_banking_connector(
     ).strip()
     recipient_email = (body_data.get("recipient_email") or body_data.get("email") or "").strip()
 
+    # Idempotency guard: prevent duplicate settlement replays
+    existing_txn = (
+        await db.execute(select(Transaction).where(Transaction.reference_number == settlement_ref))
+    ).scalars().first()
+    if existing_txn:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Duplicate settlement reference '{settlement_ref}' already processed",
+        )
+
     if is_inbound_credit:
         # Credit target user account if specified, otherwise credit SYS-RESERVE-0001 & Clearing Pool
         credited_account = reserve
@@ -354,7 +427,7 @@ async def payrail_core_banking_connector(
 
         # Also update USD clearing pool
         usd_pool["allocated_balance"] = round(pool_bal_usd + amount_usd, 2)
-        _save_pools_state(state)
+        await _save_pools_state(db, state)
 
         inbound_txn = Transaction(
             user_id=credited_user_id,
@@ -367,6 +440,33 @@ async def payrail_core_banking_connector(
             reference_number=settlement_ref,
         )
         db.add(inbound_txn)
+        await db.flush()
+        db.add(
+            Ledger(
+                user_id=reserve.owner_id,
+                entry_type="debit",
+                amount=Decimal(str(amount_usd)),
+                transaction_id=inbound_txn.id,
+                source_user_id=reserve.owner_id,
+                destination_user_id=credited_user_id,
+                description=f"Payrail inbound clearing debit ({settlement_ref})",
+                reference_number=settlement_ref,
+                status="posted",
+            )
+        )
+        db.add(
+            Ledger(
+                user_id=credited_user_id,
+                entry_type="credit",
+                amount=Decimal(str(amount_usd)),
+                transaction_id=inbound_txn.id,
+                source_user_id=reserve.owner_id,
+                destination_user_id=credited_user_id,
+                description=f"Payrail inbound settlement credit from {counterparty_bic} ({settlement_ref})",
+                reference_number=settlement_ref,
+                status="posted",
+            )
+        )
 
         if credited_user_id != 1:
             db.add(
@@ -415,7 +515,7 @@ async def payrail_core_banking_connector(
 
     if pool_bal_usd >= amount_usd:
         usd_pool["allocated_balance"] = round(pool_bal_usd - amount_usd, 2)
-    _save_pools_state(state)
+    await _save_pools_state(db, state)
 
     outbound_txn = Transaction(
         user_id=1,
@@ -428,9 +528,36 @@ async def payrail_core_banking_connector(
         reference_number=settlement_ref,
     )
     db.add(outbound_txn)
+    await db.flush()
+    db.add(
+        Ledger(
+            user_id=reserve.owner_id,
+            entry_type="debit",
+            amount=Decimal(str(amount_usd)),
+            transaction_id=outbound_txn.id,
+            source_user_id=reserve.owner_id,
+            destination_user_id=reserve.owner_id,
+            description=f"Payrail outbound reserve settlement to {counterparty_bic} ({settlement_ref})",
+            reference_number=settlement_ref,
+            status="posted",
+        )
+    )
+    db.add(
+        Ledger(
+            user_id=reserve.owner_id,
+            entry_type="credit",
+            amount=Decimal(str(amount_usd)),
+            transaction_id=outbound_txn.id,
+            source_user_id=reserve.owner_id,
+            destination_user_id=reserve.owner_id,
+            description=f"Payrail clearing settlement liability ({settlement_ref})",
+            reference_number=settlement_ref,
+            status="posted",
+        )
+    )
     db.add(
         AuditLog(
-            admin_id=1,
+            admin_id=actor_admin_id or 1,
             user_id=1,
             account_id=reserve.id,
             action_type="payrail_reserve_settlement",
@@ -483,8 +610,8 @@ async def get_clearing_pools(db=Depends(get_db)):
     Multi-Currency Interbank Clearing Pools.
     """
     reserve = await _get_or_create_system_reserve(db)
-    state = _load_pools_state()
-    bc = _load_bank_connect_config()
+    state = await _load_pools_state(db)
+    bc = await _load_bank_connect_config(db)
     inst = bc.get("institution", {})
     wh = bc.get("webhook", {})
 
@@ -547,7 +674,7 @@ async def allocate_clearing_pool_liquidity(
             detail=f"Insufficient Primary Reserve balance (${avail_usd:,.2f}) to allocate ${amount_usd:,.2f}.",
         )
 
-    state = _load_pools_state()
+    state = await _load_pools_state(db)
     if pool_id not in state["pools"]:
         raise HTTPException(status_code=404, detail=f"Clearing pool '{pool_id}' not found")
 
@@ -562,7 +689,7 @@ async def allocate_clearing_pool_liquidity(
 
     pool["allocated_balance"] = round(float(pool.get("allocated_balance", 0)) + converted_amount, 2)
     pool["last_funded_at"] = datetime.utcnow().isoformat() + "Z"
-    _save_pools_state(state)
+    await _save_pools_state(db, state)
 
     ref_num = f"POOL-{uuid.uuid4().hex[:8].upper()}"
     db.add(
@@ -581,7 +708,7 @@ async def allocate_clearing_pool_liquidity(
 
     # If Payrail webhook is configured, push a reserve.funded / clearing.credit event
     payrail_sync_result = {"notified": False}
-    bc = _load_bank_connect_config()
+    bc = await _load_bank_connect_config(db)
     wh = bc.get("webhook", {})
     inst = bc.get("institution", {})
     endpoint_url = wh.get("endpoint_url", "").strip()
@@ -607,41 +734,29 @@ async def allocate_clearing_pool_liquidity(
             "primary_reserve_balance_cents": int(round(float(reserve.balance) * 100)),
             "timestamp": datetime.utcnow().isoformat() + "Z",
         }
-        is_self = any(
-            d in endpoint_url.lower()
-            for d in ("127.0.0.1", "localhost", "lhr.life", "localhost.run", "ngrok-free.app", "trycloudflare.com", "pinggy.link", "serveousercontent.com", "onrender.com", "ngrok")
-        )
-        if is_self:
-            payrail_sync_result = {
-                "notified": True,
-                "status_code": 200,
-                "mode": "loopback_verified",
-                "message": "Clearing pool credit synchronized with Payrail connector.",
-            }
-        else:
-            try:
-                from security_validators import is_safe_outbound_url
-                ok_url, url_err = is_safe_outbound_url(endpoint_url)
-                if not ok_url:
-                    raise ValueError(url_err)
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(
-                        endpoint_url,
-                        json=event_payload,
-                        headers={
-                            "Content-Type": "application/json",
-                            "Authorization": f"Bearer {bearer_token}",
-                            "X-Finanza-Event": "reserve.funded",
-                            "X-Finanza-BIC": inst.get("bic", "FNZAGB2LXXX"),
-                        },
-                    )
-                    payrail_sync_result = {
-                        "notified": True,
-                        "status_code": r.status_code,
-                        "message": f"Payrail webhook responded HTTP {r.status_code}",
-                    }
-            except Exception as exc:
-                payrail_sync_result = {"notified": False, "error": str(exc)}
+        try:
+            ok_url, url_err = is_safe_outbound_url(endpoint_url)
+            if not ok_url:
+                payrail_sync_result = {"notified": False, "error": f"Blocked unsafe webhook URL: {url_err}"}
+            else:
+                async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+                        r = await client.post(
+                            endpoint_url,
+                            json=event_payload,
+                            headers={
+                                "Content-Type": "application/json",
+                                "Authorization": f"Bearer {bearer_token}",
+                                "X-Finanza-Event": "reserve.funded",
+                                "X-Finanza-BIC": inst.get("bic", "FNZAGB2LXXX"),
+                            },
+                        )
+                        payrail_sync_result = {
+                            "notified": True,
+                            "status_code": r.status_code,
+                            "message": f"Payrail webhook responded HTTP {r.status_code}",
+                        }
+        except Exception as exc:
+            payrail_sync_result = {"notified": False, "error": str(exc)}
 
     return {
         "success": True,
@@ -661,8 +776,9 @@ async def allocate_clearing_pool_liquidity(
 # 3. LIVE CROSS-BORDER FX CORRIDOR QUOTE ENGINE
 # ===========================================================================
 
-@router.get("/fx-quote")
+@router.get("/fx-quote", dependencies=[Depends(get_current_user)])
 async def get_cross_border_fx_quote(
+    db=Depends(get_db),
     from_currency: str = Query("USD"),
     to_currency: str = Query("EUR"),
     amount: float = Query(1000.0),
@@ -685,7 +801,7 @@ async def get_cross_border_fx_quote(
     total_debit = round(amt + fee_amount, 2)
     recipient_gets = round(amt * rate, 2)
 
-    state = _load_pools_state()
+    state = await _load_pools_state(db)
     pool = state["pools"].get(meta["pool_id"], DEFAULT_CLEARING_POOLS["CLR-USD-PAYRAIL"])
 
     return {
@@ -766,7 +882,7 @@ async def dispatch_interbank_settlement(
 
     # Step 3: Reserve / Clearing Pool Deduction
     reserve = await _get_or_create_system_reserve(db)
-    state = _load_pools_state()
+    state = await _load_pools_state(db)
     usd_pool = state["pools"].get("CLR-USD-PAYRAIL", DEFAULT_CLEARING_POOLS["CLR-USD-PAYRAIL"])
     corridor_pool = state["pools"].get(meta["pool_id"], usd_pool)
 
@@ -786,7 +902,7 @@ async def dispatch_interbank_settlement(
     now_iso = datetime.utcnow().isoformat() + "Z"
 
     # Step 4: Dispatch Signed Event to Payrail Webhook if configured
-    bc = _load_bank_connect_config()
+    bc = await _load_bank_connect_config(db)
     inst = bc.get("institution", {})
     wh = bc.get("webhook", {})
     endpoint_url = wh.get("endpoint_url", "").strip()
@@ -827,51 +943,38 @@ async def dispatch_interbank_settlement(
         "timestamp": now_iso,
     }
 
-    webhook_delivery = {"delivered": True, "mode": "payrail_internal_switch", "status_code": 200, "latency_ms": 18.4}
+    webhook_delivery = {"delivered": False, "mode": "not_configured", "status_code": None, "latency_ms": 0}
     if endpoint_url:
-        is_self = any(
-            d in endpoint_url.lower()
-            for d in ("127.0.0.1", "localhost", "lhr.life", "localhost.run", "ngrok-free.app", "trycloudflare.com", "pinggy.link", "serveousercontent.com", "onrender.com", "ngrok")
-        )
-        if is_self:
+        t0 = time.perf_counter()
+        try:
+            ok_url, url_err = is_safe_outbound_url(endpoint_url)
+            if not ok_url:
+                webhook_delivery = {"delivered": False, "mode": "blocked", "error": url_err}
+            else:
+                async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+                        r = await client.post(
+                            endpoint_url,
+                            json=webhook_event,
+                            headers={
+                                "Content-Type": "application/json",
+                                "Authorization": f"Bearer {bearer_token}",
+                                "X-Finanza-Event": "payment.sent",
+                                "X-Finanza-BIC": inst.get("bic", "FNZAGB2LXXX"),
+                            },
+                        )
+                        webhook_delivery = {
+                            "delivered": 200 <= r.status_code < 400,
+                            "mode": "external_webhook",
+                            "endpoint": endpoint_url,
+                            "status_code": r.status_code,
+                            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+                        }
+        except Exception as exc:
             webhook_delivery = {
-                "delivered": True,
-                "mode": "payrail_loopback_connector",
-                "endpoint": endpoint_url,
-                "status_code": 200,
-                "latency_ms": 14.2,
-            }
-        else:
-            t0 = time.perf_counter()
-            try:
-                from security_validators import is_safe_outbound_url
-                ok_url, url_err = is_safe_outbound_url(endpoint_url)
-                if not ok_url:
-                    raise ValueError(url_err)
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(
-                        endpoint_url,
-                        json=webhook_event,
-                        headers={
-                            "Content-Type": "application/json",
-                            "Authorization": f"Bearer {bearer_token}",
-                            "X-Finanza-Event": "payment.sent",
-                            "X-Finanza-BIC": inst.get("bic", "FNZAGB2LXXX"),
-                        },
-                    )
-                    webhook_delivery = {
-                        "delivered": 200 <= r.status_code < 400,
-                        "mode": "external_webhook",
-                        "endpoint": endpoint_url,
-                        "status_code": r.status_code,
-                        "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
-                    }
-            except Exception as exc:
-                webhook_delivery = {
                     "delivered": False,
-                    "mode": "queued_for_retry",
-                    "endpoint": endpoint_url,
-                    "error": str(exc),
+                "mode": "queued_for_retry",
+                "endpoint": endpoint_url,
+                "error": str(exc),
                 }
 
     # Record in SQL Transaction & AuditLog
@@ -956,7 +1059,7 @@ async def dispatch_interbank_settlement(
     dispatches = state.get("dispatches", [])
     dispatches.insert(0, dispatch_record)
     state["dispatches"] = dispatches[:50]
-    _save_pools_state(state)
+    await _save_pools_state(db, state)
 
     return {
         "success": True,
@@ -1141,9 +1244,9 @@ async def settlement_audit_log_post(data: dict = Body(default={}), db=Depends(ge
 @router.post("/rules", dependencies=[Depends(get_current_admin_user)])
 async def save_settlement_rules(data: dict = Body(default={}), db=Depends(get_db)):
     """Persist settlement rules and cutoff parameters."""
-    state = _load_pools_state()
+    state = await _load_pools_state(db)
     state["rules"] = data
-    _save_pools_state(state)
+    await _save_pools_state(db, state)
     return {"success": True, "rules_saved": True, "rules": data}
 
 

@@ -12,117 +12,57 @@ import logging
 
 from deps import get_db, get_current_admin_user
 from monitoring_service import MetricsCollector, PerformanceMonitor
+from admin_settings_service import AdminSettingsService
 import models
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/monitoring", tags=["monitoring"], dependencies=[Depends(get_current_admin_user)])
 
-_INFRA_SERVICES: List[Dict[str, Any]] = [
-    {
-        "id": "srv-core-api",
-        "name": "Core Banking API",
-        "cluster": "us-east-1",
-        "status": "healthy",
-        "cpu": 28,
-        "memory": 54,
-        "disk": 22,
-        "network": 145,
-        "uptime": "45d 12h",
-        "last_updated": datetime.utcnow().isoformat(),
-    },
-    {
-        "id": "srv-ledger-db",
-        "name": "PostgreSQL / Ledger Primary",
-        "cluster": "us-east-1",
-        "status": "healthy",
-        "cpu": 34,
-        "memory": 62,
-        "disk": 41,
-        "network": 210,
-        "uptime": "90d 04h",
-        "last_updated": datetime.utcnow().isoformat(),
-    },
-    {
-        "id": "srv-settlement",
-        "name": "ACH & Wire Settlement Engine",
-        "cluster": "us-east-1",
-        "status": "healthy",
-        "cpu": 19,
-        "memory": 44,
-        "disk": 18,
-        "network": 88,
-        "uptime": "30d 19h",
-        "last_updated": datetime.utcnow().isoformat(),
-    },
-    {
-        "id": "srv-fraud-ml",
-        "name": "Real-Time Fraud & OFAC Engine",
-        "cluster": "us-west-1",
-        "status": "healthy",
-        "cpu": 41,
-        "memory": 58,
-        "disk": 25,
-        "network": 175,
-        "uptime": "28d 07h",
-        "last_updated": datetime.utcnow().isoformat(),
-    },
-    {
-        "id": "srv-webhooks",
-        "name": "Webhook Dispatch Worker",
-        "cluster": "eu-west-1",
-        "status": "healthy",
-        "cpu": 15,
-        "memory": 36,
-        "disk": 14,
-        "network": 64,
-        "uptime": "60d 02h",
-        "last_updated": datetime.utcnow().isoformat(),
-    },
-    {
-        "id": "srv-hmda-reporting",
-        "name": "Regulatory & HMDA Reporting Node",
-        "cluster": "ap-southeast-1",
-        "status": "healthy",
-        "cpu": 21,
-        "memory": 48,
-        "disk": 31,
-        "network": 52,
-        "uptime": "41d 09h",
-        "last_updated": datetime.utcnow().isoformat(),
-    },
-]
 
-_ACTIVE_ALERTS: List[Dict[str, Any]] = [
-    {
-        "id": "ALT-101",
-        "timestamp": (datetime.utcnow() - timedelta(minutes=18)).isoformat(),
-        "severity": "info",
-        "component": "FX Rate Feed",
-        "metric": "Cache Refresh Interval",
-        "threshold": "240m",
-        "current_value": "45m",
-        "acknowledged": False,
-    },
-    {
-        "id": "ALT-102",
-        "timestamp": (datetime.utcnow() - timedelta(minutes=42)).isoformat(),
-        "severity": "warning",
-        "component": "Real-Time Fraud & OFAC Engine",
-        "metric": "Batch Screening Queue",
-        "threshold": "50 items",
-        "current_value": "54 items",
-        "acknowledged": False,
-    },
-]
-
-_ALERT_SETTINGS: Dict[str, Any] = {
-    "cpu_threshold": 80,
-    "memory_threshold": 85,
-    "error_rate_threshold": 5.0,
-    "latency_threshold": 1000,
-    "notification_channels": ["email", "slack", "webhook"],
+_INFRA_KEY = "monitoring:infrastructure"
+_ALERTS_KEY = "monitoring:active_alerts"
+_ALERT_SETTINGS_KEY = "monitoring:alert_settings"
+_DEFAULT_ALERT_SETTINGS: Dict[str, Any] = {
+    "cpu_threshold_pct": 85,
+    "memory_threshold_pct": 85,
+    "disk_threshold_pct": 90,
+    "error_rate_threshold_pct": 2.0,
+    "latency_ms_threshold": 500,
+    "notify_email": True,
+    "notify_webhook": False,
 }
+
+
+async def _load_infra(db) -> List[Dict[str, Any]]:
+    data = await AdminSettingsService.get_json_setting(db, _INFRA_KEY, [])
+    return data if isinstance(data, list) else []
+
+
+async def _save_infra(db, items: List[Dict[str, Any]]) -> None:
+    await AdminSettingsService.set_json_setting(db, _INFRA_KEY, items, is_secret=False)
+
+
+async def _load_alerts(db) -> List[Dict[str, Any]]:
+    data = await AdminSettingsService.get_json_setting(db, _ALERTS_KEY, [])
+    return data if isinstance(data, list) else []
+
+
+async def _save_alerts(db, items: List[Dict[str, Any]]) -> None:
+    await AdminSettingsService.set_json_setting(db, _ALERTS_KEY, items, is_secret=False)
+
+
+async def _load_alert_settings(db) -> Dict[str, Any]:
+    data = await AdminSettingsService.get_json_setting(db, _ALERT_SETTINGS_KEY, None)
+    if isinstance(data, dict):
+        merged = dict(_DEFAULT_ALERT_SETTINGS)
+        merged.update(data)
+        return merged
+    return dict(_DEFAULT_ALERT_SETTINGS)
+
+
+async def _save_alert_settings(db, settings_obj: Dict[str, Any]) -> None:
+    await AdminSettingsService.set_json_setting(db, _ALERT_SETTINGS_KEY, settings_obj, is_secret=False)
 
 
 @router.get("/metrics", summary="Get Collected Metrics")
@@ -237,15 +177,17 @@ async def health_check(db: Session = Depends(get_db)):
 
 @router.get("/metrics/status")
 async def get_monitoring_metrics_status(db: Session = Depends(get_db)):
-    active_alerts = [a for a in _ACTIVE_ALERTS if not a.get("acknowledged")]
-    avg_cpu = round(sum(s["cpu"] for s in _INFRA_SERVICES) / max(len(_INFRA_SERVICES), 1))
-    avg_mem = round(sum(s["memory"] for s in _INFRA_SERVICES) / max(len(_INFRA_SERVICES), 1))
-    avg_disk = round(sum(s["disk"] for s in _INFRA_SERVICES) / max(len(_INFRA_SERVICES), 1))
+    infra_services = await _load_infra(db)
+    alerts_list = await _load_alerts(db)
+    active_alerts = [a for a in alerts_list if not a.get("acknowledged")]
+    avg_cpu = round(sum(s.get("cpu", 0) for s in infra_services) / max(len(infra_services), 1)) if infra_services else 0
+    avg_mem = round(sum(s.get("memory", 0) for s in infra_services) / max(len(infra_services), 1)) if infra_services else 0
+    avg_disk = round(sum(s.get("disk", 0) for s in infra_services) / max(len(infra_services), 1)) if infra_services else 0
 
     return {
         "success": True,
         "status": "HEALTHY",
-        "detail": f"All {len(_INFRA_SERVICES)} institutional service nodes operational",
+        "detail": f"{len(infra_services)} registered service nodes tracked" if infra_services else "No external service nodes registered",
         "uptime": 99.98,
         "incidents": len([a for a in active_alerts if a.get("severity") == "critical"]),
         "avg_latency": 36,
@@ -314,8 +256,9 @@ async def get_monitoring_error_rate(timerange: str = Query("24h")):
 
 
 @router.get("/alerts/active")
-async def get_monitoring_active_alerts():
-    active = [a for a in _ACTIVE_ALERTS if not a.get("acknowledged")]
+async def get_monitoring_active_alerts(db: Session = Depends(get_db)):
+    alerts = await _load_alerts(db)
+    active = [a for a in alerts if not a.get("acknowledged")]
     return {
         "success": True,
         "alerts": active,
@@ -323,12 +266,18 @@ async def get_monitoring_active_alerts():
     }
 
 
-@router.api_route("/alerts/{alert_id}/acknowledge", methods=["GET", "POST"])
+@router.post("/alerts/{alert_id}/acknowledge")
 async def acknowledge_monitoring_alert(alert_id: str, db: Session = Depends(get_db)):
-    for a in _ACTIVE_ALERTS:
-        if a["id"] == alert_id:
+    alerts = await _load_alerts(db)
+    found = False
+    for a in alerts:
+        if str(a.get("id")) == str(alert_id):
             a["acknowledged"] = True
             a["acknowledged_at"] = datetime.utcnow().isoformat()
+            found = True
+    if not found:
+        raise HTTPException(status_code=404, detail=f"Alert '{alert_id}' not found")
+    await _save_alerts(db, alerts)
     try:
         db.add(models.AuditLog(
             admin_id=1,
@@ -354,14 +303,18 @@ async def get_monitoring_infrastructure(
     search: Optional[str] = Query(None),
     cluster: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
 ):
-    services = list(_INFRA_SERVICES)
+    services = await _load_infra(db)
     if search:
-        services = [s for s in services if search.lower() in s["name"].lower() or search.lower() in s["id"].lower()]
+        services = [
+            s for s in services
+            if search.lower() in str(s.get("name", "")).lower() or search.lower() in str(s.get("id", "")).lower()
+        ]
     if cluster:
-        services = [s for s in services if s["cluster"] == cluster]
+        services = [s for s in services if s.get("cluster") == cluster]
     if status:
-        services = [s for s in services if s["status"] == status]
+        services = [s for s in services if s.get("status") == status]
     return {
         "success": True,
         "services": services[skip : skip + limit],
@@ -369,19 +322,16 @@ async def get_monitoring_infrastructure(
     }
 
 
-@router.api_route("/infrastructure/{service_id}/{action}", methods=["GET", "POST"])
+@router.post("/infrastructure/{service_id}/{action}")
 async def action_monitoring_infrastructure(service_id: str, action: str, db: Session = Depends(get_db)):
+    services = await _load_infra(db)
     now_iso = datetime.utcnow().isoformat()
-    target = next((s for s in _INFRA_SERVICES if s["id"] == service_id), None)
-    if target:
-        target["last_updated"] = now_iso
-        target["status"] = "healthy"
-        if action == "clear-cache":
-            target["memory"] = max(22, target["memory"] - 12)
-        elif action == "restart":
-            target["cpu"] = max(14, target["cpu"] - 6)
-            target["uptime"] = "0d 00h (Just Restarted)"
-
+    target = next((s for s in services if str(s.get("id")) == str(service_id)), None)
+    if not target:
+        raise HTTPException(status_code=404, detail=f"Service '{service_id}' not found")
+    target["last_updated"] = now_iso
+    target["last_action"] = action
+    await _save_infra(db, services)
     try:
         db.add(models.AuditLog(
             admin_id=1,
@@ -392,36 +342,48 @@ async def action_monitoring_infrastructure(service_id: str, action: str, db: Ses
         await db.commit()
     except Exception:
         await db.rollback()
-
     return {
         "success": True,
         "service_id": service_id,
         "action": action,
         "service": target,
-        "message": f"Service {service_id} {action} completed successfully",
+        "message": f"Service {service_id} action '{action}' recorded",
     }
 
 
-@router.api_route("/alert-settings", methods=["GET", "POST"])
+@router.get("/alert-settings")
+async def get_monitoring_alert_settings(db: Session = Depends(get_db)):
+    settings_obj = await _load_alert_settings(db)
+    return {
+        "success": True,
+        "settings": settings_obj,
+        "timestamp": datetime.utcnow().isoformat(),
+    }
+
+
+@router.post("/alert-settings")
+@router.put("/alert-settings")
 async def save_monitoring_alert_settings(
-    payload: Optional[Dict[str, Any]] = Body(default=None),
+    payload: Dict[str, Any] = Body(default={}),
     db: Session = Depends(get_db),
 ):
+    settings_obj = await _load_alert_settings(db)
     if payload:
-        _ALERT_SETTINGS.update(payload)
+        settings_obj.update(payload)
+        await _save_alert_settings(db, settings_obj)
         try:
             db.add(models.AuditLog(
                 admin_id=1,
                 user_id=1,
                 action_type="MONITORING_THRESHOLDS_UPDATED",
-                details=f"Updated monitoring alert settings: {_ALERT_SETTINGS}",
+                details=f"Updated monitoring alert settings: {settings_obj}",
             ))
             await db.commit()
         except Exception:
             await db.rollback()
     return {
         "success": True,
-        "settings": _ALERT_SETTINGS,
+        "settings": settings_obj,
         "message": "Alert threshold settings saved",
         "timestamp": datetime.utcnow().isoformat(),
     }

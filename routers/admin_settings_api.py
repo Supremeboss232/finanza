@@ -292,32 +292,8 @@ async def get_last_backup_info(
     try:
         import os
         from sqlalchemy import select, desc
-        try:
-            from models import BackupTask
-            result = await db_session.execute(
-                select(BackupTask)
-                .where(BackupTask.status == 'completed')
-                .order_by(desc(BackupTask.completed_at))
-                .limit(1)
-            )
-            last_backup = result.scalar_one_or_none()
-        except ImportError:
-            last_backup = None
-
-        if not last_backup:
-            return {
-                "last_backup_time": None,
-                "backup_file_size": None
-            }
-
-        file_size = None
-        if last_backup.backup_file_path and os.path.exists(last_backup.backup_file_path):
-            file_size = os.path.getsize(last_backup.backup_file_path)
-
-        return {
-            "last_backup_time": last_backup.completed_at.isoformat() if last_backup.completed_at else None,
-            "backup_file_size": file_size
-        }
+        info = await AdminSettingsService.get_last_backup_info(db_session)
+        return {"last_backup_time": info.get("last_backup_time"), "backup_file_size": info.get("backup_file_size")}
     except Exception as e:
         log.error(f"Backup info error: {str(e)}")
         raise HTTPException(

@@ -122,9 +122,9 @@ class ScheduledBalanceAdjustmentsService:
             Number of adjustments executed
         """
         from models import ScheduledAdjustment, Ledger
-        from balance_service import get_balance_service
+        from balance_service import BalanceService
         
-        balance_service = get_balance_service()
+        balance_service = BalanceService()
         executed_count = 0
         
         try:

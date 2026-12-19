@@ -1,29 +1,31 @@
 """User & Admin Settings API endpoints."""
 
 from datetime import datetime
-from typing import Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, status, Body
-from sqlalchemy.ext.asyncio import AsyncSession
+from typing import Any, Dict
 
-from deps import get_current_user, SessionDep
-from models import User
-from crud import (
-    get_or_create_user_settings,
-    update_user_settings,
-    update_user,
-)
-from schemas import (
-    UserSettings,
-    UserSettingsBase,
-    UserUpdate,
-)
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+
 from admin_settings_service import AdminSettingsService
+from crud import get_or_create_user_settings, update_user, update_user_settings
+from deps import SessionDep, get_current_user
+from models import User
+from rbac import has_permission
+from schemas import UserUpdate
 
 router = APIRouter(
     prefix="/api/v1/settings",
     tags=["settings"],
-    dependencies=[Depends(get_current_user)]
+    dependencies=[Depends(get_current_user)],
 )
+
+_USER_PREF_FIELDS = {
+    "two_factor_enabled",
+    "email_notifications",
+    "sms_notifications",
+    "phone_number",
+    "address",
+    "preferences",
+}
 
 
 def _normalize_user_settings(s: Any) -> Any:
@@ -34,16 +36,21 @@ def _normalize_user_settings(s: Any) -> Any:
     return s
 
 
+def _mask_sensitive_settings(sys_settings: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        k: ("••••••••" if (k in AdminSettingsService.SENSITIVE_FIELDS and v) else v)
+        for k, v in sys_settings.items()
+    }
+
+
 @router.get("")
 async def get_settings(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Get current user's settings merged with system settings for admin portal compatibility."""
-    user_settings = await get_or_create_user_settings(db_session, current_user.id)
-    user_settings = _normalize_user_settings(user_settings)
-    sys_settings = await AdminSettingsService.get_all_settings(db_session)
-    return {
+    """Get current user's settings; include masked system settings only for authorized admins."""
+    user_settings = _normalize_user_settings(await get_or_create_user_settings(db_session, current_user.id))
+    base = {
         "id": user_settings.id,
         "user_id": user_settings.user_id,
         "two_factor_enabled": bool(user_settings.two_factor_enabled),
@@ -55,36 +62,52 @@ async def get_settings(
         "created_at": user_settings.created_at.isoformat(),
         "updated_at": user_settings.updated_at.isoformat(),
         "success": True,
-        **sys_settings,
     }
+    if getattr(current_user, "is_admin", False) and (
+        has_permission(current_user, "system:config")
+        or has_permission(current_user, "settings:read")
+        or has_permission(current_user, "settings:write")
+    ):
+        sys_settings = await AdminSettingsService.get_all_settings(db_session)
+        return {**_mask_sensitive_settings(sys_settings), **base}
+    return base
 
 
 @router.put("")
 @router.post("")
 async def update_settings(
+    request: Request,
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
     payload: Dict[str, Any] = Body(default={}),
 ):
-    """Update current user's settings and/or system settings."""
-    user_fields = {"two_factor_enabled", "email_notifications", "sms_notifications", "phone_number", "address", "preferences"}
-    user_updates = {k: v for k, v in payload.items() if k in user_fields}
+    """Update current user's preferences and/or system settings (admin RBAC required)."""
+    user_updates = {k: v for k, v in payload.items() if k in _USER_PREF_FIELDS}
+    sys_updates = {k: v for k, v in payload.items() if k not in _USER_PREF_FIELDS}
+
+    if sys_updates:
+        if not getattr(current_user, "is_admin", False) or not (
+            has_permission(current_user, "system:config")
+            or has_permission(current_user, "settings:write")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Admin settings permission required to update system settings",
+            )
+
     if user_updates:
         user_settings = await update_user_settings(db_session, current_user.id, user_updates)
     else:
         user_settings = await get_or_create_user_settings(db_session, current_user.id)
     user_settings = _normalize_user_settings(user_settings)
 
-    if (getattr(current_user, "is_admin", False) or current_user.email == "admin@admin.com") and payload:
-        await AdminSettingsService.update_settings(db_session, current_user.id, payload, ip_address="127.0.0.1")
-        try:
-            from routers.admin_api_v1 import _SETTINGS_OVERRIDES
-            _SETTINGS_OVERRIDES.update(payload)
-        except Exception:
-            pass
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    if sys_updates:
+        await AdminSettingsService.update_settings(
+            db_session, current_user.id, sys_updates, ip_address=client_ip
+        )
 
-    sys_settings = await AdminSettingsService.get_all_settings(db_session)
-    return {
+    base = {
         "id": user_settings.id,
         "user_id": user_settings.user_id,
         "two_factor_enabled": bool(user_settings.two_factor_enabled),
@@ -97,31 +120,24 @@ async def update_settings(
         "updated_at": user_settings.updated_at.isoformat(),
         "success": True,
         "message": "Settings updated successfully",
-        **sys_settings,
     }
+    if getattr(current_user, "is_admin", False):
+        sys_settings = await AdminSettingsService.get_all_settings(db_session)
+        return {**_mask_sensitive_settings(sys_settings), **base}
+    return base
 
 
 @router.get("/maintenance-mode")
-@router.post("/maintenance-mode")
-async def settings_maintenance_mode(
-    db_session: SessionDep,
-    current_user: User = Depends(get_current_user),
-    payload: Dict[str, Any] = Body(default={}),
-):
-    """Get or toggle maintenance mode."""
-    enabled = payload.get("enabled", False)
-    message = payload.get("message", "")
-    if payload:
-        await AdminSettingsService.update_maintenance_mode(db_session, current_user.id, enabled, message)
-    else:
-        enabled = await AdminSettingsService.get_setting(db_session, "maintenance_mode", False)
-        message = await AdminSettingsService.get_setting(db_session, "maintenance_message", "")
+async def get_maintenance_mode_status(db_session: SessionDep):
+    """Read current maintenance mode status."""
+    enabled = await AdminSettingsService.get_setting(db_session, "maintenance_mode", False)
+    message = await AdminSettingsService.get_setting(db_session, "maintenance_message", "")
     return {
         "success": True,
-        "enabled": enabled,
-        "maintenance_mode": enabled,
-        "message": message,
-        "timestamp": datetime.utcnow().isoformat()
+        "enabled": bool(enabled),
+        "maintenance_mode": bool(enabled),
+        "message": message or "",
+        "timestamp": datetime.utcnow().isoformat(),
     }
 
 
@@ -131,19 +147,12 @@ async def update_profile(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Update user profile (full_name, email, etc.)."""
     allowed_fields = ["full_name"]
     filtered_data = {k: v for k, v in profile_data.items() if k in allowed_fields}
-    
     if not filtered_data:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No valid fields to update"
-        )
-    
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid fields to update")
     user_update = UserUpdate(**filtered_data, password=None)
     await update_user(db_session, current_user.id, user_update)
-    
     return {"message": "Profile updated successfully", "success": True}
 
 
@@ -153,30 +162,15 @@ async def change_password(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Change user password."""
     old_password = password_data.get("old_password")
     new_password = password_data.get("new_password")
-    
     if not old_password or not new_password:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Both old_password and new_password are required"
-        )
-    
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Both old_password and new_password are required")
     if len(new_password) < 8:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 8 characters"
-        )
-    
-    from auth_utils import verify_password, get_password_hash
-    
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 8 characters")
+    from auth_utils import get_password_hash, verify_password
     if not verify_password(old_password, current_user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Old password is incorrect"
-        )
-    
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Old password is incorrect")
     user_update = UserUpdate(password=new_password)
     user_update.hashed_password = get_password_hash(new_password)
     await update_user(db_session, current_user.id, user_update)
@@ -188,12 +182,6 @@ async def toggle_two_factor_auth(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Enable or disable two-factor authentication."""
     if action not in ["enable", "disable"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Action must be 'enable' or 'disable'"
-        )
-    
-    settings_data = {"two_factor_enabled": action == "enable"}
-    await update_user_settings(db_session, current_user.id, settings_data)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Action must be 'enable' or 'disable'")
+    await update_user_settings(db_session, current_user.id, {"two_factor_enabled": action == "enable"})

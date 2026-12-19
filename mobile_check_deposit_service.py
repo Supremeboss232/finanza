@@ -106,6 +106,7 @@ class MobileDepositService:
             )
             
             db.add(check_image)
+            db.flush()
             
             # Update deposit status
             if image_type == "front":

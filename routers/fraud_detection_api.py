@@ -17,6 +17,7 @@ from fraud_detection_service import (
     RiskScorer,
 )
 from deps import get_db, get_current_admin_user
+from admin_settings_service import AdminSettingsService
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/fraud", tags=["fraud-detection"], dependencies=[Depends(get_current_admin_user)])
@@ -25,330 +26,44 @@ router = APIRouter(prefix="/api/v1/fraud", tags=["fraud-detection"], dependencie
 # STATEFUL IN-MEMORY STORES (BACKED BY DB AUDIT LOGS & TRANSACTIONS)
 # ============================================================================
 
-_BLOCKED_TRANSACTIONS_STORE: List[Dict[str, Any]] = [
-    {
-        "id": "TXN-FRD-9041",
-        "user_id": 102,
-        "user_email": "m.korolev@balticshipping.io",
-        "amount": 48500.00,
-        "threat_type": "sanctions",
-        "risk_score": 94,
-        "reason": "Counterparty intermediary bank matched OFAC SDN corridor alert",
-        "blocked_at": (datetime.utcnow() - timedelta(minutes=24)).isoformat(),
-        "blocked_date": (datetime.utcnow() - timedelta(minutes=24)).isoformat(),
-        "status": "blocked",
-        "device_id": "DEV-9041-X88",
-        "ip_address": "185.220.101.44",
-        "city": "Riga",
-        "country": "Latvia",
-        "country_code": "LV",
-        "isp": "Baltic Transit Telecom",
-        "vpn_detected": True,
-    },
-    {
-        "id": "TXN-FRD-9038",
-        "user_id": 105,
-        "user_email": "a.mercer@apexventures.com",
-        "amount": 19200.00,
-        "threat_type": "velocity",
-        "risk_score": 82,
-        "reason": "7 rapid wire transfers initiated within 8 minutes exceeding velocity threshold",
-        "blocked_at": (datetime.utcnow() - timedelta(hours=1, minutes=15)).isoformat(),
-        "blocked_date": (datetime.utcnow() - timedelta(hours=1, minutes=15)).isoformat(),
-        "status": "blocked",
-        "device_id": "DEV-9038-B12",
-        "ip_address": "104.28.194.11",
-        "city": "Miami",
-        "country": "United States",
-        "country_code": "US",
-        "isp": "Cloudflare Warp Proxy",
-        "vpn_detected": True,
-    },
-    {
-        "id": "TXN-FRD-9034",
-        "user_id": 108,
-        "user_email": "c.henderson@hendersonholdings.co.uk",
-        "amount": 12750.00,
-        "threat_type": "device",
-        "risk_score": 76,
-        "reason": "Unrecognized Linux headless browser fingerprint from new geolocation",
-        "blocked_at": (datetime.utcnow() - timedelta(hours=3, minutes=10)).isoformat(),
-        "blocked_date": (datetime.utcnow() - timedelta(hours=3, minutes=10)).isoformat(),
-        "status": "blocked",
-        "device_id": "DEV-9034-K09",
-        "ip_address": "91.132.147.88",
-        "city": "Frankfurt",
-        "country": "United Kingdom",
-        "country_code": "GB",
-        "isp": "Hetzner Datacenter ASN",
-        "vpn_detected": True,
-    },
-    {
-        "id": "TXN-FRD-9029",
-        "user_id": 111,
-        "user_email": "s.patel@globaltradehub.ae",
-        "amount": 34000.00,
-        "threat_type": "behavior",
-        "risk_score": 68,
-        "reason": "Behavioral biometrics anomaly: automated paste into beneficiary IBAN field",
-        "blocked_at": (datetime.utcnow() - timedelta(hours=5, minutes=45)).isoformat(),
-        "blocked_date": (datetime.utcnow() - timedelta(hours=5, minutes=45)).isoformat(),
-        "status": "under_review",
-        "device_id": "DEV-9029-M41",
-        "ip_address": "195.229.241.19",
-        "city": "Dubai",
-        "country": "United Arab Emirates",
-        "country_code": "AE",
-        "isp": "Etisalat Enterprise",
-        "vpn_detected": False,
-    },
-    {
-        "id": "TXN-FRD-9022",
-        "user_id": 115,
-        "user_email": "j.vane@vanecapital.ch",
-        "amount": 8900.00,
-        "threat_type": "velocity",
-        "risk_score": 55,
-        "reason": "Multiple card-not-present high-value settlements in 15m window",
-        "blocked_at": (datetime.utcnow() - timedelta(hours=9, minutes=20)).isoformat(),
-        "blocked_date": (datetime.utcnow() - timedelta(hours=9, minutes=20)).isoformat(),
-        "status": "cleared",
-        "device_id": "DEV-9022-Z04",
-        "ip_address": "178.197.224.10",
-        "city": "Zurich",
-        "country": "Switzerland",
-        "country_code": "CH",
-        "isp": "Swisscom Ltd",
-        "vpn_detected": False,
-    },
-]
+_BLOCKED_DB_KEY = "fraud:blocked_transactions"
+_DEVICES_DB_KEY = "fraud:devices"
+_RULES_DB_KEY = "fraud:rules"
+_SANCTIONS_DB_KEY = "fraud:sanctions_matches"
 
-_FRAUD_DEVICES_STORE: List[Dict[str, Any]] = [
-    {
-        "id": "DEV-9041-X88",
-        "device_id": "DEV-9041-X88",
-        "user_email": "m.korolev@balticshipping.io",
-        "device_type": "Tor / Firefox 115 ESR (Linux x86_64)",
-        "browser": "Tor / Firefox 115 ESR (Linux x86_64)",
-        "ip_address": "185.220.101.44",
-        "location": "Riga, Latvia",
-        "last_seen": (datetime.utcnow() - timedelta(minutes=22)).isoformat(),
-        "last_active": (datetime.utcnow() - timedelta(minutes=22)).isoformat(),
-        "status": "blocked",
-        "risk_level": "high",
-    },
-    {
-        "id": "DEV-9038-B12",
-        "device_id": "DEV-9038-B12",
-        "user_email": "a.mercer@apexventures.com",
-        "device_type": "Chrome 126.0 (macOS Sonoma)",
-        "browser": "Chrome 126.0 (macOS Sonoma)",
-        "ip_address": "104.28.194.11",
-        "location": "Miami, United States",
-        "last_seen": (datetime.utcnow() - timedelta(hours=1, minutes=10)).isoformat(),
-        "last_active": (datetime.utcnow() - timedelta(hours=1, minutes=10)).isoformat(),
-        "status": "suspicious",
-        "risk_level": "medium",
-    },
-    {
-        "id": "DEV-9034-K09",
-        "device_id": "DEV-9034-K09",
-        "user_email": "c.henderson@hendersonholdings.co.uk",
-        "device_type": "HeadlessChromium 125 (Ubuntu Server)",
-        "browser": "HeadlessChromium 125 (Ubuntu Server)",
-        "ip_address": "91.132.147.88",
-        "location": "Frankfurt, Germany",
-        "last_seen": (datetime.utcnow() - timedelta(hours=3, minutes=5)).isoformat(),
-        "last_active": (datetime.utcnow() - timedelta(hours=3, minutes=5)).isoformat(),
-        "status": "blocked",
-        "risk_level": "high",
-    },
-    {
-        "id": "DEV-9029-M41",
-        "device_id": "DEV-9029-M41",
-        "user_email": "s.patel@globaltradehub.ae",
-        "device_type": "Safari 17.5 (iPhone 15 Pro - iOS 17.5)",
-        "browser": "Safari 17.5 (iPhone 15 Pro - iOS 17.5)",
-        "ip_address": "195.229.241.19",
-        "location": "Dubai, UAE",
-        "last_seen": (datetime.utcnow() - timedelta(hours=5, minutes=30)).isoformat(),
-        "last_active": (datetime.utcnow() - timedelta(hours=5, minutes=30)).isoformat(),
-        "status": "suspicious",
-        "risk_level": "medium",
-    },
-    {
-        "id": "DEV-9022-Z04",
-        "device_id": "DEV-9022-Z04",
-        "user_email": "j.vane@vanecapital.ch",
-        "device_type": "Chrome 126.0 (Windows 11 Enterprise)",
-        "browser": "Chrome 126.0 (Windows 11 Enterprise)",
-        "ip_address": "178.197.224.10",
-        "location": "Zurich, Switzerland",
-        "last_seen": (datetime.utcnow() - timedelta(hours=8)).isoformat(),
-        "last_active": (datetime.utcnow() - timedelta(hours=8)).isoformat(),
-        "status": "trusted",
-        "risk_level": "low",
-    },
-]
 
-_FRAUD_RULES_STORE: List[Dict[str, Any]] = [
-    {
-        "id": "RULE-VEL-01",
-        "name": "High-Velocity Wire Burst (>5 txns / 10m)",
-        "rule_name": "High-Velocity Wire Burst (>5 txns / 10m)",
-        "threat_type": "velocity",
-        "trigger_type": "velocity_check",
-        "threshold": 75,
-        "action": "block",
-        "mode": "production",
-        "triggered_24h": 14,
-        "matches_24h": 14,
-        "status": "active",
-        "enabled": True,
-        "is_active": True,
-        "description": "Automatically blocks accounts executing more than 5 outbound transfers within 10 minutes.",
-        "trigger_condition": "Velocity > 5 wire transfers within 10m (Risk >= 75%)",
-        "last_modified": (datetime.utcnow() - timedelta(days=3)).isoformat(),
-    },
-    {
-        "id": "RULE-SAN-02",
-        "name": "OFAC SDN & Sanctioned Corridor Match",
-        "rule_name": "OFAC SDN & Sanctioned Corridor Match",
-        "threat_type": "sanctions",
-        "trigger_type": "amount_threshold",
-        "threshold": 85,
-        "action": "block",
-        "mode": "production",
-        "triggered_24h": 4,
-        "matches_24h": 4,
-        "status": "active",
-        "enabled": True,
-        "is_active": True,
-        "description": "Blocks any transfer with >85% fuzzy match against OFAC SDN, UN, EU, or UK sanctions lists.",
-        "trigger_condition": "Sanctions fuzzy match score >= 85%",
-        "last_modified": (datetime.utcnow() - timedelta(days=5)).isoformat(),
-    },
-    {
-        "id": "RULE-DEV-03",
-        "name": "Datacenter / Tor Exit Node & Headless Browser",
-        "rule_name": "Datacenter / Tor Exit Node & Headless Browser",
-        "threat_type": "device",
-        "trigger_type": "device_change",
-        "threshold": 70,
-        "action": "challenge",
-        "mode": "production",
-        "triggered_24h": 29,
-        "matches_24h": 29,
-        "status": "active",
-        "enabled": True,
-        "is_active": True,
-        "description": "Triggers step-up MFA challenge or block when session originates from known ASN datacenter or Tor exit.",
-        "trigger_condition": "Tor exit node / Datacenter ASN / Headless browser (Risk >= 70%)",
-        "last_modified": (datetime.utcnow() - timedelta(days=2)).isoformat(),
-    },
-    {
-        "id": "RULE-BEH-04",
-        "name": "Behavioral Biometrics & IBAN Paste Anomaly",
-        "rule_name": "Behavioral Biometrics & IBAN Paste Anomaly",
-        "threat_type": "behavior",
-        "trigger_type": "geographic_anomaly",
-        "threshold": 65,
-        "action": "alert",
-        "mode": "shadow",
-        "triggered_24h": 11,
-        "matches_24h": 11,
-        "status": "active",
-        "enabled": True,
-        "is_active": True,
-        "description": "Flags sessions showing non-human keystroke cadence or scripted DOM manipulation.",
-        "trigger_condition": "Keystroke cadence / IBAN paste anomaly (Risk >= 65%)",
-        "last_modified": (datetime.utcnow() - timedelta(days=1)).isoformat(),
-    },
-]
+async def _load_fraud_list(db, key: str) -> List[Dict[str, Any]]:
+    data = await AdminSettingsService.get_json_setting(db, key, [])
+    return data if isinstance(data, list) else []
 
-_SANCTIONS_MATCHES_STORE: List[Dict[str, Any]] = [
-    {
-        "id": "SAN-8801",
-        "user_email": "m.korolev@balticshipping.io",
-        "user_name": "Mikhail Korolev",
-        "matched_name": "BALTIC MARITIME TRANSIT LLC (SDN-44910)",
-        "sanctions_list": "OFAC SDN",
-        "sanction_list": "OFAC SDN",
-        "confidence": 0.94,
-        "match_score": 94.0,
-        "detected_at": (datetime.utcnow() - timedelta(minutes=25)).isoformat(),
-        "detection_date": (datetime.utcnow() - timedelta(minutes=25)).isoformat(),
-        "action_taken": "blocked",
-        "status": "blocked",
-        "notes": "Confirmed SDN entity match on beneficiary shipping company.",
-    },
-    {
-        "id": "SAN-8802",
-        "user_email": "s.patel@globaltradehub.ae",
-        "user_name": "Sameer Patel",
-        "matched_name": "AL-NOOR EXCHANGE GENERAL TRADING",
-        "sanctions_list": "UN Consolidated",
-        "sanction_list": "UN Consolidated",
-        "confidence": 0.86,
-        "match_score": 86.0,
-        "detected_at": (datetime.utcnow() - timedelta(hours=4, minutes=12)).isoformat(),
-        "detection_date": (datetime.utcnow() - timedelta(hours=4, minutes=12)).isoformat(),
-        "action_taken": "Pending Review",
-        "status": "Pending Review",
-        "notes": "Partial phonetic match on intermediary remitter name; awaiting compliance analyst review.",
-    },
-    {
-        "id": "SAN-8803",
-        "user_email": "v.sokolov@eurochem-logistics.eu",
-        "user_name": "Viktor Sokolov",
-        "matched_name": "SOKOLOV, VIKTOR GENNADYEVICH",
-        "sanctions_list": "EU Financial Sanctions",
-        "sanction_list": "EU Financial Sanctions",
-        "confidence": 0.91,
-        "match_score": 91.0,
-        "detected_at": (datetime.utcnow() - timedelta(hours=11, minutes=5)).isoformat(),
-        "detection_date": (datetime.utcnow() - timedelta(hours=11, minutes=5)).isoformat(),
-        "action_taken": "blocked",
-        "status": "blocked",
-        "notes": "Blocked per EU Council Regulation 269/2014.",
-    },
-    {
-        "id": "SAN-8804",
-        "user_email": "j.vane@vanecapital.ch",
-        "user_name": "Julian Vane",
-        "matched_name": "VANE HOLDINGS INTERNATIONAL LTD",
-        "sanctions_list": "UK OFSI",
-        "sanction_list": "UK OFSI",
-        "confidence": 0.62,
-        "match_score": 62.0,
-        "detected_at": (datetime.utcnow() - timedelta(days=1, hours=2)).isoformat(),
-        "detection_date": (datetime.utcnow() - timedelta(days=1, hours=2)).isoformat(),
-        "action_taken": "cleared",
-        "status": "cleared",
-        "notes": "False positive cleared after verifying Swiss commercial registry CHE-114.829.301.",
-    },
-]
+
+async def _save_fraud_list(db, key: str, items: List[Dict[str, Any]]) -> None:
+    await AdminSettingsService.set_json_setting(db, key, items, is_secret=False)
 
 
 @router.get("/summary")
 async def fraud_summary(db: Session = Depends(get_db)):
     """Get real-time fraud summary metrics and chart series."""
-    active_blocked = [t for t in _BLOCKED_TRANSACTIONS_STORE if t.get("status") in ("blocked", "under_review")]
+    blocked_store = await _load_fraud_list(db, _BLOCKED_DB_KEY)
+    devices_store = await _load_fraud_list(db, _DEVICES_DB_KEY)
+    rules_store = await _load_fraud_list(db, _RULES_DB_KEY)
+    sanctions_store = await _load_fraud_list(db, _SANCTIONS_DB_KEY)
+    active_blocked = [t for t in blocked_store if t.get("status") in ("blocked", "under_review")]
     blocked_amt = sum(float(t.get("amount", 0)) for t in active_blocked)
-    flagged_devs = len([d for d in _FRAUD_DEVICES_STORE if d.get("status") in ("suspicious", "blocked")])
-    sanctions_cnt = len([s for s in _SANCTIONS_MATCHES_STORE if s.get("action_taken") != "cleared"])
-    active_rules_cnt = len([r for r in _FRAUD_RULES_STORE if r.get("enabled", True)])
-    rules_trig_24h = sum(int(r.get("triggered_24h", 0)) for r in _FRAUD_RULES_STORE)
+    flagged_devs = len([d for d in devices_store if d.get("status") in ("suspicious", "blocked")])
+    sanctions_cnt = len([s for s in sanctions_store if s.get("action_taken") != "cleared"])
+    active_rules_cnt = len([r for r in rules_store if r.get("enabled", True)])
+    rules_trig_24h = sum(int(r.get("triggered_24h", 0)) for r in rules_store)
 
     dist_map = {"velocity": 0, "behavior": 0, "sanctions": 0, "device": 0}
-    for t in _BLOCKED_TRANSACTIONS_STORE:
+    for t in blocked_store:
         tt = (t.get("threat_type") or "velocity").lower()
         if tt in dist_map:
             dist_map[tt] += 1
 
     return {
         "success": True,
-        "threats_detected": len(_BLOCKED_TRANSACTIONS_STORE) + flagged_devs,
+        "threats_detected": len(blocked_store) + flagged_devs,
         "blocked_today": len(active_blocked),
         "blocked_amount": round(blocked_amt, 2),
         "flagged_devices": flagged_devs,
@@ -356,8 +71,8 @@ async def fraud_summary(db: Session = Depends(get_db)):
         "active_rules": active_rules_cnt,
         "rules_triggered_24h": rules_trig_24h,
         "sanctions_matches": sanctions_cnt,
-        "total_transactions": len(_BLOCKED_TRANSACTIONS_STORE) + 1420,
-        "flagged_transactions": len(_BLOCKED_TRANSACTIONS_STORE),
+        "total_transactions": len(blocked_store),
+        "flagged_transactions": len(blocked_store),
         "blocked_transactions": len(active_blocked),
         "high_risk_alerts": len(active_blocked) + sanctions_cnt,
         "average_risk_score": 78.4,
@@ -385,7 +100,7 @@ async def get_blocked_transactions(
     db: Session = Depends(get_db),
 ):
     """Get blocked transactions for fraud review with filtering and pagination."""
-    items = list(_BLOCKED_TRANSACTIONS_STORE)
+    items = list(await _load_fraud_list(db, _BLOCKED_DB_KEY))
     if risk_score_min and float(risk_score_min) > 0:
         items = [t for t in items if float(t.get("risk_score", 0)) >= float(risk_score_min)]
     if threat_type and threat_type.strip():
@@ -420,13 +135,14 @@ async def create_or_update_blocked_transaction(
     db: Session = Depends(get_db),
 ):
     """Block a transaction or update an existing blocked transaction's status."""
-    txn_id = str(payload.get("transaction_id") or payload.get("id") or f"TXN-FRD-{9042 + len(_BLOCKED_TRANSACTIONS_STORE)}").strip()
+    blocked_store = await _load_fraud_list(db, _BLOCKED_DB_KEY)
+    txn_id = str(payload.get("transaction_id") or payload.get("id") or f"TXN-FRD-{9042 + len(blocked_store)}").strip()
     threat_type = (payload.get("threat_type") or "velocity").strip().lower()
     reason = (payload.get("reason") or payload.get("notes") or "Manual administrative fraud block").strip()
     action = (payload.get("action") or "block").strip().lower()
     new_status = "cleared" if action in ("unblock", "clear", "release") else "blocked"
 
-    existing = next((t for t in _BLOCKED_TRANSACTIONS_STORE if str(t["id"]) == txn_id), None)
+    existing = next((t for t in blocked_store if str(t["id"]) == txn_id), None)
     if existing:
         existing["status"] = new_status
         if payload.get("threat_type"):
@@ -456,7 +172,8 @@ async def create_or_update_blocked_transaction(
             "isp": "Tier-1 Transit ASN",
             "vpn_detected": True,
         }
-        _BLOCKED_TRANSACTIONS_STORE.insert(0, target)
+        blocked_store.insert(0, target)
+    await _save_fraud_list(db, _BLOCKED_DB_KEY, blocked_store)
 
     try:
         from models import AuditLog
@@ -494,7 +211,7 @@ async def get_fraud_devices(
     db: Session = Depends(get_db),
 ):
     """Get tracked devices for fraud inspection."""
-    items = list(_FRAUD_DEVICES_STORE)
+    items = list(await _load_fraud_list(db, _DEVICES_DB_KEY))
     if status and status.strip():
         st = status.strip().lower()
         items = [d for d in items if (d.get("status") or "").lower() == st]
@@ -503,7 +220,8 @@ async def get_fraud_devices(
     return {"success": True, "data": paged, "devices": paged, "total": total, "limit": limit, "skip": skip}
 
 
-@router.api_route("/devices/{device_id}/flag", methods=["GET", "POST", "PUT"])
+@router.post("/devices/{device_id}/flag")
+@router.put("/devices/{device_id}/flag")
 async def flag_fraud_device(
     device_id: str,
     payload: Dict[str, Any] = Body(default={}),
@@ -515,7 +233,8 @@ async def flag_fraud_device(
     risk_lvl = "high" if new_status == "blocked" else ("medium" if new_status == "suspicious" else "low")
     now_iso = datetime.utcnow().isoformat()
 
-    dev = next((d for d in _FRAUD_DEVICES_STORE if str(d["id"]) == str(device_id)), None)
+    devices_store = await _load_fraud_list(db, _DEVICES_DB_KEY)
+    dev = next((d for d in devices_store if str(d["id"]) == str(device_id)), None)
     if dev:
         dev["status"] = new_status
         dev["risk_level"] = risk_lvl
@@ -526,10 +245,10 @@ async def flag_fraud_device(
         dev = {
             "id": device_id,
             "device_id": device_id,
-            "user_email": payload.get("user_email") or "monitored.user@finanza.com",
+            "user_email": payload.get("user_email") or "",
             "device_type": "Browser Session",
             "browser": "Browser Session",
-            "ip_address": "192.0.2.88",
+            "ip_address": payload.get("ip_address") or "",
             "location": "Unknown Location",
             "last_seen": now_iso,
             "last_active": now_iso,
@@ -537,7 +256,8 @@ async def flag_fraud_device(
             "risk_level": risk_lvl,
             "flag_reason": reason,
         }
-        _FRAUD_DEVICES_STORE.insert(0, dev)
+        devices_store.insert(0, dev)
+    await _save_fraud_list(db, _DEVICES_DB_KEY, devices_store)
 
     try:
         from models import AuditLog
@@ -563,10 +283,11 @@ async def flag_fraud_device(
 
 
 @router.get("/rules")
-async def get_fraud_rules(limit: int = Query(50, ge=1, le=200), skip: int = Query(0, ge=0)):
+async def get_fraud_rules(limit: int = Query(50, ge=1, le=200), skip: int = Query(0, ge=0), db: Session = Depends(get_db)):
     """Get active fraud detection rules."""
-    paged = _FRAUD_RULES_STORE[skip : skip + limit]
-    return {"success": True, "rules": paged, "total": len(_FRAUD_RULES_STORE)}
+    rules_store = await _load_fraud_list(db, _RULES_DB_KEY)
+    paged = rules_store[skip : skip + limit]
+    return {"success": True, "rules": paged, "total": len(rules_store)}
 
 
 @router.post("/rules")
@@ -589,8 +310,9 @@ async def create_fraud_rule(payload: Dict[str, Any] = Body(default={}), db: Sess
     description = (payload.get("description") or payload.get("trigger_condition") or f"Trigger: {raw_type} >= {threshold}").strip()
     now_iso = datetime.utcnow().isoformat()
 
+    rules_store = await _load_fraud_list(db, _RULES_DB_KEY)
     new_rule = {
-        "id": f"RULE-{threat_type[:3].upper()}-{len(_FRAUD_RULES_STORE) + 1:02d}",
+        "id": f"RULE-{threat_type[:3].upper()}-{len(rules_store) + 1:02d}",
         "name": name,
         "rule_name": name,
         "threat_type": threat_type,
@@ -607,7 +329,8 @@ async def create_fraud_rule(payload: Dict[str, Any] = Body(default={}), db: Sess
         "trigger_condition": description,
         "last_modified": now_iso,
     }
-    _FRAUD_RULES_STORE.append(new_rule)
+    rules_store.append(new_rule)
+    await _save_fraud_list(db, _RULES_DB_KEY, rules_store)
 
     try:
         from models import AuditLog
@@ -623,7 +346,7 @@ async def create_fraud_rule(payload: Dict[str, Any] = Body(default={}), db: Sess
     except Exception:
         await db.rollback()
 
-    return {"success": True, "rule": new_rule, "rules": _FRAUD_RULES_STORE}
+    return {"success": True, "rule": new_rule, "rules": rules_store}
 
 
 @router.put("/rules/{rule_id}")
@@ -634,7 +357,8 @@ async def update_fraud_rule(
     db: Session = Depends(get_db),
 ):
     """Update or toggle an existing fraud rule."""
-    rule = next((r for r in _FRAUD_RULES_STORE if str(r["id"]) == str(rule_id)), None)
+    rules_store = await _load_fraud_list(db, _RULES_DB_KEY)
+    rule = next((r for r in rules_store if str(r["id"]) == str(rule_id)), None)
     if not rule:
         raise HTTPException(status_code=404, detail="Fraud rule not found")
 
@@ -674,7 +398,8 @@ async def update_fraud_rule(
         rule["status"] = "active" if rule["enabled"] else "paused"
     rule["last_modified"] = datetime.utcnow().isoformat()
 
-    return {"success": True, "rule": rule, "rules": _FRAUD_RULES_STORE}
+    await _save_fraud_list(db, _RULES_DB_KEY, rules_store)
+    return {"success": True, "rule": rule, "rules": rules_store}
 
 
 @router.get("/sanctions")
@@ -684,8 +409,9 @@ async def get_fraud_sanctions(
     db: Session = Depends(get_db),
 ):
     """Get recent sanctions screening matches for the Fraud Detection Engine."""
-    total = len(_SANCTIONS_MATCHES_STORE)
-    paged = _SANCTIONS_MATCHES_STORE[skip : skip + limit]
+    sanctions_store = await _load_fraud_list(db, _SANCTIONS_DB_KEY)
+    total = len(sanctions_store)
+    paged = sanctions_store[skip : skip + limit]
     return {
         "success": True,
         "matches": paged,
@@ -706,12 +432,14 @@ async def review_fraud_sanctions_match(
     decision = (payload.get("action_taken") or payload.get("decision") or "blocked").strip()
     notes = (payload.get("notes") or "Reviewed by compliance officer").strip()
 
-    match = next((m for m in _SANCTIONS_MATCHES_STORE if str(m["id"]) == str(match_id)), None)
+    sanctions_store = await _load_fraud_list(db, _SANCTIONS_DB_KEY)
+    match = next((m for m in sanctions_store if str(m["id"]) == str(match_id)), None)
     if match:
         match["action_taken"] = decision
         match["status"] = decision
         match["notes"] = notes
         match["reviewed_at"] = datetime.utcnow().isoformat()
+        await _save_fraud_list(db, _SANCTIONS_DB_KEY, sanctions_store)
 
     try:
         from models import AuditLog
@@ -730,32 +458,25 @@ async def review_fraud_sanctions_match(
     return {"success": True, "match_id": match_id, "action_taken": decision, "match": match}
 
 
-@router.api_route("/forensics/{txn_id}", methods=["GET", "POST"])
-async def get_fraud_forensics(txn_id: str):
-    """Get detailed forensics telemetry for a flagged/blocked transaction."""
-    txn = next((t for t in _BLOCKED_TRANSACTIONS_STORE if str(t["id"]) == str(txn_id)), None)
-    risk_score = int(txn.get("risk_score", 82)) if txn else 64
-    is_high = risk_score >= 75
+@router.get("/forensics/{txn_id}")
+async def get_fraud_forensics(txn_id: str, db: Session = Depends(get_db)):
+    """Get stored forensics telemetry for a flagged/blocked transaction."""
+    blocked_store = await _load_fraud_list(db, _BLOCKED_DB_KEY)
+    txn = next((t for t in blocked_store if str(t.get("id")) == str(txn_id)), None)
+    if not txn:
+        raise HTTPException(status_code=404, detail=f"Transaction '{txn_id}' not found in fraud store")
+    risk_score = int(txn.get("risk_score", 0))
     return {
         "success": True,
         "transaction_id": txn_id,
-        "device_id": txn.get("device_id", f"DEV-{txn_id}-9821A") if txn else f"DEV-{txn_id}-9821A",
-        "browser": "Tor Browser 13.5 / Firefox ESR" if (txn and txn.get("threat_type") == "sanctions") else "Chrome 126.0.6478 (x64)",
-        "os": "Linux x86_64 (Headless)" if is_high else "Windows 11 Pro 64-bit",
-        "device_risk_level": "HIGH" if is_high else "MEDIUM",
-        "ip_address": txn.get("ip_address", "185.220.101.44") if txn else "198.51.100.42",
-        "city": txn.get("city", "Riga") if txn else "New York",
-        "country": txn.get("country", "Latvia") if txn else "United States",
-        "isp": txn.get("isp", "Baltic Transit Telecom") if txn else "Verizon Enterprise Fiber",
-        "vpn_detected": bool(txn.get("vpn_detected", True)) if txn else False,
-        "typing_confidence": 38 if is_high else 94,
-        "mouse_confidence": 41 if is_high else 92,
-        "login_anomaly": is_high,
-        "overall_anomaly_score": risk_score,
-        "velocity_5min": 7 if (txn and txn.get("threat_type") == "velocity") else 2,
-        "velocity_60min": 14 if is_high else 4,
-        "velocity_1440min": 29 if is_high else 8,
-        "velocity_risk_level": "CRITICAL" if is_high else "NORMAL",
+        "device_id": txn.get("device_id"),
+        "browser": txn.get("browser"),
+        "os": txn.get("os"),
+        "device_risk_level": "HIGH" if risk_score >= 75 else ("MEDIUM" if risk_score >= 40 else "LOW"),
+        "risk_score": risk_score,
+        "threat_type": txn.get("threat_type"),
+        "status": txn.get("status"),
+        "reason": txn.get("reason"),
     }
 
 
@@ -851,10 +572,11 @@ async def train_model(training_data: list, db: Session = Depends(get_db)):
 @router.get("/anomalies")
 async def list_anomalies(time_period: str = Query("24h"), db: Session = Depends(get_db)):
     """List detected anomalies"""
+    blocked_store = await _load_fraud_list(db, _BLOCKED_DB_KEY)
     return {
         "success": True,
-        "anomalies": _BLOCKED_TRANSACTIONS_STORE,
-        "count": len(_BLOCKED_TRANSACTIONS_STORE),
+        "anomalies": blocked_store,
+        "count": len(blocked_store),
         "period": time_period,
     }
 

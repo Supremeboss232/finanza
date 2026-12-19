@@ -18,6 +18,26 @@ from mobile_check_deposit_service import (
 )
 from audit_service import AuditService
 
+
+def _verify_image_bytes(contents: bytes) -> None:
+    """Validate uploaded check image bytes via Pillow (with magic-byte fallback)."""
+    if not contents or len(contents) < 32:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty or too small")
+    if len(contents) > 5000000:
+        raise HTTPException(status_code=400, detail="Image file too large (max 5MB)")
+    try:
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(BytesIO(contents)) as img:
+            img.verify()
+    except ImportError:
+        sigs = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"RIFF")
+        if not any(contents.startswith(sig) for sig in sigs):
+            raise HTTPException(status_code=400, detail="Invalid image format")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Uploaded file is not a valid image")
+
+
 router = APIRouter(prefix="/api/v1/mobile-deposit", tags=["Mobile Deposit"], dependencies=[Depends(get_current_user)])
 log = logging.getLogger(__name__)
 
@@ -78,8 +98,8 @@ async def initiate_deposit(
                 action="MOBILE_DEPOSIT_INITIATED",
                 entity_type="MobileDeposit",
                 entity_id=result["deposit_id"],
-                actor_id=current_user.id,
-                details=f"Initiated deposit of ${check_amount}"
+                user_id=current_user.id,
+                reason=f"Initiated deposit of ${check_amount}"
             )
             return result
         else:
@@ -110,9 +130,10 @@ async def upload_check_front(
         if len(contents) > 5000000:
             raise HTTPException(status_code=400, detail="Image file too large (max 5MB)")
         
-        # Validate image type
+        # Validate image type and verify real binary contents
         if file.content_type not in ["image/jpeg", "image/png", "image/webp"]:
             raise HTTPException(status_code=400, detail="Invalid image format (JPEG, PNG, WebP only)")
+        _verify_image_bytes(contents)
         
         result = await MobileDepositService.upload_check_front(
             db=db,
@@ -128,8 +149,8 @@ async def upload_check_front(
                 action="CHECK_IMAGE_UPLOADED",
                 entity_type="CheckImage",
                 entity_id=result["image_id"],
-                actor_id=current_user.id,
-                details="Uploaded front image"
+                user_id=current_user.id,
+                reason="Uploaded front image"
             )
             return result
         else:
@@ -158,9 +179,10 @@ async def upload_check_back(
         if len(contents) > 5000000:
             raise HTTPException(status_code=400, detail="Image file too large (max 5MB)")
         
-        # Validate image type
+        # Validate image type and verify real binary contents
         if file.content_type not in ["image/jpeg", "image/png", "image/webp"]:
             raise HTTPException(status_code=400, detail="Invalid image format (JPEG, PNG, WebP only)")
+        _verify_image_bytes(contents)
         
         result = await MobileDepositService.upload_check_front(
             db=db,
@@ -176,8 +198,8 @@ async def upload_check_back(
                 action="CHECK_IMAGE_UPLOADED",
                 entity_type="CheckImage",
                 entity_id=result["image_id"],
-                actor_id=current_user.id,
-                details="Uploaded back image"
+                user_id=current_user.id,
+                reason="Uploaded back image"
             )
             return result
         else:
@@ -254,8 +276,8 @@ async def verify_check_images(
                 action="CHECK_VERIFIED",
                 entity_type="MobileDeposit",
                 entity_id=deposit_id,
-                actor_id=current_user.id,
-                details="Check images verified and OCR completed"
+                user_id=current_user.id,
+                reason="Check images verified and OCR completed"
             )
             
             return {
@@ -266,7 +288,7 @@ async def verify_check_images(
                 "validation": validation_result
             }
         else:
-            raise HTTPException(status_code=400, detail=ocr_result["error"])
+            raise HTTPException(status_code=400, detail=ocr_result.get("error") or ocr_result.get("reason") or "OCR check failed")
     except HTTPException:
         raise
     except Exception as e:
@@ -324,8 +346,16 @@ async def submit_deposit(
             else:
                 hold_until = datetime.utcnow() + timedelta(days=1)  # 1 business day hold
             
+            hold_account_id = deposit.account_id
+            if not hold_account_id:
+                from models import Account
+                acc = db.query(Account).filter(Account.owner_id == deposit.user_id).order_by(Account.id.asc()).first()
+                if not acc:
+                    raise HTTPException(status_code=400, detail="User has no account for deposit hold")
+                hold_account_id = acc.id
+                deposit.account_id = acc.id
             hold = DepositHold(
-                account_id=deposit.account_id,
+                account_id=hold_account_id,
                 deposit_id=deposit_id,
                 hold_amount=max(0, float(deposit.amount or 0) - 100),  # Hold amount above $100
                 hold_until=hold_until,
@@ -341,8 +371,8 @@ async def submit_deposit(
                 action="DEPOSIT_SUBMITTED",
                 entity_type="MobileDeposit",
                 entity_id=deposit_id,
-                actor_id=current_user.id,
-                details=f"Submitted ${float(deposit.amount or 0)} check deposit"
+                user_id=current_user.id,
+                reason=f"Submitted ${float(deposit.amount or 0)} check deposit"
             )
             
             return {
@@ -560,9 +590,9 @@ async def process_deposits_batch(
             db=db,
             action="BATCH_DEPOSIT_PROCESSING",
             entity_type="MobileDeposit",
-            entity_id=None,
-            actor_id=current_user.id,
-            details=f"Processed {processed_count} deposits, {failed_count} issues"
+            entity_id=0,
+            user_id=current_user.id,
+            reason=f"Processed {processed_count} deposits, {failed_count} issues"
         )
         
         return {

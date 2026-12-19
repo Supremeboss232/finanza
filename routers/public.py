@@ -74,7 +74,6 @@ async def public_financial_planning():
 @public_router.get("/forgot_password", response_class=FileResponse)
 @public_router.get("/forgot_password.html", response_class=FileResponse)
 @public_router.get("/static/forgot_password.html", response_class=FileResponse)
-@public_router.get("/forgot-password", response_class=FileResponse)
 async def public_forgot_password():
     return get_html_response("forgot_password.html")
 
@@ -111,7 +110,6 @@ async def public_project():
 @public_router.get("/reset_password", response_class=FileResponse)
 @public_router.get("/reset_password.html", response_class=FileResponse)
 @public_router.get("/static/reset_password.html", response_class=FileResponse)
-@public_router.get("/reset-password", response_class=FileResponse)
 async def public_reset_password():
     return get_html_response("reset_password.html")
 
@@ -133,12 +131,10 @@ async def public_team():
 async def public_testimonial():
     return get_html_response("testimonial.html")
 
-@public_router.get("/signin", response_class=FileResponse)
 @public_router.get("/signin.html", response_class=FileResponse)
 async def public_signin():
     return get_html_response("signin.html")
 
-@public_router.get("/signup", response_class=FileResponse)
 @public_router.get("/signup.html", response_class=FileResponse)
 async def public_signup():
     return get_html_response("signup.html")

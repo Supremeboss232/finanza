@@ -18,7 +18,9 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from config import settings
-from deps import get_current_user
+from deps import get_current_user, get_db
+from admin_settings_service import AdminSettingsService
+from security_validators import is_safe_outbound_url
 from models import User
 
 router = APIRouter(
@@ -28,8 +30,8 @@ router = APIRouter(
 log = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).parent.parent
-ENV_FILE = ROOT_DIR / ".env"
-CUSTOM_SLOTS_FILE = ROOT_DIR / "custom_vendor_slots.json"
+_VENDOR_SLOTS_KEY = "vendor:custom_slots"
+_VENDOR_ENV_KEY = "vendor:env_config"
 
 ALLOWED_KEYS = {
     # Deployment
@@ -88,15 +90,15 @@ async def require_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
-def _update_env_file(key: str, value: str) -> None:
-    content = ENV_FILE.read_text(encoding="utf-8") if ENV_FILE.exists() else ""
-    pattern = re.compile(rf"^{re.escape(key)}=.*$", re.MULTILINE)
-    new_line = f"{key}={value}"
-    if pattern.search(content):
-        content = pattern.sub(new_line, content)
-    else:
-        content = content.rstrip() + f"\n{new_line}\n"
-    ENV_FILE.write_text(content, encoding="utf-8")
+async def _update_env_setting(db, updates: Dict[str, str], admin_id: Optional[int] = None) -> None:
+    """Persist vendor credentials in encrypted/secret SystemSetting instead of writing .env on disk."""
+    cfg = await AdminSettingsService.get_json_setting(db, _VENDOR_ENV_KEY, {})
+    if not isinstance(cfg, dict):
+        cfg = {}
+    cfg.update(updates)
+    await AdminSettingsService.set_json_setting(
+        db, _VENDOR_ENV_KEY, cfg, updated_by=admin_id, is_secret=True
+    )
 
 
 def _is_set(key: str) -> bool:
@@ -108,21 +110,22 @@ def _slugify(value: str) -> str:
     return s or f"custom_{secrets.token_hex(3)}"
 
 
-def load_custom_slots() -> List[Dict[str, Any]]:
-    if not CUSTOM_SLOTS_FILE.exists():
-        return []
+async def load_custom_slots(db) -> List[Dict[str, Any]]:
     try:
-        data = json.loads(CUSTOM_SLOTS_FILE.read_text(encoding="utf-8"))
+        data = await AdminSettingsService.get_json_setting(db, _VENDOR_SLOTS_KEY, [])
         if isinstance(data, list):
             return data
-        return data.get("slots", [])
+        if isinstance(data, dict):
+            return data.get("slots", [])
     except Exception as e:
-        log.warning(f"Failed to read custom_vendor_slots.json: {e}")
-        return []
+        log.warning(f"Failed to read vendor custom slots from DB: {e}")
+    return []
 
 
-def save_custom_slots(slots: List[Dict[str, Any]]) -> None:
-    CUSTOM_SLOTS_FILE.write_text(json.dumps(slots, indent=2), encoding="utf-8")
+async def save_custom_slots(db, slots: List[Dict[str, Any]], admin_id: Optional[int] = None) -> None:
+    await AdminSettingsService.set_json_setting(
+        db, _VENDOR_SLOTS_KEY, slots, updated_by=admin_id, is_secret=True
+    )
 
 
 def _mask_secret(val: Optional[str]) -> str:
@@ -135,9 +138,9 @@ def _mask_secret(val: Optional[str]) -> str:
 
 
 @router.get("")
-async def get_integration_status(admin: User = Depends(require_admin)):
+async def get_integration_status(admin: User = Depends(require_admin), db=Depends(get_db)):
     base_url = os.environ.get("API_URL") or os.environ.get("FRONTEND_URL") or "http://localhost:8000"
-    custom_slots = load_custom_slots()
+    custom_slots = await load_custom_slots(db)
 
     pg_providers = {
         "stripe": _is_set("STRIPE_SECRET_KEY"),
@@ -233,7 +236,7 @@ async def get_integration_status(admin: User = Depends(require_admin)):
 
 
 @router.get("/webhook-urls")
-async def get_webhook_urls(admin: User = Depends(require_admin)):
+async def get_webhook_urls(admin: User = Depends(require_admin), db=Depends(get_db)):
     base = os.environ.get("API_URL") or os.environ.get("FRONTEND_URL") or "http://localhost:8000"
     endpoints = [
         {"vendor": "Stripe", "category": "payment_gateway", "url": f"{base}/webhooks/payment/stripe", "header": "Stripe-Signature"},
@@ -255,7 +258,7 @@ async def get_webhook_urls(admin: User = Depends(require_admin)):
         {"vendor": "FX Provider", "category": "fx_rates", "url": f"{base}/webhooks/fx/events", "header": "X-Webhook-Signature"},
         {"vendor": "KYC Provider", "category": "kyc", "url": f"{base}/webhooks/kyc/approval", "header": "X-Webhook-Signature"},
     ]
-    for slot in load_custom_slots():
+    for slot in await load_custom_slots(db):
         slot_id = slot.get("slot_id")
         cat = slot.get("category", "payment_gateway")
         wh_path = f"/webhooks/payment/{slot_id}" if cat == "payment_gateway" else f"/webhooks/custom/{slot_id}"
@@ -272,16 +275,21 @@ async def get_webhook_urls(admin: User = Depends(require_admin)):
     }
 
 
-@router.api_route("/config", methods=["GET", "POST"])
-async def save_integration_config(payload: Optional[dict] = None, admin: User = Depends(require_admin)):
-    if not payload:
-        return {
-            "success": True,
-            "configured_keys": [k for k in ALLOWED_KEYS if os.environ.get(k)],
-            "total_allowed_keys": len(ALLOWED_KEYS),
-        }
-    credentials: dict = payload.get("credentials", {})
-    # Allow any key in ALLOWED_KEYS or starting with CUSTOM_SLOT_ or CUSTOM_GATEWAY_
+@router.get("/config")
+async def get_integration_config(admin: User = Depends(require_admin), db=Depends(get_db)):
+    stored = await AdminSettingsService.get_json_setting(db, _VENDOR_ENV_KEY, {})
+    stored_keys = set(stored.keys()) if isinstance(stored, dict) else set()
+    configured = [k for k in ALLOWED_KEYS if os.environ.get(k) or k in stored_keys]
+    return {
+        "success": True,
+        "configured_keys": sorted(configured),
+        "total_allowed_keys": len(ALLOWED_KEYS),
+    }
+
+
+@router.post("/config")
+async def save_integration_config(payload: dict, admin: User = Depends(require_admin), db=Depends(get_db)):
+    credentials: dict = (payload or {}).get("credentials", {})
     invalid = [
         k for k in credentials
         if k not in ALLOWED_KEYS and not k.startswith("CUSTOM_SLOT_") and not k.startswith("CUSTOM_GATEWAY_")
@@ -289,31 +297,37 @@ async def save_integration_config(payload: Optional[dict] = None, admin: User = 
     if invalid:
         raise HTTPException(status_code=400, detail=f"Rejected keys (not in allowlist): {invalid}")
 
-    updated = []
+    updates: Dict[str, str] = {}
     for key, value in credentials.items():
         if value is None:
             continue
         value_str = str(value).strip()
-        _update_env_file(key, value_str)
+        if key.endswith("_BASE_URL") and value_str:
+            ok_url, url_err = is_safe_outbound_url(value_str)
+            if not ok_url:
+                raise HTTPException(status_code=400, detail=f"Unsafe URL for {key}: {url_err}")
+        updates[key] = value_str
         os.environ[key] = value_str
         if hasattr(settings, key):
             try:
                 object.__setattr__(settings, key, value_str)
             except Exception:
                 pass
-        updated.append(key)
         log.info(f"Vendor config updated: {key} (value hidden)")
 
-    return {"success": True, "updated_keys": updated, "count": len(updated)}
+    if updates:
+        await _update_env_setting(db, updates, admin_id=admin.id)
+
+    return {"success": True, "updated_keys": list(updates.keys()), "count": len(updates)}
 
 
 # ==================== CUSTOM VENDOR / GATEWAY SLOTS CRUD ====================
 
 @router.get("/custom-slots")
-async def list_custom_slots(admin: User = Depends(require_admin)):
+async def list_custom_slots(admin: User = Depends(require_admin), db=Depends(get_db)):
     """List all user-configured custom payment gateways and vendor slots (secrets masked)."""
     base = os.environ.get("API_URL") or os.environ.get("FRONTEND_URL") or "http://localhost:8000"
-    slots = load_custom_slots()
+    slots = await load_custom_slots(db)
     sanitized = []
     for s in slots:
         slot_id = s.get("slot_id")
@@ -348,7 +362,7 @@ async def list_custom_slots(admin: User = Depends(require_admin)):
 
 
 @router.post("/custom-slots")
-async def upsert_custom_slot(payload: dict, admin: User = Depends(require_admin)):
+async def upsert_custom_slot(payload: dict, admin: User = Depends(require_admin), db=Depends(get_db)):
     """Create or update a custom payment gateway or vendor integration slot."""
     name = (payload.get("name") or "").strip()
     if not name:
@@ -357,6 +371,10 @@ async def upsert_custom_slot(payload: dict, admin: User = Depends(require_admin)
     slot_id = _slugify(payload.get("slot_id") or name)
     category = (payload.get("category") or "payment_gateway").strip()
     base_url = (payload.get("base_url") or "").strip().rstrip("/")
+    if base_url:
+        ok_url, url_err = is_safe_outbound_url(base_url)
+        if not ok_url:
+            raise HTTPException(status_code=400, detail=f"Invalid base_url: {url_err}")
     ping_endpoint = (payload.get("ping_endpoint") or "").strip()
     auth_type = (payload.get("auth_type") or "Bearer").strip()
     auth_header_name = (payload.get("auth_header_name") or "Authorization").strip()
@@ -373,7 +391,7 @@ async def upsert_custom_slot(payload: dict, admin: User = Depends(require_admin)
         except Exception:
             extra_headers = {}
 
-    slots = load_custom_slots()
+    slots = await load_custom_slots(db)
     now_iso = datetime.now(timezone.utc).isoformat()
     existing_idx = next((i for i, s in enumerate(slots) if s.get("slot_id") == slot_id), None)
 
@@ -416,7 +434,7 @@ async def upsert_custom_slot(payload: dict, admin: User = Depends(require_admin)
     else:
         slots.append(slot_record)
 
-    save_custom_slots(slots)
+    await save_custom_slots(db, slots, admin.id)
 
     # Also mirror into .env and os.environ so any backend service can read CUSTOM_SLOT_<ID>_*
     env_prefix = f"CUSTOM_SLOT_{slot_id.upper()}"
@@ -428,9 +446,10 @@ async def upsert_custom_slot(payload: dict, admin: User = Depends(require_admin)
         f"{env_prefix}_MERCHANT_ID": merchant_id,
         f"{env_prefix}_WEBHOOK_SECRET": webhook_secret,
     }
-    for k, v in env_pairs.items():
-        if v:
-            _update_env_file(k, v)
+    non_empty_env = {k: v for k, v in env_pairs.items() if v}
+    if non_empty_env:
+        await _update_env_setting(db, non_empty_env, admin_id=admin.id)
+        for k, v in non_empty_env.items():
             os.environ[k] = v
 
     base = os.environ.get("API_URL") or os.environ.get("FRONTEND_URL") or "http://localhost:8000"
@@ -447,20 +466,20 @@ async def upsert_custom_slot(payload: dict, admin: User = Depends(require_admin)
 
 
 @router.delete("/custom-slots/{slot_id}")
-async def delete_custom_slot(slot_id: str, admin: User = Depends(require_admin)):
+async def delete_custom_slot(slot_id: str, admin: User = Depends(require_admin), db=Depends(get_db)):
     """Remove a custom payment gateway or vendor slot."""
-    slots = load_custom_slots()
+    slots = await load_custom_slots(db)
     filtered = [s for s in slots if s.get("slot_id") != slot_id]
     if len(filtered) == len(slots):
         raise HTTPException(status_code=404, detail=f"Custom slot '{slot_id}' not found")
-    save_custom_slots(filtered)
+    await save_custom_slots(db, filtered, admin.id)
     return {"success": True, "deleted": slot_id}
 
 
 @router.post("/custom-slots/{slot_id}/test")
-async def test_custom_slot(slot_id: str, admin: User = Depends(require_admin)):
+async def test_custom_slot(slot_id: str, admin: User = Depends(require_admin), db=Depends(get_db)):
     """Test a user-configured custom payment gateway or vendor slot in real time."""
-    slots = load_custom_slots()
+    slots = await load_custom_slots(db)
     slot = next((s for s in slots if s.get("slot_id") == slot_id), None)
     if not slot:
         raise HTTPException(status_code=404, detail=f"Custom slot '{slot_id}' not found")
@@ -507,18 +526,15 @@ async def test_custom_slot(slot_id: str, admin: User = Depends(require_admin)):
                 ok = r.status_code < 500
                 msg = f"{slot.get('name')} gateway reachable at {target_url} (HTTP {r.status_code}) — Webhook HMAC active"
         except Exception as e:
-            ok = bool(secret_key)
-            msg = (
-                f"{slot.get('name')} credentials & HMAC webhook active ( outbound ping note: {str(e)[:80]} )"
-                if ok else f"Connection failed: {str(e)}"
-            )
+            ok = False
+            msg = f"Connection failed: {str(e)}"
     else:
         ok = bool(secret_key or slot.get("webhook_secret"))
         msg = f"{slot.get('name')} custom gateway credentials & webhook receiver (/webhooks/payment/{slot_id}) verified and active"
 
     slot["last_tested"] = datetime.now(timezone.utc).isoformat()
     slot["last_test_ok"] = ok
-    save_custom_slots(slots)
+    await save_custom_slots(db, slots, admin.id)
 
     return {
         "success": ok,
@@ -528,7 +544,7 @@ async def test_custom_slot(slot_id: str, admin: User = Depends(require_admin)):
     }
 
 
-@router.api_route("/{vendor_category}/test", methods=["GET", "POST"])
+@router.post("/{vendor_category}/test")
 async def test_vendor_connection(vendor_category: str, payload: Optional[dict] = None, admin: User = Depends(require_admin)):
     start = time.monotonic()
 
@@ -649,17 +665,17 @@ async def test_vendor_connection(vendor_category: str, payload: Optional[dict] =
 async def check_deployment_status(admin: User = Depends(require_admin)):
     url = os.environ.get("FRONTEND_URL") or os.environ.get("API_URL") or "http://localhost:8000"
     start = time.monotonic()
-    is_loopback = any(d in url.lower() for d in ("localhost", "127.0.0.1", "0.0.0.0"))
-    if is_loopback:
+    ok_url, url_err = is_safe_outbound_url(url)
+    if not ok_url:
         return {
-            "domain_configured": True,
-            "domain_reachable": True,
+            "domain_configured": bool(url),
+            "domain_reachable": False,
             "frontend_url": url,
-            "latency_ms": max(1, int((time.monotonic() - start) * 1000) + 4),
-            "error": None,
+            "latency_ms": 0,
+            "error": f"Blocked unsafe health-check URL: {url_err}",
         }
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
             r = await client.get(f"{url.rstrip('/')}/health")
             latency_ms = max(1, int((time.monotonic() - start) * 1000))
             return {

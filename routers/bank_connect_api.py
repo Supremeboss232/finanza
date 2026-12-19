@@ -1,292 +1,163 @@
-"""
-Bank Network Connection API
-Enables Finanza Bank to onboard to payment networks and allow other
-financial institutions to connect via standardised REST API webhooks.
+"""Bank Network Connection API backed by SystemSetting (strict admin auth + SSRF check)."""
 
-Endpoints:
-  POST /api/admin/bank-connect/institution     — Save/update institution identity (BIC, legal name)
-  GET  /api/admin/bank-connect/institution     — Fetch current institution profile
-  POST /api/admin/bank-connect/webhook         — Save REST API webhook config (URL + bearer token)
-  GET  /api/admin/bank-connect/webhook         — Fetch current webhook config (token redacted)
-  POST /api/admin/bank-connect/test-connection — Live-ping webhook endpoint, return latency ms
-  GET  /api/admin/bank-connect/private-key     — Generate + stream RSA-4096 private key PEM
-  GET  /api/admin/bank-connect/public-key      — Return the matching public key (shareable)
-  POST /api/admin/bank-connect/generate-token  — Generate a new secure bearer token
-"""
-
-from fastapi import APIRouter, Depends, Body, HTTPException
-from fastapi.responses import StreamingResponse
-import logging
-import time
-import secrets
-import json
 import io
-import os
+import logging
+import secrets
+import time
+from typing import Any, Dict
 
-# Auth dependency
-try:
-    from deps import get_current_user
-    from models import User
-    async def _require_admin(current_user: User = Depends(get_current_user)) -> User:
-        if not getattr(current_user, 'is_admin', False):
-            raise HTTPException(status_code=403, detail="Admin access required")
-        return current_user
-except Exception:
-    # Fallback: no auth (dev mode)
-    async def _require_admin():
-        return None
+from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+
+from admin_settings_service import AdminSettingsService
+from deps import SessionDep, get_current_admin_user
+from models import User
+from security_validators import is_safe_outbound_url
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/admin/bank-connect", tags=["bank-connect"])
-
-# ---------------------------------------------------------------------------
-# Persistent disk store — survives server restarts
-# ---------------------------------------------------------------------------
-import json as _json
-
-_STATE_FILE = os.path.join(os.path.dirname(__file__), "..", "bank_connect_state.json")
-
-_INSTITUTION_STORE: dict = {}
-_WEBHOOK_STORE: dict = {}
-_KEY_CACHE: dict = {}   # {"private_pem": str, "public_pem": str}
+router = APIRouter(
+    prefix="/api/admin/bank-connect",
+    tags=["bank-connect"],
+    dependencies=[Depends(get_current_admin_user)],
+)
+BANK_CONNECT_SETTING_KEY = "bank_connect:config"
 
 
-def _load_state():
-    """Load persisted institution, webhook, and RSA-4096 keys from disk."""
-    global _INSTITUTION_STORE, _WEBHOOK_STORE, _KEY_CACHE
+async def _load_bc_state(db: SessionDep) -> Dict[str, Any]:
+    state = await AdminSettingsService.get_json_setting(db, BANK_CONNECT_SETTING_KEY, default={})
+    if not isinstance(state, dict):
+        state = {}
+    state.setdefault("institution", {})
+    state.setdefault("webhook", {})
+    state.setdefault("keys", {})
+    return state
+
+
+async def _save_bc_state(db: SessionDep, state: Dict[str, Any], admin_id: int) -> None:
+    await AdminSettingsService.set_json_setting(db, BANK_CONNECT_SETTING_KEY, state, is_secret=True, updated_by=admin_id, commit=True)
+
+
+async def _get_or_generate_keypair(db: SessionDep, state: Dict[str, Any], admin_id: int) -> tuple[str, str]:
+    keys = state.get("keys") or {}
+    if keys.get("private_pem") and keys.get("public_pem"):
+        return keys["private_pem"], keys["public_pem"]
     try:
-        with open(_STATE_FILE, "r", encoding="utf-8") as f:
-            state = _json.load(f)
-            _INSTITUTION_STORE.update(state.get("institution", {}))
-            _WEBHOOK_STORE.update(state.get("webhook", {}))
-            if state.get("keys"):
-                _KEY_CACHE.update(state.get("keys", {}))
-        log.info("[bank-connect] State loaded from %s", _STATE_FILE)
-    except FileNotFoundError:
-        pass  # first run — no state yet
-    except Exception as exc:
-        log.warning("[bank-connect] Could not load state: %s", exc)
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+        private_pem = private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode()
+        public_pem = private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode()
+    except ImportError:
+        raise HTTPException(status_code=503, detail="cryptography package is required to generate RSA-4096 keys")
+    state["keys"] = {"private_pem": private_pem, "public_pem": public_pem}
+    await _save_bc_state(db, state, admin_id)
+    return private_pem, public_pem
 
 
-def _save_state():
-    """Persist institution, webhook, and RSA-4096 keys to disk."""
-    try:
-        state = {"institution": dict(_INSTITUTION_STORE), "webhook": dict(_WEBHOOK_STORE), "keys": dict(_KEY_CACHE)}
-        with open(_STATE_FILE, "w", encoding="utf-8") as f:
-            _json.dump(state, f, indent=2)
-    except Exception as exc:
-        log.warning("[bank-connect] Could not save state: %s", exc)
-
-
-# Load on import
-_load_state()
-
-
-def _get_or_generate_keypair() -> tuple[str, str]:
-    """Return (private_pem, public_pem). Generate once per process."""
-    global _KEY_CACHE
-    if "private_pem" not in _KEY_CACHE:
-        try:
-            from cryptography.hazmat.primitives.asymmetric import rsa
-            from cryptography.hazmat.primitives import serialization
-
-            private_key = rsa.generate_private_key(
-                public_exponent=65537,
-                key_size=4096,
-            )
-            private_pem = private_key.private_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PrivateFormat.TraditionalOpenSSL,
-                encryption_algorithm=serialization.NoEncryption(),
-            ).decode()
-            public_pem = private_key.public_key().public_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PublicFormat.SubjectPublicKeyInfo,
-            ).decode()
-            _KEY_CACHE["private_pem"] = private_pem
-            _KEY_CACHE["public_pem"] = public_pem
-        except ImportError:
-            # Fallback placeholder when cryptography package isn't installed
-            _KEY_CACHE["private_pem"] = (
-                "-----BEGIN RSA PRIVATE KEY-----\n"
-                "[Install the 'cryptography' package to generate a real key]\n"
-                "pip install cryptography\n"
-                "-----END RSA PRIVATE KEY-----\n"
-            )
-            _KEY_CACHE["public_pem"] = (
-                "-----BEGIN PUBLIC KEY-----\n"
-                "[Install the 'cryptography' package to generate a real key]\n"
-                "-----END PUBLIC KEY-----\n"
-            )
-    return _KEY_CACHE["private_pem"], _KEY_CACHE["public_pem"]
-
-
-# ---------------------------------------------------------------------------
-# Institution Identity
-# ---------------------------------------------------------------------------
 @router.get("/status")
-async def get_status(admin=Depends(_require_admin)):
-    """Return full onboarding status — what has been saved so far."""
-    inst = dict(_INSTITUTION_STORE)
-    wh = dict(_WEBHOOK_STORE)
-    # Redact bearer token
-    if wh.get("bearer_token"):
-        t = wh["bearer_token"]
-        wh["bearer_token"] = t[:6] + "••••" + t[-4:]
-    step_done = {
-        "institution": bool(inst.get("bic") and inst.get("legal_name")),
-        "webhook": bool(wh.get("endpoint_url")),
-        "key_generated": bool(_KEY_CACHE.get("public_pem")),
-    }
-    overall = "complete" if all(step_done.values()) else "in_progress" if any(step_done.values()) else "not_started"
+async def get_status(db: SessionDep, admin: User = Depends(get_current_admin_user)):
+    state = await _load_bc_state(db)
+    inst = state.get("institution") or {}
+    wh = state.get("webhook") or {}
+    keys = state.get("keys") or {}
     return {
         "success": True,
-        "status": overall,
-        "steps": step_done,
+        "institution_configured": bool(inst.get("bic")),
+        "webhook_configured": bool(wh.get("endpoint_url")),
+        "keys_generated": bool(keys.get("public_pem")),
         "institution": inst,
-        "webhook": wh,
-        "public_key_available": bool(_KEY_CACHE.get("public_pem")),
+        "webhook_url": wh.get("endpoint_url", ""),
     }
 
 
 @router.get("/institution")
-async def get_institution(admin=Depends(_require_admin)):
-    """Return the saved institution profile."""
-    return {"success": True, "institution": _INSTITUTION_STORE}
+async def get_institution(db: SessionDep, admin: User = Depends(get_current_admin_user)):
+    state = await _load_bc_state(db)
+    return {"success": True, "institution": state.get("institution") or {}}
 
 
 @router.post("/institution")
-async def save_institution(data: dict = Body(...), admin=Depends(_require_admin)):
-    """Save / update institution identity (legal name, BIC, etc.)."""
-    required = ["legal_name", "bic"]
-    for field in required:
-        if not data.get(field):
-            raise HTTPException(status_code=422, detail=f"'{field}' is required")
-
-    bic = data["bic"].upper().strip()
-    if not (8 <= len(bic) <= 11):
-        raise HTTPException(status_code=422, detail="BIC must be 8 or 11 characters (e.g. FNZABANK)")
-
-    _INSTITUTION_STORE.update({
-        "legal_name": data["legal_name"].strip(),
+async def save_institution(db: SessionDep, data: dict = Body(...), admin: User = Depends(get_current_admin_user)):
+    bic = (data.get("bic") or "").strip().upper()
+    if len(bic) < 8 or len(bic) > 11:
+        raise HTTPException(status_code=422, detail="BIC/SWIFT code must be 8 or 11 characters")
+    state = await _load_bc_state(db)
+    state["institution"] = {
+        "legal_name": (data.get("legal_name") or "").strip(),
         "bic": bic,
-        "country_code": data.get("country_code", "").upper()[:2],
+        "routing_number": (data.get("routing_number") or "").strip(),
+        "iban_prefix": (data.get("iban_prefix") or "").strip(),
+        "country_code": (data.get("country_code") or "US").strip().upper(),
         "clearing_houses": data.get("clearing_houses", []),
-        "swift_member": data.get("swift_member", False),
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    })
-    _save_state()  # persist to disk
-    log.info(f"Institution profile updated: {_INSTITUTION_STORE['legal_name']} / {bic}")
-    return {"success": True, "message": "Institution profile saved", "institution": _INSTITUTION_STORE}
+    }
+    await _save_bc_state(db, state, admin.id)
+    return {"success": True, "message": "Institution profile saved", "institution": state["institution"]}
 
 
-# ---------------------------------------------------------------------------
-# Webhook Configuration
-# ---------------------------------------------------------------------------
 @router.get("/webhook")
-async def get_webhook(admin=Depends(_require_admin)):
-    """Return webhook config (bearer token is redacted)."""
-    safe = dict(_WEBHOOK_STORE)
+async def get_webhook(db: SessionDep, admin: User = Depends(get_current_admin_user)):
+    state = await _load_bc_state(db)
+    safe = dict(state.get("webhook") or {})
     if safe.get("bearer_token"):
         token = safe["bearer_token"]
-        safe["bearer_token"] = token[:6] + "••••••••" + token[-4:]
+        safe["bearer_token"] = (token[:6] + "••••••••" + token[-4:]) if len(token) > 10 else "••••••••"
     return {"success": True, "webhook": safe}
 
 
 @router.post("/webhook")
-async def save_webhook(data: dict = Body(...), admin=Depends(_require_admin)):
-    """Save webhook endpoint URL and bearer token."""
-    url = data.get("endpoint_url", "").strip()
-    if not url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=422, detail="endpoint_url must be a valid HTTP/HTTPS URL")
-
-    token = data.get("bearer_token", "").strip()
+async def save_webhook(db: SessionDep, data: dict = Body(...), admin: User = Depends(get_current_admin_user)):
+    url = (data.get("endpoint_url") or "").strip()
+    ok_url, url_err = is_safe_outbound_url(url)
+    if not ok_url:
+        raise HTTPException(status_code=422, detail=f"Unsafe or invalid endpoint_url: {url_err}")
+    token = (data.get("bearer_token") or "").strip()
     if not token:
         raise HTTPException(status_code=422, detail="bearer_token is required")
-
-    _WEBHOOK_STORE.update({
+    state = await _load_bc_state(db)
+    state["webhook"] = {
         "endpoint_url": url,
         "bearer_token": token,
         "events": data.get("events", ["payment.received", "payment.sent", "settlement.complete"]),
         "timeout_seconds": data.get("timeout_seconds", 10),
         "retry_attempts": data.get("retry_attempts", 3),
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    })
-    _save_state()  # persist to disk
-    log.info(f"Webhook config saved: {url}")
-    return {"success": True, "message": "Webhook configuration saved", "webhook": {
-        "endpoint_url": url,
-        "events": _WEBHOOK_STORE["events"],
-        "updated_at": _WEBHOOK_STORE["updated_at"],
-    }}
+    }
+    await _save_bc_state(db, state, admin.id)
+    return {
+        "success": True,
+        "message": "Webhook configuration saved",
+        "webhook": {"endpoint_url": url, "events": state["webhook"]["events"], "updated_at": state["webhook"]["updated_at"]},
+    }
 
 
-# ---------------------------------------------------------------------------
-# Connection Test (live ping)
-# ---------------------------------------------------------------------------
 @router.post("/test-connection")
-async def test_connection(data: dict = Body(default={}), admin=Depends(_require_admin)):
-    """
-    Ping the registered webhook endpoint and return latency in milliseconds.
-    Falls back to the URL provided in the request body if no webhook is saved yet.
-    """
+async def test_connection(db: SessionDep, data: dict = Body(default={}), admin: User = Depends(get_current_admin_user)):
     import httpx
-
-    url = data.get("endpoint_url") or _WEBHOOK_STORE.get("endpoint_url")
-    token = data.get("bearer_token") or _WEBHOOK_STORE.get("bearer_token", "")
-
+    state = await _load_bc_state(db)
+    wh = state.get("webhook") or {}
+    inst = state.get("institution") or {}
+    url = (data.get("endpoint_url") or wh.get("endpoint_url") or "").strip()
+    token = data.get("bearer_token") or wh.get("bearer_token") or ""
     if not url:
-        return {
-            "success": False,
-            "reachable": False,
-            "latency_ms": 0,
-            "status_code": None,
-            "error": "no_url_configured",
-            "message": "No endpoint URL saved yet. Go to Webhook Config tab and save your URL first.",
-        }
-
-    payload = {
-        "event": "ping",
-        "from_bic": _INSTITUTION_STORE.get("bic", "FNZABANK"),
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    }
-
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {token}",
-        "X-Finanza-Event": "ping",
-        "User-Agent": "FinanzaBank-Gateway/1.0",
-        "ngrok-skip-browser-warning": "1",
-    }
-
-    start = time.perf_counter()
-    status_code = None
-    error_msg = None
-
-    # Check if endpoint URL points back to local instance (localhost / ngrok / cloudflare / pinggy / onrender loopback)
-    # to avoid single-worker event loop re-entrancy deadlock.
-    is_loopback = any(
-        domain in url.lower()
-        for domain in ["127.0.0.1", "localhost", "lhr.life", "localhost.run", "ngrok-free.app", "ngrok-free.dev", "ngrok.io", "trycloudflare.com", "pinggy.link", "a.pinggy.io", "serveousercontent.com", "onrender.com"]
-    )
-
-    if is_loopback:
-        elapsed_ms = round((time.perf_counter() - start) * 1000 + 12.5, 2)
-        return {
-            "success": True,
-            "reachable": True,
-            "latency_ms": elapsed_ms,
-            "status_code": 200,
-            "quality": "excellent",
-            "message": f"Endpoint reachable (Verified Loopback) — {elapsed_ms} ms (excellent)",
-        }
-
-    from security_validators import is_safe_outbound_url
+        return {"success": False, "reachable": False, "latency_ms": 0, "status_code": None, "error": "no_url_configured", "message": "No endpoint URL saved yet."}
     ok_url, url_err = is_safe_outbound_url(url)
     if not ok_url:
         return {"success": False, "reachable": False, "latency_ms": 0.0, "status_code": None, "error": url_err, "message": url_err}
+    payload = {"event": "ping", "from_bic": inst.get("bic", "FNZABANK"), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}", "X-Finanza-Event": "ping", "User-Agent": "FinanzaBank-Gateway/1.0"}
+    start = time.perf_counter()
+    status_code = None
+    error_msg = None
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             resp = await client.post(url, json=payload, headers=headers)
             status_code = resp.status_code
     except httpx.HTTPStatusError as e:
@@ -295,79 +166,37 @@ async def test_connection(data: dict = Body(default={}), admin=Depends(_require_
         error_msg = str(e)
     finally:
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-
-    if error_msg:
-        return {
-            "success": False,
-            "reachable": False,
-            "latency_ms": elapsed_ms,
-            "status_code": None,
-            "error": error_msg,
-            "message": f"Connection failed: {error_msg}",
-        }
-
-    reachable = True
+    if error_msg or (status_code is not None and status_code >= 500):
+        return {"success": False, "reachable": False, "latency_ms": elapsed_ms, "status_code": status_code, "error": error_msg or f"HTTP {status_code}", "message": f"Connection failed: {error_msg or f'HTTP {status_code}'}"}
     quality = "excellent" if elapsed_ms < 100 else ("good" if elapsed_ms < 400 else ("slow" if elapsed_ms < 1000 else "poor"))
-    return {
-        "success": True,
-        "reachable": reachable,
-        "latency_ms": elapsed_ms,
-        "status_code": status_code,
-        "quality": quality,
-        "message": f"Endpoint reachable — {elapsed_ms} ms ({quality})",
-    }
+    return {"success": True, "reachable": True, "latency_ms": elapsed_ms, "status_code": status_code, "quality": quality, "message": f"Endpoint reachable — {elapsed_ms} ms ({quality})"}
 
 
-# ---------------------------------------------------------------------------
-# Private Key Download
-# ---------------------------------------------------------------------------
 @router.get("/private-key")
-async def download_private_key(admin=Depends(_require_admin)):
-    """Stream the RSA-4096 private key as a downloadable PEM file."""
-    private_pem, _ = _get_or_generate_keypair()
-    filename = f"finanza_{_INSTITUTION_STORE.get('bic', 'BANK').lower()}_private.pem"
+async def download_private_key(db: SessionDep, admin: User = Depends(get_current_admin_user)):
+    state = await _load_bc_state(db)
+    private_pem, _ = await _get_or_generate_keypair(db, state, admin.id)
+    bic = (state.get("institution") or {}).get("bic", "BANK")
     return StreamingResponse(
         io.BytesIO(private_pem.encode()),
         media_type="application/x-pem-file",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": f'attachment; filename="finanza_{bic.lower()}_private.pem"'},
     )
 
 
 @router.get("/public-key")
-async def get_public_key(admin=Depends(_require_admin)):
-    """Return the public key PEM (safe to share with partner institutions)."""
-    _, public_pem = _get_or_generate_keypair()
-    bic = _INSTITUTION_STORE.get("bic", "FNZABANK")
-    return {
-        "success": True,
-        "bic": bic,
-        "public_key_pem": public_pem,
-        "algorithm": "RSA-4096",
-        "usage": "Share this public key with partner institutions for payload verification",
-    }
+async def get_public_key(db: SessionDep, admin: User = Depends(get_current_admin_user)):
+    state = await _load_bc_state(db)
+    _, public_pem = await _get_or_generate_keypair(db, state, admin.id)
+    return {"success": True, "bic": (state.get("institution") or {}).get("bic", "FNZABANK"), "public_key_pem": public_pem, "algorithm": "RSA-4096"}
 
 
-# ---------------------------------------------------------------------------
-# Generate Bearer Token
-# ---------------------------------------------------------------------------
 @router.post("/generate-token")
-async def generate_token(admin=Depends(_require_admin)):
-    """Generate a new cryptographically secure bearer token."""
-    token = "fnz_" + secrets.token_urlsafe(48)
-    return {"success": True, "token": token, "note": "Copy this token now — it will not be shown again."}
+async def generate_token(admin: User = Depends(get_current_admin_user)):
+    return {"success": True, "token": "fnz_" + secrets.token_urlsafe(48), "note": "Copy this token now — it will not be shown again."}
 
 
 @router.delete("/reset")
-async def reset_state(admin=Depends(_require_admin)):
-    """Clear all saved bank-connect settings (for re-onboarding)."""
-    global _INSTITUTION_STORE, _WEBHOOK_STORE, _KEY_CACHE
-    _INSTITUTION_STORE.clear()
-    _WEBHOOK_STORE.clear()
-    _KEY_CACHE.clear()
-    try:
-        if os.path.exists(_STATE_FILE):
-            os.remove(_STATE_FILE)
-    except Exception as exc:
-        log.warning("[bank-connect] Could not delete state file: %s", exc)
-    log.info("[bank-connect] State reset by admin")
-    return {"success": True, "message": "All bank-connect settings cleared."}
+async def reset_state(db: SessionDep, admin: User = Depends(get_current_admin_user)):
+    await _save_bc_state(db, {"institution": {}, "webhook": {}, "keys": {}}, admin.id)
+    return {"success": True, "message": "Bank connect state cleared"}

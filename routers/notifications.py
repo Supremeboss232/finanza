@@ -131,58 +131,18 @@ async def ensure_initial_banking_notifications(db: AsyncSession, user: User) -> 
 # 1. LIST NOTIFICATIONS (Both /api/user/notifications and /api/v1/notifications)
 # ============================================================================
 
-@router.get("/api/user/notifications", response_model=List[Notification])
-@router.get("/api/v1/notifications", response_model=List[Notification])
-async def list_notifications(
-    skip: int = 0,
-    limit: int = 50,
-    db_session: SessionDep = None,
-    current_user: User = Depends(get_current_user),
-):
-    """Get all notifications for the authenticated user."""
-    # Ensure baseline banking notifications exist if user has none
-    await ensure_initial_banking_notifications(db_session, current_user)
-    return await get_user_notifications(db_session, current_user.id, skip, limit)
 
 
 # ============================================================================
 # 2. UNREAD COUNT
 # ============================================================================
 
-@router.get("/api/user/notifications/unread-count")
-@router.get("/api/user/notifications/unread/count")
-@router.get("/api/v1/notifications/unread/count")
-async def get_unread_count(
-    db_session: SessionDep,
-    current_user: User = Depends(get_current_user),
-):
-    """Get count of unread notifications for notification bell badges."""
-    count = await get_unread_notifications_count(db_session, current_user.id)
-    return {"unread_count": count}
 
 
 # ============================================================================
 # 3. MARK SINGLE NOTIFICATION AS READ
 # ============================================================================
 
-@router.post("/api/user/notifications/{notification_id}/read")
-async def mark_user_notification_read(
-    notification_id: int,
-    db_session: SessionDep,
-    current_user: User = Depends(get_current_user),
-):
-    """Mark a notification as read (called by user-shell.js and notifications.html)."""
-    notification = await get_notification(db_session, notification_id)
-    if not notification or notification.user_id != current_user.id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
-    
-    updated = await mark_notification_as_read(db_session, notification_id)
-    return {
-        "success": True,
-        "id": updated.id,
-        "is_read": updated.is_read,
-        "message": "Notification marked as read"
-    }
 
 
 @router.put("/api/v1/notifications/{notification_id}/mark-as-read", response_model=Notification)
@@ -203,17 +163,6 @@ async def mark_as_read(
 # 4. MARK ALL AS READ / CLEAR ALL
 # ============================================================================
 
-@router.delete("/api/user/notifications")
-async def clear_all_user_notifications(
-    db_session: SessionDep,
-    current_user: User = Depends(get_current_user),
-):
-    """Clear (mark all as read or remove) all notifications for current user."""
-    await db_session.execute(
-        delete(DBNotification).where(DBNotification.user_id == current_user.id)
-    )
-    await db_session.commit()
-    return {"success": True, "message": "All notifications cleared"}
 
 
 @router.put("/api/v1/notifications/mark-all-as-read", status_code=status.HTTP_204_NO_CONTENT)
@@ -248,18 +197,6 @@ async def get_notification_detail(
 # 6. DELETE SINGLE NOTIFICATION
 # ============================================================================
 
-@router.delete("/api/user/notifications/{notification_id}")
-async def delete_user_notification(
-    notification_id: int,
-    db_session: SessionDep,
-    current_user: User = Depends(get_current_user),
-):
-    """Delete a single notification."""
-    notification = await get_notification(db_session, notification_id)
-    if not notification or notification.user_id != current_user.id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
-    await delete_notification(db_session, notification_id)
-    return {"success": True, "id": notification_id, "message": "Notification deleted"}
 
 
 @router.delete("/api/v1/notifications/{notification_id}", status_code=status.HTTP_204_NO_CONTENT)

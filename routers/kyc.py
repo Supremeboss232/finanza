@@ -109,10 +109,23 @@ async def get_kyc_submissions(
         kyc_info = result.scalars().first()
         
         if not kyc_info:
-            # Create a default KYC record if none exists
-            kyc_info = KYCInfo(user_id=current_user.id)
-            db_session.add(kyc_info)
-            await db_session.commit()
+            return {
+                "id": None,
+                "user_id": current_user.id,
+                "kyc_status": getattr(current_user, "kyc_status", "not_submitted"),
+                "kyc_submitted": False,
+                "submission_timestamp": None,
+                "id_front_uploaded": False,
+                "id_back_uploaded": False,
+                "ssn_uploaded": False,
+                "proof_of_address_uploaded": False,
+                "id_front_path": None,
+                "id_back_path": None,
+                "ssn_path": None,
+                "proof_of_address_path": None,
+                "submitted_at": None,
+                "approved_at": None,
+            }
         
         return {
             "id": kyc_info.id,

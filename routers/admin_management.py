@@ -18,64 +18,6 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 # ==================== ACCOUNT HOLDS ====================
-@router.get("/api/admin/holds")
-async def admin_get_holds(
-    limit: int = Query(50, ge=1, le=100),
-    skip: int = 0,
-    user_id: Optional[int] = None,
-    db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
-):
-    """Get all account holds with optional user filter"""
-    query = select(AccountHold)
-    
-    if user_id:
-        # Get user's account IDs first
-        accounts = await db.execute(select(Account.id).filter(Account.owner_id == user_id))
-        account_ids = [acc[0] for acc in accounts.fetchall()]
-        if not account_ids:
-            return {"success": True, "data": [], "total": 0}
-        query = query.filter(AccountHold.account_id.in_(account_ids))
-    
-    # Get total count
-    count_query = select(User).select_from(AccountHold).join(
-        Account, Account.id == AccountHold.account_id
-    ).join(User, User.id == Account.owner_id)
-    if user_id:
-        count_query = count_query.filter(User.id == user_id)
-    
-    total_result = await db.execute(select(AccountHold))
-    total = len(total_result.scalars().all())
-    
-    # Get paginated results
-    result = await db.execute(
-        query.order_by(desc(AccountHold.created_at)).limit(limit).offset(skip)
-    )
-    holds = result.scalars().all()
-    
-    data = []
-    for hold in holds:
-        account = await db.get(Account, hold.account_id)
-        user = await db.get(User, account.owner_id) if account else None
-        
-        data.append({
-            "id": hold.id,
-            "hold_id": hold.id,
-            "user_id": user.id if user else None,
-            "user_email": user.email if user else "Unknown",
-            "email": user.email if user else "Unknown",
-            "account_number": account.account_number if account else "Unknown",
-            "hold_type": hold.reason,
-            "reason": hold.reason,
-            "hold_amount": None,
-            "amount": None,
-            "created_at": hold.created_at.isoformat() if hold.created_at else None,
-            "released_at": hold.released_at.isoformat() if hold.released_at else None,
-            "is_active": not bool(hold.released_at),
-            "status": "active" if not hold.released_at else "released"
-        })
-    
-    return {"success": True, "data": data, "total": total, "limit": limit, "skip": skip}
 
 @router.get("/api/admin/holds/user/{user_id}")
 async def admin_get_user_holds(
@@ -277,64 +219,6 @@ async def admin_get_user_credit_scores(
     }
 
 # ==================== DEVICE FINGERPRINTING ====================
-@router.get("/api/admin/devices")
-async def admin_get_devices(
-    limit: int = Query(50, ge=1, le=100),
-    skip: int = 0,
-    user_id: Optional[int] = None,
-    db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
-):
-    """Get registered devices with optional user filter"""
-    query = select(DeviceFingerprint, User).join(User, User.id == DeviceFingerprint.user_id)
-    
-    if user_id:
-        query = query.filter(DeviceFingerprint.user_id == user_id)
-    
-    # Get total
-    total_result = await db.execute(
-        select(DeviceFingerprint).filter(
-            DeviceFingerprint.user_id == user_id if user_id else True
-        )
-    )
-    total = len(total_result.scalars().all())
-    
-    # Get paginated results
-    result = await db.execute(
-        query.order_by(desc(DeviceFingerprint.last_used))
-        .limit(limit).offset(skip)
-    )
-    
-    devices = result.all()
-    
-    data = []
-    for device, user in devices:
-        # Parse user agent for browser info
-        user_agent = device.user_agent or ""
-        browser = "Unknown"
-        if "Chrome" in user_agent:
-            browser = "Chrome"
-        elif "Firefox" in user_agent:
-            browser = "Firefox"
-        elif "Safari" in user_agent:
-            browser = "Safari"
-        elif "Edge" in user_agent:
-            browser = "Edge"
-        
-        data.append({
-            "device_id": device.id,
-            "user_id": user.id,
-            "email": user.email,
-            "device_number": device.device_id,
-            "device_type": "Mobile" if "Mobile" in user_agent else "Desktop",
-            "ip_address": device.ip_address or "Unknown",
-            "browser": browser,
-            "first_seen": device.created_at.isoformat() if device.created_at else None,
-            "last_active": device.last_used.isoformat() if device.last_used else None,
-            "user_agent": user_agent[:100]  # Truncate for display
-        })
-    
-    return {"success": True, "data": data, "total": total, "limit": limit, "skip": skip}
 
 @router.get("/api/admin/devices/user/{user_id}")
 async def admin_get_user_devices(

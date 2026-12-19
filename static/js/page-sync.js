@@ -34,19 +34,19 @@
 
     // Map routes to API endpoints and renderers
     if(path.endsWith('/cards')){
-        fetchAndRender('/api/v1/cards/', data => renderList('Your Cards', data, ['card_type','card_number','status']));
+        fetchAndRender('/api/v1/cards/my-cards', data => renderList('Your Cards', data, ['card_type','card_number','status']));
     } else if(path.endsWith('/deposits')){
         fetchAndRender('/api/v1/deposits/', data => renderList('Your Deposits', data, ['amount','currency','status']));
     } else if(path.endsWith('/loans')){
         fetchAndRender('/api/v1/loans/', data => renderList('Your Loans', data, ['amount','interest_rate','status']));
     } else if(path.endsWith('/investments')){
-        fetchAndRender('/api/v1/investments/', data => renderList('Your Investments', data, ['investment_type','amount','status']));
+        fetchAndRender('/api/v1/investments/portfolio-summary', data => renderList('Your Investments', data, ['investment_type','amount','status']));
     } else if(path.endsWith('/kyc') || path.endsWith('/kyc/verify') || path.endsWith('/kyc_form.html')){
         // KYC form and status pages are handled server-side but we can show recent submissions
         fetchAndRender('/api/v1/kyc/submissions', data => renderList('KYC Submissions', data, ['document_type','status']));
     } else if(path.endsWith('/account') || path.endsWith('/profile')){
         // Show core user info (already provided server-side) — optionally refresh via API
-        fetchAndRender('/api/v1/users/me/', data => {
+        fetchAndRender('/api/v1/users/me', data => {
             if(!container) return;
             const card = document.createElement('div'); card.className='card';
             const body = document.createElement('div'); body.className='card-body';

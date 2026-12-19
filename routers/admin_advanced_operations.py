@@ -1159,27 +1159,19 @@ async def force_user_logout(
         revoked_sessions_count = 0
         if db_session:
             try:
-                from models import UserSession, TokenBlacklist
+                from models import DeviceFingerprint, TokenBlacklist
                 from datetime import timedelta
-                sess_res = await db_session.execute(
-                    select(UserSession).where(
-                        UserSession.user_id == user_id,
-                        UserSession.is_active == True,
+                dev_res = await db_session.execute(
+                    select(DeviceFingerprint).where(DeviceFingerprint.user_id == user_id)
+                )
+                revoked_sessions_count = len(dev_res.scalars().all())
+                db_session.add(
+                    TokenBlacklist(
+                        token=f"user-revoke:{user_id}:{int(datetime.utcnow().timestamp())}",
+                        user_id=user_id,
+                        expires_at=datetime.utcnow() + timedelta(days=14),
                     )
                 )
-                for sess in sess_res.scalars().all():
-                    sess.is_active = False
-                    revoked_sessions_count += 1
-                    tok = getattr(sess, "session_token", None) or getattr(sess, "token", None)
-                    if tok:
-                        active_tokens.append(tok)
-                        db_session.add(
-                            TokenBlacklist(
-                                token=tok,
-                                user_id=user_id,
-                                expires_at=datetime.utcnow() + timedelta(days=14),
-                            )
-                        )
             except Exception:
                 pass
 

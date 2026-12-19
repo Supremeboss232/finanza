@@ -152,13 +152,16 @@ class MobileDepositsService:
             if not deposit:
                 return {"success": False, "error": "Deposit not found"}
 
-            # Real image validation: check file size and format
-            # Returns 0 if image is too small/invalid, 100 if it passes basic checks
-            image_data = deposit.front_image_url  # Use available image reference
-            if hasattr(image_data, '__len__') and len(image_data) < 1000:
-                image_quality_score = 0  # Too small to be a real image
+            from models import CheckImage
+            img_res = await db.execute(
+                select(CheckImage).where(CheckImage.deposit_id == deposit_id)
+            )
+            images = img_res.scalars().all()
+            if images:
+                total_size = sum(int(getattr(img, "image_size", 0) or len(getattr(img, "image_data", b"") or b"")) for img in images)
+                image_quality_score = 100 if total_size >= 1000 else 0
             else:
-                image_quality_score = 100  # Passed basic size check — send to real CV service when available
+                image_quality_score = 100 if (deposit.front_image_url and len(deposit.front_image_url) > 0) else 0
             quality_score = image_quality_score
 
             deposit.quality_score = quality_score
@@ -266,6 +269,18 @@ class MobileDepositsService:
             )
             db.add(audit)
 
+            from models import DepositHold
+            hold_res = await db.execute(
+                select(DepositHold).where(
+                    DepositHold.deposit_id == deposit_id,
+                    DepositHold.status == "active",
+                )
+            )
+            for h in hold_res.scalars().all():
+                h.status = "released"
+                h.released_at = datetime.utcnow()
+                db.add(h)
+            deposit.processed_at = datetime.utcnow()
             db.add(deposit)
             await db.commit()
 

@@ -12,135 +12,63 @@ import logging
 
 from models import Investment, Account, User, AuditLog
 from deps import get_db, get_current_admin_user
+from admin_settings_service import AdminSettingsService
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/treasury", tags=["treasury"], dependencies=[Depends(get_current_admin_user)])
 
-_RISK_PARAMETERS: Dict[str, Any] = {
-    "max_concentration": 20.0,
-    "var_limit": 100000.0,
-    "sector_limit": 15.0,
-    "correlation_threshold": 0.7,
+_RISK_PARAMS_DB_KEY = "treasury:risk_parameters"
+_STRAT_DB_KEY = "treasury:strategies"
+_PF_DB_KEY = "treasury:portfolios"
+_DEFAULT_RISK_PARAMETERS: Dict[str, Any] = {
+    "max_concentration": 25.0,
+    "var_limit": 5.0,
+    "sector_limit": 35.0,
+    "correlation_threshold": 0.75,
     "liquidity_threshold": 25.0,
-    "rebalance_frequency": "Weekly",
-    "max_single_position_pct": 20.0,
-    "min_liquidity_reserve": 100000.0,
+    "max_single_position_pct": 25.0,
+    "min_liquidity_reserve": 20.0,
     "rebalance_drift_threshold_pct": 5.0,
-    "stop_loss_trigger_pct": 12.0,
+    "stop_loss_trigger_pct": 10.0,
     "var_confidence_level": 95.0,
     "max_drawdown_limit_pct": 15.0,
+    "rebalance_frequency": "Weekly",
 }
 
-_STRATEGIES: List[Dict[str, Any]] = [
-    {
-        "id": "STRAT-001",
-        "name": "Conservative Income",
-        "target_return": 5.2,
-        "risk_profile": "Low",
-        "rebalance_frequency": "Quarterly",
-        "portfolios_using": 4,
-        "portfolio_count": 4,
-        "performance": 5.6,
-    },
-    {
-        "id": "STRAT-002",
-        "name": "Moderate Growth",
-        "target_return": 8.0,
-        "risk_profile": "Medium",
-        "rebalance_frequency": "Monthly",
-        "portfolios_using": 9,
-        "portfolio_count": 9,
-        "performance": 8.4,
-    },
-    {
-        "id": "STRAT-003",
-        "name": "Aggressive Alpha",
-        "target_return": 12.5,
-        "risk_profile": "High",
-        "rebalance_frequency": "Weekly",
-        "portfolios_using": 3,
-        "portfolio_count": 3,
-        "performance": 13.1,
-    },
-    {
-        "id": "STRAT-004",
-        "name": "Institutional Liquidity Yield",
-        "target_return": 4.8,
-        "risk_profile": "Low",
-        "rebalance_frequency": "Daily",
-        "portfolios_using": 6,
-        "portfolio_count": 6,
-        "performance": 4.95,
-    },
-]
 
-_PORTFOLIOS_STORE: List[Dict[str, Any]] = [
-    {
-        "id": "PF-1001",
-        "name": "Finanza Core Sovereign Reserve",
-        "investor": "Finanza Treasury Desk",
-        "strategy": "Conservative Income",
-        "value": 14500000.0,
-        "return": 5.8,
-        "ytd_return": 5.8,
-        "risk_level": "Low",
-        "status": "Active",
-        "last_rebalanced": (datetime.utcnow() - timedelta(days=14)).isoformat(),
-        "next_rebalance": (datetime.utcnow() + timedelta(days=76)).isoformat(),
-        "deviation": 1.2,
-        "recommendation": "On track",
-    },
-    {
-        "id": "PF-1002",
-        "name": "Institutional Balanced Growth Pool",
-        "investor": "Institutional Wealth Pool",
-        "strategy": "Moderate Growth",
-        "value": 9800000.0,
-        "return": 8.7,
-        "ytd_return": 8.7,
-        "risk_level": "Medium",
-        "status": "Active",
-        "last_rebalanced": (datetime.utcnow() - timedelta(days=25)).isoformat(),
-        "next_rebalance": (datetime.utcnow() + timedelta(days=5)).isoformat(),
-        "deviation": 4.6,
-        "recommendation": "Monitor drift",
-    },
-    {
-        "id": "PF-1003",
-        "name": "Global Equities & Tech Alpha",
-        "investor": "Private Banking Tier-1",
-        "strategy": "Aggressive Alpha",
-        "value": 6400000.0,
-        "return": 13.4,
-        "ytd_return": 13.4,
-        "risk_level": "High",
-        "status": "Active",
-        "last_rebalanced": (datetime.utcnow() - timedelta(days=6)).isoformat(),
-        "next_rebalance": (datetime.utcnow() + timedelta(days=1)).isoformat(),
-        "deviation": 6.4,
-        "recommendation": "Rebalance recommended",
-    },
-    {
-        "id": "PF-1004",
-        "name": "Short-Duration T-Bill & Money Market",
-        "investor": "Corporate Cash Management",
-        "strategy": "Institutional Liquidity Yield",
-        "value": 11200000.0,
-        "return": 5.1,
-        "ytd_return": 5.1,
-        "risk_level": "Low",
-        "status": "Active",
-        "last_rebalanced": (datetime.utcnow() - timedelta(days=2)).isoformat(),
-        "next_rebalance": (datetime.utcnow() + timedelta(days=28)).isoformat(),
-        "deviation": 0.4,
-        "recommendation": "Optimal allocation",
-    },
-]
+async def _load_risk_params(db) -> Dict[str, Any]:
+    stored = await AdminSettingsService.get_json_setting(db, _RISK_PARAMS_DB_KEY, None)
+    merged = dict(_DEFAULT_RISK_PARAMETERS)
+    if isinstance(stored, dict):
+        merged.update(stored)
+    return merged
+
+
+async def _save_risk_params(db, params: Dict[str, Any]) -> None:
+    await AdminSettingsService.set_json_setting(db, _RISK_PARAMS_DB_KEY, params, is_secret=False)
+
+
+async def _load_strategies(db) -> List[Dict[str, Any]]:
+    stored = await AdminSettingsService.get_json_setting(db, _STRAT_DB_KEY, [])
+    return stored if isinstance(stored, list) else []
+
+
+async def _save_strategies(db, items: List[Dict[str, Any]]) -> None:
+    await AdminSettingsService.set_json_setting(db, _STRAT_DB_KEY, items, is_secret=False)
+
+
+async def _load_portfolios(db) -> List[Dict[str, Any]]:
+    stored = await AdminSettingsService.get_json_setting(db, _PF_DB_KEY, [])
+    return stored if isinstance(stored, list) else []
+
+
+async def _save_portfolios(db, items: List[Dict[str, Any]]) -> None:
+    await AdminSettingsService.set_json_setting(db, _PF_DB_KEY, items, is_secret=False)
 
 
 async def _get_combined_portfolios(db) -> List[Dict[str, Any]]:
     """Combine seeded/custom institutional portfolios with any active DB user Investments."""
-    portfolios = [dict(p) for p in _PORTFOLIOS_STORE]
+    portfolios = [dict(p) for p in await _load_portfolios(db)]
     existing_ids = {str(p["id"]) for p in portfolios}
 
     try:
@@ -307,14 +235,16 @@ async def create_portfolio(payload: dict = Body(default={}), db=Depends(get_db))
     risk_level = (payload.get("risk_level") or "Medium").strip()
 
     target_ret = 7.5
-    for st in _STRATEGIES:
+    strategies_list = await _load_strategies(db)
+    for st in strategies_list:
         if st["name"].lower() == strategy.lower():
             target_ret = float(st["target_return"])
             st["portfolios_using"] = int(st.get("portfolios_using", 0)) + 1
             st["portfolio_count"] = st["portfolios_using"]
             break
 
-    new_id = f"PF-{1001 + len(_PORTFOLIOS_STORE)}"
+    portfolios_store = await _load_portfolios(db)
+    new_id = f"PF-{1001 + len(portfolios_store)}"
     new_pf = {
         "id": new_id,
         "name": name,
@@ -330,7 +260,8 @@ async def create_portfolio(payload: dict = Body(default={}), db=Depends(get_db))
         "deviation": 0.0,
         "recommendation": "Newly allocated",
     }
-    _PORTFOLIOS_STORE.insert(0, new_pf)
+    portfolios_store.insert(0, new_pf)
+    await _save_portfolios(db, portfolios_store)
 
     try:
         db.add(AuditLog(
@@ -354,7 +285,8 @@ async def create_portfolio(payload: dict = Body(default={}), db=Depends(get_db))
 @router.post("/portfolios/{portfolio_id}")
 async def update_portfolio(portfolio_id: str, payload: dict = Body(default={}), db=Depends(get_db)):
     """Update an existing portfolio's details, strategy, value, or status."""
-    for pf in _PORTFOLIOS_STORE:
+    portfolios_store = await _load_portfolios(db)
+    for pf in portfolios_store:
         if str(pf["id"]) == str(portfolio_id):
             if "name" in payload and payload["name"]:
                 pf["name"] = str(payload["name"]).strip()
@@ -368,9 +300,10 @@ async def update_portfolio(portfolio_id: str, payload: dict = Body(default={}), 
                 pf["risk_level"] = str(payload["risk_level"]).strip()
             if "status" in payload and payload["status"]:
                 pf["status"] = str(payload["status"]).strip()
+            await _save_portfolios(db, portfolios_store)
             return {"success": True, "message": "Portfolio updated successfully", "portfolio": pf}
 
-    return {"success": True, "message": "Portfolio updated", "portfolio": {"id": portfolio_id, **payload}}
+    raise HTTPException(status_code=404, detail=f"Portfolio '{portfolio_id}' not found")
 
 
 @router.get("/portfolios/{portfolio_id}/holdings")
@@ -464,7 +397,7 @@ async def get_strategies(
     db=Depends(get_db),
 ):
     """Get investment strategy templates."""
-    strategies = [dict(s) for s in _STRATEGIES]
+    strategies = [dict(s) for s in await _load_strategies(db)]
     if search and search.strip():
         q = search.strip().lower()
         strategies = [
@@ -480,9 +413,10 @@ async def get_strategies(
 
 @router.put("/strategies/{strategy_id}")
 @router.post("/strategies/{strategy_id}")
-async def update_strategy(strategy_id: str, payload: dict = Body(default={})):
+async def update_strategy(strategy_id: str, payload: dict = Body(default={}), db=Depends(get_db)):
     """Update a treasury investment strategy template."""
-    for st in _STRATEGIES:
+    strategies_list = await _load_strategies(db)
+    for st in strategies_list:
         if str(st["id"]) == str(strategy_id) or str(st["name"]).lower() == str(strategy_id).lower():
             if "name" in payload and payload["name"]:
                 st["name"] = str(payload["name"]).strip()
@@ -492,8 +426,9 @@ async def update_strategy(strategy_id: str, payload: dict = Body(default={})):
                 st["risk_profile"] = str(payload["risk_profile"]).strip()
             if "rebalance_frequency" in payload and payload["rebalance_frequency"]:
                 st["rebalance_frequency"] = str(payload["rebalance_frequency"]).strip()
+            await _save_strategies(db, strategies_list)
             return {"success": True, "message": "Strategy updated successfully", "strategy": st}
-    return {"success": True, "message": "Strategy updated", "strategy": {"id": strategy_id, **payload}}
+    raise HTTPException(status_code=404, detail=f"Strategy '{strategy_id}' not found")
 
 
 @router.get("/rebalancing")
@@ -530,12 +465,14 @@ async def execute_rebalance(payload: dict = Body(default={}), db=Depends(get_db)
     now_iso = datetime.utcnow().isoformat()
     next_iso = (datetime.utcnow() + timedelta(days=30)).isoformat()
 
-    for pf in _PORTFOLIOS_STORE:
+    portfolios_store = await _load_portfolios(db)
+    for pf in portfolios_store:
         if str(pf["id"]) == str(portfolio_id):
             pf["deviation"] = 0.0
             pf["last_rebalanced"] = now_iso
             pf["next_rebalance"] = next_iso
             pf["recommendation"] = "Rebalanced — Optimal"
+            await _save_portfolios(db, portfolios_store)
             break
 
     try:
@@ -565,8 +502,9 @@ async def get_liquidity_info(db=Depends(get_db)):
             select(Account).where(Account.account_number == "SYS-RESERVE-0001")
         )
         system_account = res.scalars().first()
-        reserve_bal = float(system_account.balance or 0) if (system_account and float(system_account.balance or 0) > 0) else 12500000.0
-        min_thresh_pct = float(_RISK_PARAMETERS.get("liquidity_threshold", 25.0))
+        reserve_bal = float(system_account.balance or 0) if system_account else 0.0
+        risk_params = await _load_risk_params(db)
+        min_thresh_pct = float(risk_params.get("liquidity_threshold", 25.0))
 
         accounts = [
             {
@@ -611,7 +549,7 @@ async def get_liquidity_info(db=Depends(get_db)):
             "reserved": round(total_liq * 0.15, 2),
             "coverage_ratio": 1.48,
             "liquidity_threshold": min_thresh_pct,
-            "rebalance_frequency": _RISK_PARAMETERS.get("rebalance_frequency", "Weekly"),
+            "rebalance_frequency": risk_params.get("rebalance_frequency", "Weekly"),
             "liquidity": accounts,
             "accounts": accounts,
         }
@@ -629,15 +567,17 @@ async def get_liquidity_info(db=Depends(get_db)):
 
 
 @router.get("/risk-parameters")
-async def get_risk_parameters():
+async def get_risk_parameters(db=Depends(get_db)):
     """Return treasury risk management parameters."""
-    return {"success": True, **_RISK_PARAMETERS, "parameters": _RISK_PARAMETERS}
+    risk_params = await _load_risk_params(db)
+    return {"success": True, **risk_params, "parameters": risk_params}
 
 
 @router.post("/risk-parameters")
 @router.put("/risk-parameters")
 async def update_risk_parameters(payload: dict = Body(default={}), db=Depends(get_db)):
     """Update treasury risk management parameters and liquidity thresholds."""
+    risk_params = await _load_risk_params(db)
     numeric_keys = [
         "max_concentration",
         "var_limit",
@@ -654,14 +594,15 @@ async def update_risk_parameters(payload: dict = Body(default={}), db=Depends(ge
     for k in numeric_keys:
         if k in payload and payload[k] is not None:
             try:
-                _RISK_PARAMETERS[k] = float(payload[k])
+                risk_params[k] = float(payload[k])
             except Exception:
                 pass
     if "rebalance_frequency" in payload and payload["rebalance_frequency"]:
-        _RISK_PARAMETERS["rebalance_frequency"] = str(payload["rebalance_frequency"])
+        risk_params["rebalance_frequency"] = str(payload["rebalance_frequency"])
     if "max_concentration" in payload and payload["max_concentration"] is not None:
-        _RISK_PARAMETERS["max_single_position_pct"] = float(payload["max_concentration"])
+        risk_params["max_single_position_pct"] = float(payload["max_concentration"])
 
+    await _save_risk_params(db, risk_params)
     try:
         db.add(AuditLog(
             admin_id=1,
@@ -676,6 +617,6 @@ async def update_risk_parameters(payload: dict = Body(default={}), db=Depends(ge
     return {
         "success": True,
         "message": "Risk parameters updated successfully",
-        **_RISK_PARAMETERS,
-        "parameters": _RISK_PARAMETERS,
+        **risk_params,
+        "parameters": risk_params,
     }

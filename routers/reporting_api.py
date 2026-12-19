@@ -15,11 +15,12 @@ from fastapi.responses import Response
 from sqlalchemy import func, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deps import SessionDep, get_current_user
+from deps import SessionDep, get_current_user, get_current_admin_user
+from admin_settings_service import AdminSettingsService
 from models import User, Transaction, Account, Loan, AuditLog, AdminAuditLog
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/reports", tags=["reporting"])
+router = APIRouter(prefix="/api/v1/reports", tags=["reporting"], dependencies=[Depends(get_current_admin_user)])
 
 
 class Granularity(str, Enum):
@@ -36,77 +37,26 @@ def mask_pii(value: str) -> str:
     return f"{value[:2]}{'*' * max(2, len(value) - 4)}{value[-2:]}"
 
 
-_REPORT_TASKS: List[Dict[str, Any]] = [
-    {
-        "task_id": "rpt_exec_summary_01",
-        "report_type": "executive_summary",
-        "requested_by": "System Admin",
-        "created_at": (datetime.utcnow() - timedelta(hours=3)).isoformat(),
-        "completed_at": (datetime.utcnow() - timedelta(hours=3) + timedelta(seconds=12)).isoformat(),
-        "granularity": "daily",
-        "export_format": "csv",
-        "status": "completed",
-        "progress": 100,
-        "file_name": "finanza_executive_summary.csv",
-        "file_size": 14820,
-    },
-    {
-        "task_id": "rpt_txn_volume_02",
-        "report_type": "transaction_volume",
-        "requested_by": "System Admin",
-        "created_at": (datetime.utcnow() - timedelta(days=1)).isoformat(),
-        "completed_at": (datetime.utcnow() - timedelta(days=1) + timedelta(seconds=18)).isoformat(),
-        "granularity": "daily",
-        "export_format": "json",
-        "status": "completed",
-        "progress": 100,
-        "file_name": "finanza_transaction_volume.json",
-        "file_size": 28450,
-    },
-    {
-        "task_id": "rpt_compliance_aml_03",
-        "report_type": "compliance_audit",
-        "requested_by": "System Admin",
-        "created_at": (datetime.utcnow() - timedelta(days=2)).isoformat(),
-        "completed_at": (datetime.utcnow() - timedelta(days=2) + timedelta(seconds=9)).isoformat(),
-        "granularity": "weekly",
-        "export_format": "pdf",
-        "status": "completed",
-        "progress": 100,
-        "file_name": "finanza_compliance_audit.html",
-        "file_size": 36100,
-    },
-]
+_TASKS_DB_KEY = "reports:tasks"
+_SCHEDULES_DB_KEY = "reports:schedules"
 
-_REPORT_SCHEDULES: List[Dict[str, Any]] = [
-    {
-        "schedule_id": "sched_daily_vol",
-        "report_type": "Executive Volume & Liquidity Summary",
-        "frequency": "daily",
-        "next_run": (datetime.utcnow() + timedelta(hours=8)).isoformat(),
-        "recipients": ["treasury@finanzabank.com", "exec@finanzabank.com"],
-        "is_active": True,
-        "last_run": (datetime.utcnow() - timedelta(hours=16)).isoformat(),
-    },
-    {
-        "schedule_id": "sched_weekly_aml",
-        "report_type": "Weekly AML, KYC & Sanctions Digest",
-        "frequency": "weekly",
-        "next_run": (datetime.utcnow() + timedelta(days=3)).isoformat(),
-        "recipients": ["compliance@finanzabank.com"],
-        "is_active": True,
-        "last_run": (datetime.utcnow() - timedelta(days=4)).isoformat(),
-    },
-    {
-        "schedule_id": "sched_monthly_recon",
-        "report_type": "Monthly General Ledger & Loan Portfolio Reconciliation",
-        "frequency": "monthly",
-        "next_run": (datetime.utcnow() + timedelta(days=18)).isoformat(),
-        "recipients": ["controller@finanzabank.com", "audit@finanzabank.com"],
-        "is_active": True,
-        "last_run": (datetime.utcnow() - timedelta(days=12)).isoformat(),
-    },
-]
+
+async def _load_report_tasks(session) -> List[Dict[str, Any]]:
+    data = await AdminSettingsService.get_json_setting(session, _TASKS_DB_KEY, [])
+    return data if isinstance(data, list) else []
+
+
+async def _save_report_tasks(session, tasks: List[Dict[str, Any]]) -> None:
+    await AdminSettingsService.set_json_setting(session, _TASKS_DB_KEY, tasks[:200], is_secret=False)
+
+
+async def _load_report_schedules(session) -> List[Dict[str, Any]]:
+    data = await AdminSettingsService.get_json_setting(session, _SCHEDULES_DB_KEY, [])
+    return data if isinstance(data, list) else []
+
+
+async def _save_report_schedules(session, schedules: List[Dict[str, Any]]) -> None:
+    await AdminSettingsService.set_json_setting(session, _SCHEDULES_DB_KEY, schedules, is_secret=False)
 
 
 def _parse_dates(start_date: Optional[str], end_date: Optional[str]):
@@ -489,7 +439,6 @@ async def get_status_breakdown(
 # ASYNC REPORT GENERATION & DOWNLOADS
 # ============================================================================
 
-@router.get("/queue")
 @router.post("/queue")
 async def queue_report(
     session: SessionDep,
@@ -527,7 +476,9 @@ async def queue_report(
         "file_name": file_name,
         "file_size": 24680,
     }
-    _REPORT_TASKS.insert(0, new_task)
+    tasks = await _load_report_tasks(session)
+    tasks.insert(0, new_task)
+    await _save_report_tasks(session, tasks)
 
     try:
         session.add(AuditLog(
@@ -557,7 +508,7 @@ async def get_task_status(
     task_id: str,
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    for t in _REPORT_TASKS:
+    for t in await _load_report_tasks(session):
         if t["task_id"] == task_id:
             return {
                 "success": True,
@@ -584,7 +535,7 @@ async def list_tasks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ) -> Dict[str, Any]:
-    tasks = _REPORT_TASKS
+    tasks = await _load_report_tasks(session)
     if status:
         tasks = [t for t in tasks if t["status"] == status]
     total = len(tasks)
@@ -610,7 +561,7 @@ async def download_report_task(
     """
     Generate and download the requested report using real database records.
     """
-    task_info = next((t for t in _REPORT_TASKS if t["task_id"] == task_id), None)
+    task_info = next((t for t in await _load_report_tasks(session) if t["task_id"] == task_id), None)
     fmt = (task_info.get("export_format", "csv") if task_info else "csv").lower()
     r_type = task_info.get("report_type", "executive_summary") if task_info else "executive_summary"
 
@@ -670,10 +621,11 @@ async def get_schedules(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ) -> Dict[str, Any]:
-    total = len(_REPORT_SCHEDULES)
+    schedules = await _load_report_schedules(session)
+    total = len(schedules)
     return {
         "success": True,
-        "schedules": _REPORT_SCHEDULES[(page - 1) * page_size : page * page_size],
+        "schedules": schedules[(page - 1) * page_size : page * page_size],
         "pagination": {
             "page": page,
             "page_size": page_size,
@@ -711,7 +663,9 @@ async def create_schedule(
         "is_active": bool(data.get("is_active", True)),
         "last_run": datetime.utcnow().isoformat(),
     }
-    _REPORT_SCHEDULES.insert(0, new_sched)
+    schedules = await _load_report_schedules(session)
+    schedules.insert(0, new_sched)
+    await _save_report_schedules(session, schedules)
 
     try:
         session.add(AuditLog(
@@ -735,7 +689,8 @@ async def update_schedule(
     current_user: User = Depends(get_current_user),
     payload: Dict[str, Any] = Body(default={}),
 ) -> Dict[str, Any]:
-    target = next((s for s in _REPORT_SCHEDULES if s["schedule_id"] == schedule_id), None)
+    schedules = await _load_report_schedules(session)
+    target = next((s for s in schedules if s["schedule_id"] == schedule_id), None)
     if not target:
         raise HTTPException(status_code=404, detail="Schedule not found")
 
@@ -768,16 +723,61 @@ async def update_schedule(
 @router.delete("/schedules/{schedule_id}")
 async def delete_schedule(
     schedule_id: str,
-    current_user: User = Depends(get_current_user),
+    session: SessionDep,
+    current_user: User = Depends(get_current_admin_user),
 ) -> Dict[str, Any]:
-    global _REPORT_SCHEDULES
-    _REPORT_SCHEDULES = [s for s in _REPORT_SCHEDULES if s["schedule_id"] != schedule_id]
+    schedules = await _load_report_schedules(session)
+    filtered = [s for s in schedules if s.get("schedule_id") != schedule_id]
+    if len(filtered) == len(schedules):
+        raise HTTPException(status_code=404, detail=f"Schedule '{schedule_id}' not found")
+    await _save_report_schedules(session, filtered)
     return {"success": True, "schedule_id": schedule_id, "deleted": True}
 
 
 @router.get("/audit-log")
-@router.post("/audit-log")
-async def report_audit_log(
-    current_user: User = Depends(get_current_user),
+async def get_report_audit_log(
+    session: SessionDep,
+    limit: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(get_current_admin_user),
 ):
+    rows = (
+        await session.execute(
+            select(AuditLog)
+            .where(AuditLog.action_type.ilike("%REPORT%"))
+            .order_by(AuditLog.created_at.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+    return {
+        "success": True,
+        "logs": [
+            {
+                "id": r.id,
+                "admin_id": r.admin_id,
+                "action_type": r.action_type,
+                "details": r.details or r.reason,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.post("/audit-log")
+async def post_report_audit_log(
+    session: SessionDep,
+    payload: Dict[str, Any] = Body(default={}),
+    current_user: User = Depends(get_current_admin_user),
+):
+    session.add(
+        AuditLog(
+            admin_id=current_user.id,
+            user_id=current_user.id,
+            action_type=str(payload.get("action") or "REPORT_EXPORTED"),
+            reason=str(payload.get("details") or payload.get("report_type") or "Report access logged"),
+            details=json.dumps(payload),
+            status="success",
+        )
+    )
+    await session.commit()
     return {"success": True, "logged": True, "timestamp": datetime.utcnow().isoformat()}

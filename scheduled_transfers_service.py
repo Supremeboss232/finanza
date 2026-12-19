@@ -39,7 +39,8 @@ class ScheduledTransferService:
             {"success": bool, "transfer_id": int, "scheduled_date": str}
         """
         try:
-            from models import Account, ScheduledTransfer
+            from models import Account
+            from models_priority_3 import ScheduledTransfer
             
             # Verify accounts exist
             from_account = db.query(Account).filter(Account.id == from_account_id).first()
@@ -102,7 +103,7 @@ class ScheduledTransferService:
             {"success": bool, "transfers": [...]}
         """
         try:
-            from models import ScheduledTransfer
+            from models_priority_3 import ScheduledTransfer
             
             query = db.query(ScheduledTransfer).filter(
                 (ScheduledTransfer.from_account_id == account_id) |
@@ -148,7 +149,7 @@ class ScheduledTransferService:
             {"success": bool, "transfer_id": int}
         """
         try:
-            from models import ScheduledTransfer
+            from models_priority_3 import ScheduledTransfer
             
             transfer = db.query(ScheduledTransfer).filter(
                 ScheduledTransfer.id == transfer_id
@@ -190,7 +191,8 @@ class ScheduledTransferService:
             {"success": bool, "transaction_id": int}
         """
         try:
-            from models import ScheduledTransfer, Account, Transaction
+            from models import Account, Transaction
+            from models_priority_3 import ScheduledTransfer
             
             transfer = db.query(ScheduledTransfer).filter(
                 ScheduledTransfer.id == transfer_id
@@ -294,7 +296,8 @@ class RecurringTransferService:
             {"success": bool, "recurring_id": int}
         """
         try:
-            from models import RecurringTransfer, Account
+            from models import Account
+            from models_priority_3 import ScheduledTransfer as RecurringTransfer
             
             # Verify accounts
             from_account = db.query(Account).filter(Account.id == from_account_id).first()
@@ -348,7 +351,7 @@ class RecurringTransferService:
             {"success": bool, "recurring_id": int}
         """
         try:
-            from models import RecurringTransfer
+            from models_priority_3 import ScheduledTransfer as RecurringTransfer
             
             recurring = db.query(RecurringTransfer).filter(
                 RecurringTransfer.id == recurring_id
@@ -396,7 +399,7 @@ class RecurringTransferService:
             {"success": bool, "recurring_id": int}
         """
         try:
-            from models import RecurringTransfer
+            from models_priority_3 import ScheduledTransfer as RecurringTransfer
             
             recurring = db.query(RecurringTransfer).filter(
                 RecurringTransfer.id == recurring_id
@@ -434,7 +437,7 @@ class RecurringTransferService:
             {"success": bool, "recurring_id": int}
         """
         try:
-            from models import RecurringTransfer
+            from models_priority_3 import ScheduledTransfer as RecurringTransfer
             
             recurring = db.query(RecurringTransfer).filter(
                 RecurringTransfer.id == recurring_id
@@ -507,7 +510,7 @@ class TransferScheduleService:
             List of due transfer IDs
         """
         try:
-            from models import ScheduledTransfer
+            from models_priority_3 import ScheduledTransfer
             
             now = datetime.utcnow()
             
@@ -532,7 +535,7 @@ class TransferScheduleService:
             {"success": bool, "processed": int, "succeeded": int, "failed": int}
         """
         try:
-            from models import ScheduledTransfer
+            from models_priority_3 import ScheduledTransfer
             
             due_ids = await TransferScheduleService.get_due_transfers(db)
             
@@ -573,7 +576,8 @@ class TransferScheduleService:
             {"success": bool, "has_funds": bool, "available_balance": float}
         """
         try:
-            from models import ScheduledTransfer, Account
+            from models import Account
+            from models_priority_3 import ScheduledTransfer
             
             transfer = db.query(ScheduledTransfer).filter(
                 ScheduledTransfer.id == transfer_id

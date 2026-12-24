@@ -1,286 +1,691 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta name="description" content="Finanza Financial Services - Institutional Card Operations, Underwriting &amp; Risk Control Center.">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Card Operations &amp; Issuance - Finanza Admin</title>
+    <title>Card Portfolio &amp; Issuance Control - Finanza Admin</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@3.7.0/dist/chart.min.js"></script>
     <script src="/static/js/toast-utils.js"></script>
+    <link href="/static/css/admin-portal.css" rel="stylesheet">
+    <script src="/static/js/admin-guard.js?v=3"></script>
     <style>
         body { background: #f4f6f9; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        .admin-header { background: linear-gradient(135deg, #0f172a 0%, #334155 100%); color: white; padding: 22px 28px; border-radius: 12px; margin-bottom: 22px; }
-        .card-panel { background: white; border-radius: 10px; padding: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); margin-bottom: 20px; }
+        .admin-header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 26px 30px; border-radius: 12px; margin-bottom: 24px; box-shadow: 0 6px 20px rgba(102, 126, 234, 0.25); }
+        .stat-card { background: white; border-radius: 10px; padding: 18px 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); border-bottom: 4px solid #667eea; transition: transform 0.2s; }
+        .stat-card:hover { transform: translateY(-2px); }
+        .stat-card.card-pending { border-bottom-color: #f59e0b; }
+        .stat-card.card-active { border-bottom-color: #10b981; }
+        .stat-card.card-frozen { border-bottom-color: #ef4444; }
+        .stat-card.card-credit { border-bottom-color: #3b82f6; }
+        .stat-card.card-util { border-bottom-color: #8b5cf6; }
+        .stat-number { font-size: 1.85rem; font-weight: 700; color: #1e293b; }
+        .stat-label { color: #64748b; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; margin-top: 4px; }
+        .dashboard-section { background: white; border-radius: 10px; padding: 22px; box-shadow: 0 2px 12px rgba(0,0,0,0.05); margin-bottom: 22px; }
+        .chart-container { position: relative; height: 230px; }
+        .bulk-bar { display: none; background: #e0e7ff; border: 1px solid #c7d2fe; border-radius: 10px; padding: 12px 18px; margin-bottom: 18px; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+        .modal-header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; }
+        .search-results { position: absolute; top: 100%; left: 0; right: 0; background: white; border: 1px solid #dee2e6; border-radius: 6px; max-height: 220px; overflow-y: auto; z-index: 1060; display: none; box-shadow: 0 8px 20px rgba(0,0,0,0.12); }
+        .search-result-item { padding: 8px 12px; border-bottom: 1px solid #f0f0f0; cursor: pointer; font-size: 0.86rem; }
+        .search-result-item:hover { background: #f3f4ff; }
+        .util-bar { height: 6px; border-radius: 3px; background: #e2e8f0; overflow: hidden; margin-top: 4px; }
+        .util-fill { height: 100%; border-radius: 3px; }
+        .table th { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.4px; color: #64748b; }
     </style>
 </head>
 <body>
-<div class="container-fluid py-4 px-4">
-    <div class="admin-header d-flex flex-wrap justify-content-between align-items-center gap-3">
-        <div>
-            <h2 class="mb-1"><i class="fas fa-credit-card me-2"></i>Card Operations, Approvals &amp; Limits</h2>
-            <div class="small opacity-75">Approve requested cards, issue customer debit/credit/business cards, freeze controls, and set spending/credit limits</div>
-        </div>
-        <div class="d-flex gap-2">
-            <a href="/user/admin/dashboard" class="btn btn-light btn-sm"><i class="fas fa-arrow-left me-1"></i>Admin Hub</a>
-            <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#adminIssueCardModal"><i class="fas fa-plus me-1"></i>Issue Card for User</button>
-            <button type="button" class="btn btn-outline-light btn-sm" onclick="loadAllCards()"><i class="fas fa-sync-alt me-1"></i>Refresh</button>
-        </div>
-    </div>
+    <div id="alertContainer" style="position: fixed; top: 76px; right: 20px; z-index: 9999;"></div>
 
-    <div class="card-panel">
-        <div class="row g-3 align-items-end">
-            <div class="col-md-3">
-                <label class="form-label small fw-bold">Status</label>
-                <select class="form-select form-select-sm" id="cardStatusFilter" onchange="loadAllCards()">
-                    <option value="">All Statuses</option>
-                    <option value="requested">Requested (Pending Approval)</option>
-                    <option value="issued">Issued (Awaiting Activation)</option>
-                    <option value="active">Active</option>
-                    <option value="frozen">Frozen</option>
-                    <option value="blocked">Blocked</option>
-                    <option value="closed">Closed</option>
-                </select>
+    <div class="container-fluid py-4 px-4" style="max-width: 1460px;">
+        <div class="admin-header d-flex flex-wrap justify-content-between align-items-center gap-3">
+            <div>
+                <h1 class="h2 mb-1 fw-bold"><i class="fas fa-credit-card me-2"></i>Card Portfolio, Underwriting &amp; Risk Controls</h1>
+                <p class="mb-0 opacity-75">Credit underwriting queue, virtual/physical Luhn card issuance, utilization monitoring, velocity caps &amp; freeze interventions</p>
             </div>
-            <div class="col-md-3">
-                <label class="form-label small fw-bold">Card Type</label>
-                <select class="form-select form-select-sm" id="cardTypeFilter" onchange="loadAllCards()">
-                    <option value="">All Types</option>
-                    <option value="debit">Debit</option>
-                    <option value="credit">Credit</option>
-                    <option value="savings">Savings</option>
-                    <option value="prepaid">Prepaid</option>
-                </select>
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <span id="refreshTimer" class="text-white-50 small font-monospace me-2">Auto-refresh: 30s</span>
+                <button type="button" class="btn btn-warning text-dark fw-bold btn-sm" data-bs-toggle="modal" data-bs-target="#adminIssueCardModal"><i class="fas fa-plus-circle me-1"></i>Issue Card</button>
+                <button type="button" class="btn btn-light btn-sm" onclick="exportCardsCSV()"><i class="fas fa-file-csv me-1"></i>Export CSV</button>
+                <button type="button" class="btn btn-outline-light btn-sm" onclick="loadAllCards()"><i class="fas fa-sync-alt me-1"></i>Reload</button>
             </div>
-            <div class="col-md-3">
-                <label class="form-label small fw-bold">Filter by User ID</label>
-                <input type="number" class="form-control form-control-sm" id="cardUserFilter" placeholder="Optional User ID" onchange="loadAllCards()">
-            </div>
-            <div class="col-md-3 text-end small text-muted" id="cardsCountLabel">Loading...</div>
         </div>
-    </div>
 
-    <div class="card-panel">
-        <div class="table-responsive">
-            <table class="table table-hover align-middle">
-                <thead class="table-light">
-                    <tr>
-                        <th>ID</th>
-                        <th>Customer</th>
-                        <th>Card Number</th>
-                        <th>Type</th>
-                        <th>Status</th>
-                        <th>Credit Limit</th>
-                        <th>Daily Limit</th>
-                        <th>Balance</th>
-                        <th>Actions</th>
-                    </tr>
-                </thead>
-                <tbody id="adminCardsBody">
-                    <tr><td colspan="9" class="text-center py-4 text-muted">Loading cards...</td></tr>
-                </tbody>
-            </table>
+        <!-- 6-KPI Strip -->
+        <div class="row g-3 mb-4">
+            <div class="col-6 col-md-4 col-lg-2"><div class="stat-card"><div class="stat-number" id="kpiTotalCards">-</div><div class="stat-label">Total Cards</div></div></div>
+            <div class="col-6 col-md-4 col-lg-2"><div class="stat-card card-pending"><div class="stat-number text-warning" id="kpiPendingCards">-</div><div class="stat-label">Pending Underwriting</div></div></div>
+            <div class="col-6 col-md-4 col-lg-2"><div class="stat-card card-active"><div class="stat-number text-success" id="kpiActiveCards">-</div><div class="stat-label">Active Cards</div></div></div>
+            <div class="col-6 col-md-4 col-lg-2"><div class="stat-card card-frozen"><div class="stat-number text-danger" id="kpiLockedCards">-</div><div class="stat-label">Frozen / Blocked</div></div></div>
+            <div class="col-6 col-md-4 col-lg-2"><div class="stat-card card-credit"><div class="stat-number text-primary" id="kpiTotalCredit">$0</div><div class="stat-label">Credit Extended</div></div></div>
+            <div class="col-6 col-md-4 col-lg-2"><div class="stat-card card-util"><div class="stat-number" id="kpiAvgUtil">0%</div><div class="stat-label">Avg Utilization</div></div></div>
         </div>
-    </div>
-</div>
 
-<!-- Edit Card Limits & Status Modal -->
-<div class="modal fade" id="editCardModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-            <div class="modal-header bg-dark text-white">
-                <h5 class="modal-title" id="editCardTitle">Manage Card</h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        <!-- Analytics Charts Row -->
+        <div class="row g-4 mb-4">
+            <div class="col-lg-5">
+                <div class="dashboard-section h-100 mb-0">
+                    <h6 class="fw-bold mb-3"><i class="fas fa-chart-pie text-primary me-2"></i>Card Portfolio by Lifecycle Status</h6>
+                    <div class="chart-container"><canvas id="cardStatusChart"></canvas></div>
+                </div>
             </div>
-            <div class="modal-body">
-                <input type="hidden" id="editCardId">
-                <input type="hidden" id="editCardUserId">
-                <div class="mb-3">
-                    <label class="form-label small fw-bold">Status</label>
-                    <select class="form-select" id="editCardStatus">
-                        <option value="active">active</option>
-                        <option value="frozen">frozen</option>
-                        <option value="blocked">blocked</option>
-                        <option value="issued">issued</option>
-                        <option value="closed">closed</option>
+            <div class="col-lg-7">
+                <div class="dashboard-section h-100 mb-0">
+                    <h6 class="fw-bold mb-3"><i class="fas fa-chart-bar text-primary me-2"></i>Issuance &amp; Exposure by Card Product</h6>
+                    <div class="chart-container"><canvas id="cardTypeChart"></canvas></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Filters Panel -->
+        <div class="dashboard-section">
+            <div class="row g-3 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label small fw-bold">Search Customer or Last-4</label>
+                    <input type="text" class="form-control form-control-sm" id="cardSearchFilter" placeholder="Name, email, or PAN digits..." oninput="loadAllCardsDebounced()">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-bold">Lifecycle Status</label>
+                    <select class="form-select form-select-sm" id="cardStatusFilter" onchange="loadAllCards()">
+                        <option value="">All Statuses</option>
+                        <option value="pending_approval">Pending Approval (Portal)</option>
+                        <option value="requested">Requested (v1 Queue)</option>
+                        <option value="issued">Issued (Awaiting Activation)</option>
+                        <option value="active">Active</option>
+                        <option value="frozen">Frozen</option>
+                        <option value="blocked">Blocked</option>
+                        <option value="closed">Closed</option>
                     </select>
                 </div>
-                <div class="row g-3 mb-3">
-                    <div class="col-md-6">
-                        <label class="form-label small fw-bold">Credit Limit ($)</label>
-                        <input type="number" class="form-control" id="editCreditLimit" step="100" min="0">
-                    </div>
-                    <div class="col-md-6">
-                        <label class="form-label small fw-bold">Daily Tx Limit ($)</label>
-                        <input type="number" class="form-control" id="editTxLimit" step="100" min="0">
-                    </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-bold">Product Tier</label>
+                    <select class="form-select form-select-sm" id="cardTypeFilter" onchange="loadAllCards()">
+                        <option value="">All Types</option>
+                        <option value="debit">Debit</option>
+                        <option value="credit">Credit</option>
+                        <option value="savings">Savings</option>
+                        <option value="prepaid">Prepaid</option>
+                    </select>
                 </div>
-                <button type="button" class="btn btn-primary w-100" onclick="saveCardChanges()">Save Card Changes</button>
+                <div class="col-md-2">
+                    <label class="form-label small fw-bold">User ID</label>
+                    <input type="number" class="form-control form-control-sm" id="cardUserFilter" placeholder="All Users" onchange="loadAllCards()">
+                </div>
+                <div class="col-md-3 d-flex justify-content-between align-items-center">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="resetCardFilters()">Reset Filters</button>
+                    <span class="small text-muted fw-semibold" id="cardsCountLabel">Loading...</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Bulk Action Bar -->
+        <div class="bulk-bar" id="cardBulkBar">
+            <div><strong id="selectedCardsCount">0</strong> card(s) selected for batch action</div>
+            <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-sm btn-success" onclick="executeBulkCardAction('approve')"><i class="fas fa-check me-1"></i>Bulk Approve</button>
+                <button type="button" class="btn btn-sm btn-warning text-dark" onclick="executeBulkCardAction('freeze')"><i class="fas fa-snowflake me-1"></i>Bulk Freeze</button>
+                <button type="button" class="btn btn-sm btn-info text-white" onclick="executeBulkCardAction('unfreeze')"><i class="fas fa-unlock me-1"></i>Bulk Unfreeze</button>
+                <button type="button" class="btn btn-sm btn-danger" onclick="executeBulkCardAction('block')"><i class="fas fa-ban me-1"></i>Bulk Block</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="clearCardSelection()">Clear</button>
+            </div>
+        </div>
+
+        <!-- Cards Ledger Table -->
+        <div class="dashboard-section">
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead class="table-light">
+                        <tr>
+                            <th style="width:36px;"><input type="checkbox" class="form-check-input" id="selectAllCards" onchange="toggleSelectAllCards(this)"></th>
+                            <th>Card ID</th>
+                            <th>Cardholder &amp; KYC</th>
+                            <th>Masked PAN &amp; Exp</th>
+                            <th>Product</th>
+                            <th>Status</th>
+                            <th>Balance / Credit &amp; Util</th>
+                            <th>Daily Cap</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="adminCardsBody">
+                        <tr><td colspan="9" class="text-center py-4 text-muted">Loading card portfolio...</td></tr>
+                    </tbody>
+                </table>
             </div>
         </div>
     </div>
-</div>
 
-<!-- Issue New Card Modal -->
-<div class="modal fade" id="adminIssueCardModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-            <div class="modal-header bg-primary text-white">
-                <h5 class="modal-title">Issue Card for Customer</h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+    <!-- Deep Inspection & Linked Accounts Modal -->
+    <div class="modal fade" id="inspectCardModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="inspectCardTitle"><i class="fas fa-magnifying-glass-chart me-2"></i>Card Underwriting &amp; Risk Inspection</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body" id="inspectCardBody">
+                    <div class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading underwriting telemetry...</div>
+                </div>
             </div>
-            <form onsubmit="submitAdminIssueCard(event)">
+        </div>
+    </div>
+
+    <!-- Edit Card Limits & Status Modal -->
+    <div class="modal fade" id="editCardModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="editCardTitle">Manage Card</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
                 <div class="modal-body">
+                    <input type="hidden" id="editCardId">
+                    <input type="hidden" id="editCardUserId">
                     <div class="mb-3">
-                        <label class="form-label small fw-bold">User ID *</label>
-                        <input type="number" class="form-control" id="issueUserId" required min="1">
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label small fw-bold">Card Type *</label>
-                        <select class="form-select" id="issueCardType">
-                            <option value="debit">debit</option>
-                            <option value="credit">credit</option>
-                            <option value="savings">savings</option>
-                            <option value="prepaid">prepaid</option>
+                        <label class="form-label small fw-bold">Status</label>
+                        <select class="form-select" id="editCardStatus">
+                            <option value="active">active</option>
+                            <option value="frozen">frozen</option>
+                            <option value="blocked">blocked</option>
+                            <option value="issued">issued</option>
+                            <option value="closed">closed</option>
                         </select>
                     </div>
-                    <div class="mb-3">
-                        <label class="form-label small fw-bold">Cardholder Name</label>
-                        <input type="text" class="form-control" id="issueHolderName" placeholder="Optional override">
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-bold">Credit Limit ($)</label>
+                            <input type="number" class="form-control" id="editCreditLimit" step="100" min="0">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-bold">Daily Tx Limit ($)</label>
+                            <input type="number" class="form-control" id="editTxLimit" step="100" min="0">
+                        </div>
                     </div>
+                    <button type="button" class="btn btn-primary w-100" onclick="saveCardChanges()">Save Card Changes &amp; Record Audit</button>
                 </div>
-                <div class="modal-footer">
-                    <button type="submit" class="btn btn-primary w-100">Issue Card</button>
-                </div>
-            </form>
+            </div>
         </div>
     </div>
-</div>
 
-<script>
-let cardsCache = [];
-function esc(val) {
-    return String(val == null ? '' : val).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-function authHeaders(extra = {}) {
-    const t = localStorage.getItem('token') || localStorage.getItem('access_token');
-    const h = Object.assign({ 'Accept': 'application/json' }, extra);
-    if (t) h['Authorization'] = `Bearer ${t}`;
-    return h;
-}
-async function loadAllCards() {
-    const qs = new URLSearchParams();
-    const st = document.getElementById('cardStatusFilter').value;
-    const tp = document.getElementById('cardTypeFilter').value;
-    const uid = document.getElementById('cardUserFilter').value;
-    if (st) qs.set('status_filter', st);
-    if (tp) qs.set('card_type', tp);
-    if (uid) qs.set('user_id', uid);
-    const res = await fetch('/api/v1/cards/admin/all?' + qs.toString(), { credentials: 'include', headers: authHeaders() });
-    if (!res.ok) {
-        document.getElementById('adminCardsBody').innerHTML = '<tr><td colspan="9" class="text-danger text-center py-4">Unauthorized or failed to load cards.</td></tr>';
-        return;
-    }
-    const d = await res.json();
-    cardsCache = d.cards || [];
-    document.getElementById('cardsCountLabel').textContent = `${cardsCache.length} card(s)`;
-    const tbody = document.getElementById('adminCardsBody');
-    if (!cardsCache.length) {
-        tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4">No cards match these filters.</td></tr>';
-        return;
-    }
-    tbody.innerHTML = cardsCache.map((c, idx) => `
-        <tr>
-            <td>#${c.id}</td>
-            <td class="small"><strong>${esc(c.owner_name || c.card_holder_name)}</strong><br><span class="text-muted">${esc(c.owner_email)} (ID ${c.user_id})</span></td>
-            <td><code>${esc(c.masked_number)}</code><br><small class="text-muted">EXP ${esc(c.expiry_date || 'N/A')}</small></td>
-            <td class="text-uppercase">${esc(c.card_type)}</td>
-            <td><span class="badge bg-${c.status === 'active' ? 'success' : (c.status === 'frozen' || c.status === 'blocked' ? 'danger' : 'warning text-dark')} text-uppercase">${esc(c.status)}</span></td>
-            <td>$${Number(c.credit_limit || 0).toLocaleString()}</td>
-            <td>$${Number(c.transaction_limit || 0).toLocaleString()}</td>
-            <td>$${Number(c.balance || 0).toLocaleString()}</td>
-            <td>
-                <div class="d-flex gap-1">
-                    ${c.status === 'requested' ? `<button class="btn btn-sm btn-success" onclick="approveRequestedCard(${c.id})">Approve</button>` : ''}
-                    <button class="btn btn-sm btn-outline-primary" onclick="openEditCardModal(${idx})">Manage</button>
+    <!-- Issue New Card Modal -->
+    <div class="modal fade" id="adminIssueCardModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title"><i class="fas fa-plus-circle me-2"></i>Issue Luhn-Validated Customer Card</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
                 </div>
-            </td>
-        </tr>
-    `).join('');
-}
-async function approveRequestedCard(cardId) {
-    const res = await fetch(`/api/v1/cards/approve/${cardId}`, { method: 'POST', credentials: 'include', headers: authHeaders() });
-    if (res.ok) await loadAllCards();
-    else alert('Approval failed');
-}
-function openEditCardModal(idx) {
-    const c = cardsCache[idx];
-    if (!c) return;
-    document.getElementById('editCardId').value = c.id;
-    document.getElementById('editCardUserId').value = c.user_id;
-    document.getElementById('editCardTitle').textContent = `Manage Card **** ${c.last4} (${c.owner_email})`;
-    document.getElementById('editCardStatus').value = c.status || 'active';
-    document.getElementById('editCreditLimit').value = c.credit_limit || 0;
-    document.getElementById('editTxLimit').value = c.transaction_limit || 5000;
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('editCardModal')).show();
-}
-async function saveCardChanges() {
-    const cid = document.getElementById('editCardId').value;
-    const uid = document.getElementById('editCardUserId').value;
-    const res = await fetch(`/api/admin/users/${uid}/cards/${cid}`, {
-        method: 'PUT',
-        credentials: 'include',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-            status: document.getElementById('editCardStatus').value,
-            credit_limit: parseFloat(document.getElementById('editCreditLimit').value || 0),
-            transaction_limit: parseFloat(document.getElementById('editTxLimit').value || 0)
-        })
-    });
-    if (res.ok) {
-        bootstrap.Modal.getOrCreateInstance(document.getElementById('editCardModal')).hide();
-        await loadAllCards();
-    } else {
-        alert('Update failed.');
-    }
-}
-function generateLuhnCardNumber(prefix = '453201') {
-    const body = prefix + Array.from({ length: 9 }, () => Math.floor(Math.random() * 10)).join('');
-    let sum = 0;
-    const rev = body.split('').reverse();
-    for (let i = 0; i < rev.length; i++) {
-        let d = parseInt(rev[i], 10);
-        if (i % 2 === 0) { d *= 2; if (d > 9) d -= 9; }
-        sum += d;
-    }
-    return body + String((10 - (sum % 10)) % 10);
-}
-async function submitAdminIssueCard(ev) {
-    ev.preventDefault();
-    const uid = parseInt(document.getElementById('issueUserId').value);
-    const ctype = document.getElementById('issueCardType').value;
-    const holder = document.getElementById('issueHolderName').value.trim();
-    const prefix = ctype === 'credit' ? '542523' : (ctype === 'savings' ? '491650' : '453201');
-    const num = generateLuhnCardNumber(prefix);
-    const res = await fetch(`/api/admin/users/${uid}/cards`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-            card_type: ctype,
-            card_number: num,
-            card_holder_name: holder || 'FINANZA CLIENT',
-            expiry_date: '12/29'
-        })
-    });
-    if (res.ok) {
-        bootstrap.Modal.getOrCreateInstance(document.getElementById('adminIssueCardModal')).hide();
-        await loadAllCards();
-    } else {
-        alert('Could not issue card.');
-    }
-}
-document.addEventListener('DOMContentLoaded', loadAllCards);
-</script>
+                <form onsubmit="submitAdminIssueCard(event)">
+                    <div class="modal-body">
+                        <div class="mb-3 position-relative">
+                            <label class="form-label small fw-bold">Search Customer (Name or Email) *</label>
+                            <input type="text" class="form-control" id="issueUserSearch" placeholder="Type customer email or name..." autocomplete="off">
+                            <div id="issueUserResults" class="search-results"></div>
+                            <input type="hidden" id="issueUserId" required>
+                            <small class="text-muted" id="issueSelectedUserLabel">No customer selected yet.</small>
+                        </div>
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-6">
+                                <label class="form-label small fw-bold">Card Type *</label>
+                                <select class="form-select" id="issueCardType" onchange="onIssueTypeChange()">
+                                    <option value="debit">Debit (Visa BIN 453201)</option>
+                                    <option value="credit">Credit (Mastercard BIN 542523)</option>
+                                    <option value="savings">Savings Vault (BIN 491650)</option>
+                                    <option value="prepaid">Prepaid Corporate (BIN 453201)</option>
+                                </select>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small fw-bold">Initial Status</label>
+                                <select class="form-select" id="issueCardStatus">
+                                    <option value="active">Active (Ready immediately)</option>
+                                    <option value="issued">Issued (Client must activate)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label small fw-bold">Cardholder Embossed Name</label>
+                            <input type="text" class="form-control" id="issueHolderName" placeholder="Auto-filled from customer profile">
+                        </div>
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label class="form-label small fw-bold">Credit Limit ($)</label>
+                                <input type="number" class="form-control" id="issueCreditLimit" value="0" min="0" step="100">
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small fw-bold">Daily Tx Limit ($)</label>
+                                <input type="number" class="form-control" id="issueTxLimit" value="5000" min="100" step="100">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="submit" class="btn btn-primary w-100">Issue Card &amp; Notify Customer</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let cardsCache = [];
+        let selectedIds = new Set();
+        let statusChartObj = null;
+        let typeChartObj = null;
+        let searchTimer = null;
+        let userSearchTimer = null;
+        let countdown = 30;
+
+        function esc(val) {
+            return String(val == null ? '' : val).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        function notify(msg, type = 'info') {
+            const container = document.getElementById('alertContainer');
+            if (!container) return;
+            const el = document.createElement('div');
+            el.className = `alert alert-${type} alert-dismissible fade show shadow-sm`;
+            el.style.minWidth = '300px';
+            el.innerHTML = `${esc(msg)}<button type="button" class="btn-close" data-bs-dismiss="alert"></button>`;
+            container.appendChild(el);
+            setTimeout(() => el.remove(), 4500);
+        }
+
+        function onIssueTypeChange() {
+            const tp = document.getElementById('issueCardType').value;
+            const cl = document.getElementById('issueCreditLimit');
+            if (tp === 'credit' && Number(cl.value || 0) === 0) cl.value = 5000;
+            else if (tp !== 'credit') cl.value = 0;
+        }
+
+        function loadAllCardsDebounced() {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(loadAllCards, 250);
+        }
+
+        function resetCardFilters() {
+            document.getElementById('cardSearchFilter').value = '';
+            document.getElementById('cardStatusFilter').value = '';
+            document.getElementById('cardTypeFilter').value = '';
+            document.getElementById('cardUserFilter').value = '';
+            loadAllCards();
+        }
+
+        document.getElementById('issueUserSearch').addEventListener('input', function () {
+            const q = this.value.trim();
+            clearTimeout(userSearchTimer);
+            const box = document.getElementById('issueUserResults');
+            if (q.length < 2) { box.style.display = 'none'; return; }
+            userSearchTimer = setTimeout(async () => {
+                try {
+                    const r = await fetch(`/api/admin/users/search?q=${encodeURIComponent(q)}&limit=10`, { credentials: 'include' });
+                    if (!r.ok) return;
+                    const d = await r.json();
+                    const users = d.users || [];
+                    box.innerHTML = users.length ? users.map(u => `
+                        <div class="search-result-item" onclick="selectCardCustomer(${u.id}, '${esc(u.email)}', '${esc(u.full_name || u.email)}')">
+                            <strong>${esc(u.full_name || u.email)}</strong> <small class="text-muted">(#${u.id})</small><br>
+                            <small class="text-muted">${esc(u.email)}</small>
+                        </div>
+                    `).join('') : '<div class="search-result-item text-muted">No matching customers</div>';
+                    box.style.display = 'block';
+                } catch (_) {}
+            }, 250);
+        });
+
+        function selectCardCustomer(id, email, name) {
+            document.getElementById('issueUserId').value = id;
+            document.getElementById('issueUserSearch').value = `${name} (${email})`;
+            document.getElementById('issueSelectedUserLabel').textContent = `Selected: User #${id} — ${email}`;
+            if (!document.getElementById('issueHolderName').value.trim()) {
+                document.getElementById('issueHolderName').value = String(name || 'FINANZA CLIENT').toUpperCase();
+            }
+            document.getElementById('issueUserResults').style.display = 'none';
+        }
+
+        function renderCharts() {
+            const statusCounts = { active: 0, pending: 0, issued: 0, frozen_blocked: 0, closed: 0 };
+            const typeStats = { debit: { count: 0, cap: 0 }, credit: { count: 0, cap: 0 }, savings: { count: 0, cap: 0 }, prepaid: { count: 0, cap: 0 } };
+            cardsCache.forEach(c => {
+                const st = (c.status || 'active').toLowerCase();
+                if (st === 'active') statusCounts.active++;
+                else if (st === 'requested' || st === 'pending_approval') statusCounts.pending++;
+                else if (st === 'issued') statusCounts.issued++;
+                else if (st === 'frozen' || st === 'blocked') statusCounts.frozen_blocked++;
+                else statusCounts.closed++;
+
+                const tp = (c.card_type || 'debit').toLowerCase();
+                if (!typeStats[tp]) typeStats[tp] = { count: 0, cap: 0 };
+                typeStats[tp].count++;
+                typeStats[tp].cap += Number(c.credit_limit || c.transaction_limit || 0);
+            });
+
+            if (statusChartObj) statusChartObj.destroy();
+            statusChartObj = new Chart(document.getElementById('cardStatusChart'), {
+                type: 'doughnut',
+                data: {
+                    labels: ['Active', 'Pending Underwriting', 'Issued', 'Frozen / Blocked', 'Closed'],
+                    datasets: [{
+                        data: [statusCounts.active, statusCounts.pending, statusCounts.issued, statusCounts.frozen_blocked, statusCounts.closed],
+                        backgroundColor: ['#10b981', '#f59e0b', '#3b82f6', '#ef4444', '#94a3b8']
+                    }]
+                },
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right' } } }
+            });
+
+            if (typeChartObj) typeChartObj.destroy();
+            const keys = Object.keys(typeStats);
+            typeChartObj = new Chart(document.getElementById('cardTypeChart'), {
+                type: 'bar',
+                data: {
+                    labels: keys.map(k => k.toUpperCase()),
+                    datasets: [
+                        { label: 'Card Count', data: keys.map(k => typeStats[k].count), backgroundColor: '#667eea', yAxisID: 'y' },
+                        { label: 'Total Limit Exposure ($k)', data: keys.map(k => +(typeStats[k].cap / 1000).toFixed(1)), backgroundColor: '#764ba2', yAxisID: 'y1' }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: { beginAtZero: true, position: 'left', title: { display: true, text: 'Cards' } },
+                        y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Exposure ($k)' } }
+                    }
+                }
+            });
+        }
+
+        function syncBulkBar() {
+            const bar = document.getElementById('cardBulkBar');
+            document.getElementById('selectedCardsCount').textContent = selectedIds.size;
+            bar.style.display = selectedIds.size > 0 ? 'flex' : 'none';
+        }
+
+        function toggleSelectAllCards(master) {
+            selectedIds.clear();
+            if (master.checked) cardsCache.forEach(c => selectedIds.add(c.id));
+            document.querySelectorAll('.card-row-cb').forEach(cb => { cb.checked = master.checked; });
+            syncBulkBar();
+        }
+
+        function toggleCardSelect(id, cb) {
+            if (cb.checked) selectedIds.add(id);
+            else selectedIds.delete(id);
+            syncBulkBar();
+        }
+
+        function clearCardSelection() {
+            selectedIds.clear();
+            document.getElementById('selectAllCards').checked = false;
+            document.querySelectorAll('.card-row-cb').forEach(cb => { cb.checked = false; });
+            syncBulkBar();
+        }
+
+        async function executeBulkCardAction(action) {
+            if (!selectedIds.size) return;
+            const res = await fetch('/api/v1/cards/admin/bulk-status', {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ card_ids: Array.from(selectedIds), action })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok) {
+                notify(`Bulk ${action}: updated ${d.updated} card(s).`, 'success');
+                clearCardSelection();
+                await loadAllCards();
+            } else {
+                notify(d.detail || 'Bulk card operation failed.', 'danger');
+            }
+        }
+
+        async function loadAllCards() {
+            countdown = 30;
+            const qs = new URLSearchParams();
+            const q = document.getElementById('cardSearchFilter').value.trim();
+            const st = document.getElementById('cardStatusFilter').value;
+            const tp = document.getElementById('cardTypeFilter').value;
+            const uid = document.getElementById('cardUserFilter').value;
+            if (q) qs.set('search', q);
+            if (st) qs.set('status_filter', st);
+            if (tp) qs.set('card_type', tp);
+            if (uid) qs.set('user_id', uid);
+
+            const res = await fetch('/api/v1/cards/admin/all?' + qs.toString(), { credentials: 'include' });
+            if (!res.ok) {
+                document.getElementById('adminCardsBody').innerHTML = '<tr><td colspan="9" class="text-danger text-center py-4">Unauthorized or failed to load card portfolio.</td></tr>';
+                return;
+            }
+            const d = await res.json();
+            cardsCache = d.cards || [];
+            const s = d.summary || {};
+            document.getElementById('cardsCountLabel').textContent = `${cardsCache.length} card(s)`;
+            document.getElementById('kpiTotalCards').textContent = s.total ?? cardsCache.length;
+            document.getElementById('kpiPendingCards').textContent = s.pending ?? 0;
+            document.getElementById('kpiActiveCards').textContent = s.active ?? 0;
+            document.getElementById('kpiLockedCards').textContent = s.frozen_or_blocked ?? 0;
+            document.getElementById('kpiTotalCredit').textContent = '$' + Number(s.total_credit_limit || 0).toLocaleString();
+            document.getElementById('kpiAvgUtil').textContent = `${s.avg_utilization_pct || 0}%`;
+
+            renderCharts();
+
+            const tbody = document.getElementById('adminCardsBody');
+            if (!cardsCache.length) {
+                tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4">No cards match these filters.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = cardsCache.map((c, idx) => {
+                const cst = (c.status || '').toLowerCase();
+                const isPend = cst === 'requested' || cst === 'pending_approval';
+                const badge = cst === 'active' ? 'success' : (['frozen', 'blocked'].includes(cst) ? 'danger' : (isPend ? 'warning text-dark' : 'secondary'));
+                const util = Number(c.utilization_pct || 0);
+                const utilColor = util >= 80 ? '#ef4444' : (util >= 50 ? '#f59e0b' : '#10b981');
+                return `
+                <tr>
+                    <td><input type="checkbox" class="form-check-input card-row-cb" ${selectedIds.has(c.id) ? 'checked' : ''} onchange="toggleCardSelect(${c.id}, this)"></td>
+                    <td><strong>#${c.id}</strong></td>
+                    <td class="small">
+                        <strong>${esc(c.owner_name || c.card_holder_name)}</strong>
+                        <span class="badge bg-${(c.owner_kyc_status||'').toLowerCase()==='approved'?'success':'warning text-dark'} ms-1" style="font-size:0.65rem;">KYC: ${esc(c.owner_kyc_status || 'pending')}</span><br>
+                        <span class="text-muted">${esc(c.owner_email)} (User #${c.user_id})</span>
+                    </td>
+                    <td><code>${esc(c.masked_number)}</code><br><small class="text-muted">EXP ${esc(c.expiry_date || 'N/A')}</small></td>
+                    <td class="text-uppercase fw-semibold small">${esc(c.card_type)}</td>
+                    <td><span class="badge bg-${badge} text-uppercase">${esc(c.status)}</span></td>
+                    <td class="small tabular-nums">
+                        <strong>$${Number(c.balance || 0).toLocaleString()}</strong> / $${Number(c.credit_limit || 0).toLocaleString()}
+                        ${Number(c.credit_limit || 0) > 0 ? `<div class="util-bar"><div class="util-fill" style="width:${Math.min(util, 100)}%;background:${utilColor};"></div></div>` : ''}
+                    </td>
+                    <td class="tabular-nums small">$${Number(c.transaction_limit || 0).toLocaleString()}/day</td>
+                    <td>
+                        <div class="d-flex flex-wrap gap-1">
+                            <button type="button" class="btn btn-xs btn-outline-dark py-0 px-2" onclick="inspectCard(${c.id})" title="Inspect Linked Accounts &amp; Audit"><i class="fas fa-eye"></i></button>
+                            ${isPend ? `<button type="button" class="btn btn-xs btn-success py-0 px-2" onclick="approveRequestedCard(${c.id})">Approve</button>` : ''}
+                            <button type="button" class="btn btn-xs btn-outline-primary py-0 px-2" onclick="openEditCardModal(${idx})">Manage</button>
+                        </div>
+                    </td>
+                </tr>`;
+            }).join('');
+        }
+
+        async function inspectCard(cardId) {
+            const body = document.getElementById('inspectCardBody');
+            body.innerHTML = '<div class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading underwriting telemetry...</div>';
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('inspectCardModal')).show();
+            try {
+                const res = await fetch(`/api/v1/cards/admin/${cardId}/activity`, { credentials: 'include' });
+                const d = await res.json();
+                if (!res.ok) throw new Error(d.detail || 'Could not load card activity');
+                const o = d.owner || {};
+                const c = d.card || {};
+                document.getElementById('inspectCardTitle').textContent = `Card #${c.id} (${c.masked_number}) — ${o.full_name || o.email}`;
+                const acctHtml = (d.accounts || []).map(a => `
+                    <div class="d-flex justify-content-between py-1 border-bottom small">
+                        <span><code>${esc(a.account_number)}</code> (${esc(a.account_type)}) <span class="badge bg-${a.status==='active'?'success':'danger'}">${esc(a.status)}</span></span>
+                        <strong class="tabular-nums">${esc(a.currency)} $${Number(a.balance || 0).toLocaleString()}</strong>
+                    </div>
+                `).join('') || '<div class="text-muted small">No linked accounts</div>';
+                const txnHtml = (d.recent_transactions || []).slice(0, 8).map(t => `
+                    <div class="d-flex justify-content-between py-1 border-bottom small">
+                        <span><code>${esc(t.reference_number || t.id)}</code> ${esc(t.description || t.transaction_type)}</span>
+                        <strong class="tabular-nums">$${Number(t.amount || 0).toFixed(2)} (${esc(t.status)})</strong>
+                    </div>
+                `).join('') || '<div class="text-muted small">No recent transactions</div>';
+                const audHtml = (d.card_audit_logs || []).map(a => `
+                    <div class="py-1 border-bottom small"><strong>${esc(a.action_type)}</strong> &bull; ${esc(a.reason || a.details || '')} <span class="text-muted">${a.created_at ? new Date(a.created_at).toLocaleString() : ''}</span></div>
+                `).join('') || '<div class="text-muted small">No card-specific audit entries</div>';
+                body.innerHTML = `
+                    <div class="row g-4">
+                        <div class="col-md-5">
+                            <div class="p-3 bg-light rounded border mb-3">
+                                <h6 class="fw-bold mb-2">Cardholder Underwriting Profile</h6>
+                                <div class="small"><strong>Name:</strong> ${esc(o.full_name)}</div>
+                                <div class="small"><strong>Email:</strong> ${esc(o.email)} (User #${o.id})</div>
+                                <div class="small"><strong>KYC Status:</strong> <span class="badge bg-${o.kyc_status==='approved'?'success':'warning text-dark'}">${esc(o.kyc_status)}</span></div>
+                                <div class="small"><strong>Region:</strong> ${esc(o.region || 'US')} &bull; <strong>User Frozen:</strong> ${o.is_frozen ? 'Yes' : 'No'}</div>
+                            </div>
+                            <div class="p-3 bg-light rounded border">
+                                <h6 class="fw-bold mb-2">Linked Depository Accounts (${(d.accounts || []).length})</h6>
+                                ${acctHtml}
+                            </div>
+                        </div>
+                        <div class="col-md-7">
+                            <div class="p-3 bg-light rounded border mb-3">
+                                <h6 class="fw-bold mb-2">Recent Customer Transactions</h6>
+                                ${txnHtml}
+                            </div>
+                            <div class="p-3 bg-light rounded border">
+                                <h6 class="fw-bold mb-2">Card Audit Trail</h6>
+                                ${audHtml}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            } catch (err) {
+                body.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
+            }
+        }
+
+        async function approveRequestedCard(cardId) {
+            const res = await fetch(`/api/v1/cards/approve/${cardId}`, { method: 'POST', credentials: 'include' });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok) {
+                notify(`Card #${cardId} approved & issued.`, 'success');
+                await loadAllCards();
+            } else {
+                notify(d.detail || 'Approval failed.', 'danger');
+            }
+        }
+
+        function openEditCardModal(idx) {
+            const c = cardsCache[idx];
+            if (!c) return;
+            document.getElementById('editCardId').value = c.id;
+            document.getElementById('editCardUserId').value = c.user_id;
+            document.getElementById('editCardTitle').textContent = `Manage Card **** ${c.last4} (${c.owner_email})`;
+            document.getElementById('editCardStatus').value = c.status || 'active';
+            document.getElementById('editCreditLimit').value = c.credit_limit || 0;
+            document.getElementById('editTxLimit').value = c.transaction_limit || 5000;
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('editCardModal')).show();
+        }
+
+        async function saveCardChanges() {
+            const cid = document.getElementById('editCardId').value;
+            const uid = document.getElementById('editCardUserId').value;
+            const res = await fetch(`/api/admin/users/${uid}/cards/${cid}`, {
+                method: 'PUT',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    status: document.getElementById('editCardStatus').value,
+                    credit_limit: parseFloat(document.getElementById('editCreditLimit').value || 0),
+                    transaction_limit: parseFloat(document.getElementById('editTxLimit').value || 0)
+                })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok) {
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('editCardModal')).hide();
+                notify('Card controls updated & audited.', 'success');
+                await loadAllCards();
+            } else {
+                notify(d.detail || 'Update failed.', 'danger');
+            }
+        }
+
+        function generateLuhnCardNumber(prefix = '453201') {
+            const body = prefix + Array.from({ length: 9 }, () => Math.floor(Math.random() * 10)).join('');
+            let sum = 0;
+            const rev = body.split('').reverse();
+            for (let i = 0; i < rev.length; i++) {
+                let d = parseInt(rev[i], 10);
+                if (i % 2 === 0) { d *= 2; if (d > 9) d -= 9; }
+                sum += d;
+            }
+            return body + String((10 - (sum % 10)) % 10);
+        }
+
+        async function submitAdminIssueCard(ev) {
+            ev.preventDefault();
+            const uid = parseInt(document.getElementById('issueUserId').value);
+            if (!uid) {
+                notify('Please search and select a customer first.', 'warning');
+                return;
+            }
+            const ctype = document.getElementById('issueCardType').value;
+            const holder = document.getElementById('issueHolderName').value.trim();
+            const prefix = ctype === 'credit' ? '542523' : (ctype === 'savings' ? '491650' : '453201');
+            const expDate = new Date();
+            expDate.setFullYear(expDate.getFullYear() + 4);
+            const expStr = `${String(expDate.getMonth() + 1).padStart(2, '0')}/${String(expDate.getFullYear()).slice(-2)}`;
+
+            const res = await fetch(`/api/admin/users/${uid}/cards`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    card_type: ctype,
+                    card_number: generateLuhnCardNumber(prefix),
+                    card_holder_name: holder || 'FINANZA CLIENT',
+                    expiry_date: expStr,
+                    status: document.getElementById('issueCardStatus').value,
+                    credit_limit: parseFloat(document.getElementById('issueCreditLimit').value || 0),
+                    transaction_limit: parseFloat(document.getElementById('issueTxLimit').value || 5000)
+                })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok) {
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('adminIssueCardModal')).hide();
+                notify(`Issued new ${ctype} card for User #${uid}.`, 'success');
+                await loadAllCards();
+            } else {
+                notify(d.detail || 'Could not issue card.', 'danger');
+            }
+        }
+
+        function exportCardsCSV() {
+            if (!cardsCache.length) { notify('No cards to export.', 'warning'); return; }
+            const hdr = ['ID', 'User_ID', 'Owner_Email', 'Cardholder', 'Masked_PAN', 'Type', 'Status', 'Credit_Limit', 'Daily_Limit', 'Balance', 'Util_Pct'];
+            const rows = [hdr.join(',')].concat(cardsCache.map(c => [
+                c.id, c.user_id, `"${(c.owner_email||'').replace(/"/g,'""')}"`, `"${(c.card_holder_name||'').replace(/"/g,'""')}"`,
+                `"${c.masked_number}"`, c.card_type, c.status, c.credit_limit, c.transaction_limit, c.balance, c.utilization_pct
+            ].join(',')));
+            const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `Finanza_Card_Portfolio_${new Date().toISOString().slice(0,10)}.csv`;
+            a.click();
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            loadAllCards();
+            setInterval(() => {
+                countdown--;
+                if (countdown <= 0) loadAllCards();
+                const el = document.getElementById('refreshTimer');
+                if (el) el.textContent = `Auto-refresh: ${countdown}s`;
+            }, 1000);
+        });
+    </script>
+    <script src="/static/js/admin-shell.js?v=3"></script>
 </body>
 </html>

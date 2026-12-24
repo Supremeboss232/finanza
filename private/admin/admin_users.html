@@ -1365,14 +1365,15 @@
 
         async function openUserDetailModal(userId) {
             try {
+                const safeFetch = (url) => api.fetch(url).catch(() => ({ ok: false, json: async () => null }));
                 const [r, auditR, acctsR, cardsR, depsR, invsR, loansR] = await Promise.all([
                     api.fetch(`/api/admin/users/${userId}`),
-                    api.fetch(`/api/admin/users/${userId}/audit-history`),
-                    api.fetch(`/api/admin/users/${userId}/accounts`),
-                    api.fetch(`/api/admin/users/${userId}/cards`),
-                    api.fetch(`/api/admin/users/${userId}/deposits`),
-                    api.fetch(`/api/admin/users/${userId}/investments`),
-                    api.fetch(`/api/admin/users/${userId}/loans`),
+                    safeFetch(`/api/admin/users/${userId}/audit-history`),
+                    safeFetch(`/api/admin/users/${userId}/accounts`),
+                    safeFetch(`/api/admin/users/${userId}/cards`),
+                    safeFetch(`/api/admin/users/${userId}/deposits`),
+                    safeFetch(`/api/admin/users/${userId}/investments`),
+                    safeFetch(`/api/admin/users/${userId}/loans`),
                 ]);
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 const user = await r.json();
@@ -1380,14 +1381,15 @@
                 let auditHistory = [];
                 if (auditR.ok) {
                     const auditData = await auditR.json();
-                    auditHistory = auditData.history || [];
+                    auditHistory = (auditData && auditData.history) || [];
                 }
-                const acctsData = acctsR.ok ? await acctsR.json() : { accounts: [] };
-                const userAccounts = acctsData.accounts || user.accounts || [];
-                const userCards = cardsR.ok ? await cardsR.json() : [];
-                const userDeposits = depsR.ok ? await depsR.json() : [];
-                const userInvestments = invsR.ok ? await invsR.json() : [];
-                const userLoans = loansR.ok ? await loansR.json() : [];
+                const cachedUser = (window.loadedUsersCache || []).find(item => item.id === userId) || {};
+                const acctsData = acctsR.ok ? ((await acctsR.json()) || {}) : { accounts: cachedUser.accounts || [] };
+                const userAccounts = acctsData.accounts || user.accounts || cachedUser.accounts || [];
+                const userCards = cardsR.ok ? ((await cardsR.json()) || []) : [];
+                const userDeposits = depsR.ok ? ((await depsR.json()) || []) : [];
+                const userInvestments = invsR.ok ? ((await invsR.json()) || []) : [];
+                const userLoans = loansR.ok ? ((await loansR.json()) || []) : [];
 
                 const auditHTML = auditHistory.length > 0 
                     ? auditHistory.map(ah => `
@@ -1405,7 +1407,6 @@
                 }
 
                 const safeEmail = (user.email || '').replace(/'/g, "\\'");
-                const cachedUser = (window.loadedUsersCache || []).find(item => item.id === userId) || {};
                 const balVal = acctsData.total_balance !== undefined ? acctsData.total_balance : (user.balance !== undefined ? user.balance : (cachedUser.balance || 0));
                 const isFrozen = Boolean(user.is_frozen || cachedUser.is_frozen);
 
@@ -1587,25 +1588,32 @@
             const sel = document.getElementById('balanceAccountId');
             sel.innerHTML = '<option value="">Loading accounts...</option>';
             try {
-                const ar = await api.fetch(`/api/admin/users/${userId}/accounts`);
+                let accountsList = null;
+                let totalBal = 0;
+                const ar = await api.fetch(`/api/admin/users/${userId}/accounts`).catch(() => ({ ok: false }));
                 if (ar.ok) {
                     const ad = await ar.json();
-                    modalAccountsCache = (ad.accounts || []).filter(a => a.status !== 'closed');
-                    if (modalAccountsCache.length) {
-                        sel.innerHTML = modalAccountsCache.map(a =>
-                            `<option value="${a.id}">${a.account_number} (${(a.account_type || 'checking').toUpperCase()} - ${a.currency || 'USD'} $${Number(a.balance || 0).toFixed(2)})</option>`
-                        ).join('');
-                        if (preferredAccountId) sel.value = String(preferredAccountId);
-                        updateSelectedBalanceDisplay();
-                    } else {
-                        sel.innerHTML = '<option value="">Default Account</option>';
-                        document.getElementById('currentBalance').value = '$' + parseFloat(ad.total_balance || 0).toFixed(2);
-                    }
+                    accountsList = (ad.accounts || []).filter(a => a.status !== 'closed');
+                    totalBal = ad.total_balance || 0;
                 } else {
-                    const r = await api.fetch(`/api/admin/users/${userId}/balance`);
+                    const cachedUser = (window.loadedUsersCache || []).find(item => item.id === userId) || {};
+                    if (Array.isArray(cachedUser.accounts) && cachedUser.accounts.length) {
+                        accountsList = cachedUser.accounts.filter(a => a.status !== 'closed');
+                        totalBal = cachedUser.balance || 0;
+                    }
+                }
+                if (accountsList && accountsList.length) {
+                    modalAccountsCache = accountsList;
+                    sel.innerHTML = modalAccountsCache.map(a =>
+                        `<option value="${a.id}">${a.account_number} (${(a.account_type || 'checking').toUpperCase()} - ${a.currency || 'USD'} $${Number(a.balance || 0).toFixed(2)})</option>`
+                    ).join('');
+                    if (preferredAccountId) sel.value = String(preferredAccountId);
+                    updateSelectedBalanceDisplay();
+                } else {
+                    const r = await api.fetch(`/api/admin/users/${userId}/balance`).catch(() => ({ ok: false }));
                     const d = r.ok ? await r.json() : {};
                     sel.innerHTML = '<option value="">Default Account</option>';
-                    document.getElementById('currentBalance').value = '$' + parseFloat(d.balance || 0).toFixed(2);
+                    document.getElementById('currentBalance').value = '$' + parseFloat(d.balance ?? totalBal ?? 0).toFixed(2);
                 }
             } catch (e) {
                 document.getElementById('currentBalance').value = 'Error';

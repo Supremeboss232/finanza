@@ -158,12 +158,27 @@
                                         <option value="ES" data-currency="EUR">Spain (EUR &bull; SEPA/PSD2 SCA)</option>
                                         <option value="IT" data-currency="EUR">Italy (EUR &bull; SEPA/PSD2 SCA)</option>
                                         <option value="IE" data-currency="EUR">Ireland (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="BE" data-currency="EUR">Belgium (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="AT" data-currency="EUR">Austria (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="PT" data-currency="EUR">Portugal (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="SE" data-currency="EUR">Sweden (EUR/SEK &bull; SEPA/PSD2)</option>
+                                        <option value="NO" data-currency="EUR">Norway (NOK/EUR &bull; EEA)</option>
                                         <option value="CH" data-currency="CHF">Switzerland (CHF &bull; SIC/FINMA)</option>
                                         <option value="SG" data-currency="SGD">Singapore (SGD &bull; FAST/MAS)</option>
                                         <option value="AU" data-currency="AUD">Australia (AUD &bull; NPP/AUSTRAC)</option>
+                                        <option value="NZ" data-currency="USD">New Zealand (NZD/USD &bull; Wire)</option>
                                         <option value="JP" data-currency="JPY">Japan (JPY &bull; Zengin/FSA)</option>
+                                        <option value="HK" data-currency="USD">Hong Kong (HKD/USD &bull; Wire)</option>
+                                        <option value="KR" data-currency="USD">South Korea (KRW/USD &bull; Wire)</option>
+                                        <option value="IN" data-currency="USD">India (INR/USD &bull; Wire)</option>
+                                        <option value="AE" data-currency="USD">United Arab Emirates (AED/USD &bull; Wire)</option>
                                         <option value="BR" data-currency="BRL">Brazil (BRL &bull; PIX/BCB)</option>
+                                        <option value="MX" data-currency="USD">Mexico (MXN/USD &bull; Wire)</option>
                                         <option value="NG" data-currency="NGN">Nigeria (NGN &bull; NIP/CBN)</option>
+                                        <option value="GH" data-currency="USD">Ghana (GHS/USD &bull; Wire)</option>
+                                        <option value="KE" data-currency="USD">Kenya (KES/USD &bull; Wire)</option>
+                                        <option value="ZA" data-currency="USD">South Africa (ZAR/USD &bull; Wire)</option>
+                                        <option value="INTL" data-currency="USD">Other International Jurisdiction (USD &bull; SWIFT)</option>
                                     </select>
                                     <small class="form-text text-muted d-block mt-1" id="jurisdiction-note">Limits, payment rails &amp; SCA thresholds apply to this region.</small>
                                 </div>
@@ -261,7 +276,7 @@
                                 Protected by server challenge verification, rate limiting, email OTP, and CIP/KYC screening.
                             </p>
 
-                            <button type="submit" class="btn btn-primary w-100 py-3" id="signUpBtn" disabled>
+                            <button type="submit" class="btn btn-primary w-100 py-3" id="signUpBtn">
                                 <i class="fas fa-check-circle me-2"></i>
                                 <span id="btn-text">Create Account &amp; Send Verification Code</span>
                                 <span id="btn-spinner" class="spinner-border spinner-border-sm ms-2 d-none" role="status" aria-hidden="true"></span>
@@ -269,10 +284,92 @@
 
                             <p class="text-center mt-3 text-muted small">
                                 Already have an account? <a href="/signin">Sign In</a> |
-                                <a href="/" class="ms-2">Back to Home</a>
+                                <a href="/contact" class="ms-1">Customer Care</a> |
+                                <a href="/" class="ms-1">Back to Home</a>
                             </p>
                         </form>
                     </div>
+                </div>
+
+                <!-- Right Column: Live Jurisdiction Intelligence & Onboarding Security Architecture -->
+                <div class="col-lg-5">
+                    <div class="bg-white rounded p-4 border shadow-sm mb-4">
+                        <div class="d-flex justify-content-between align-items-center border-bottom pb-2 mb-3">
+                            <h5 class="fw-bold mb-0"><i class="fas fa-globe-americas text-primary me-2"></i>Regional Banking Profile</h5>
+                            <span class="badge bg-primary" id="intelCountryBadge">US &bull; USD</span>
+                        </div>
+                        <p class="small text-muted mb-3">Finanza operates as a US-headquartered global digital bank. Permitted payment rails, limits, SCA thresholds, and data residency adjust dynamically to your country of residence.</p>
+                        <div class="d-flex flex-column gap-2 small">
+                            <div class="d-flex justify-content-between py-1 border-bottom"><span class="text-muted">Base Account Currency</span><strong id="intelCurrency">USD ($)</strong></div>
+                            <div class="d-flex justify-content-between py-1 border-bottom"><span class="text-muted">Available Payment Rails</span><strong id="intelRails" class="text-end">ACH, Fedwire, FedNow, RTP, FX</strong></div>
+                            <div class="d-flex justify-content-between py-1 border-bottom"><span class="text-muted">Daily Outbound Limit</span><strong id="intelDailyLimit">$50,000.00</strong></div>
+                            <div class="d-flex justify-content-between py-1 border-bottom"><span class="text-muted">Step-Up SCA Threshold</span><strong id="intelSca">$2,500.00</strong></div>
+                            <div class="d-flex justify-content-between py-1 border-bottom"><span class="text-muted">Data Residency Zone</span><strong id="intelResidency">US-EAST (GLBA / FDIC)</strong></div>
+                            <div class="d-flex justify-content-between pt-1"><span class="text-muted">Regulatory Oversight</span><strong id="intelRegs" class="text-end">BSA/AML, OFAC, Reg E, NACHA</strong></div>
+                        </div>
+                    </div>
+
+                    <div class="bg-light rounded p-4 border shadow-sm mb-4">
+                        <h5 class="fw-bold mb-3"><i class="fas fa-list-check text-primary me-2"></i>3-Step Onboarding Roadmap</h5>
+                        <div class="d-flex flex-column gap-3 small">
+                            <div class="d-flex gap-3">
+                                <span class="badge rounded-circle bg-primary d-flex align-items-center justify-content-center" style="width:28px;height:28px;flex-shrink:0;">1</span>
+                                <div><strong>Account &amp; Transfer PIN Setup</strong><div class="text-muted">Immutable account number bound across Checking, Savings, Business, and Multi-Currency ledgers.</div></div>
+                            </div>
+                            <div class="d-flex gap-3">
+                                <span class="badge rounded-circle bg-primary d-flex align-items-center justify-content-center" style="width:28px;height:28px;flex-shrink:0;">2</span>
+                                <div><strong>6-Digit Email OTP Verification</strong><div class="text-muted">Instant ownership challenge with replay protection and resend throttling.</div></div>
+                            </div>
+                            <div class="d-flex gap-3">
+                                <span class="badge rounded-circle bg-primary d-flex align-items-center justify-content-center" style="width:28px;height:28px;flex-shrink:0;">3</span>
+                                <div><strong>CIP / KYC &amp; WebAuthn Biometrics</strong><div class="text-muted">Upload government ID for full global transfer &amp; card unlocking, and enroll TouchID/FaceID passkeys.</div></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bg-white rounded p-4 border shadow-sm">
+                        <h6 class="fw-bold mb-2"><i class="fas fa-shield-alt text-success me-2"></i>Defense-in-Depth Security</h6>
+                        <ul class="small text-muted mb-0 ps-3 d-flex flex-column gap-1">
+                            <li>Argon2id credential &amp; Transfer PIN hashing</li>
+                            <li>AES-256-GCM encrypted MFA &amp; vault storage</li>
+                            <li>HMAC hash-chained audit logs &amp; OFAC screening</li>
+                            <li>Four-eyes institutional treasury controls (&gt;$500)</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Footer Start -->
+    <div class="container-fluid bg-dark text-light footer mt-5 py-5 wow fadeIn" data-wow-delay="0.1s">
+        <div class="container py-5">
+            <div class="row g-5">
+                <div class="col-lg-3 col-md-6">
+                    <h4 class="text-white mb-4">Our Office</h4>
+                    <p class="mb-2"><i class="fa fa-map-marker-alt me-3"></i>123 Main Street, New York, NY 10001</p>
+                    <p class="mb-2"><i class="fa fa-phone-alt me-3"></i>+1 (212) 555-1234</p>
+                    <p class="mb-2"><i class="fa fa-envelope me-3"></i>contact@finanza.com</p>
+                </div>
+                <div class="col-lg-3 col-md-6">
+                    <h4 class="text-white mb-4">Services</h4>
+                    <a class="btn btn-link" href="/personal">Personal Banking</a>
+                    <a class="btn btn-link" href="/corporate">Corporate Treasury</a>
+                    <a class="btn btn-link" href="/cards">Cards &amp; Credit</a>
+                    <a class="btn btn-link" href="/loans">Business &amp; Personal Loans</a>
+                    <a class="btn btn-link" href="/investments">Investments</a>
+                </div>
+                <div class="col-lg-3 col-md-6">
+                    <h4 class="text-white mb-4">Quick Links</h4>
+                    <a class="btn btn-link" href="/about">About Us</a>
+                    <a class="btn btn-link" href="/contact">Customer Care &amp; Complaints</a>
+                    <a class="btn btn-link" href="/terms">Terms of Service</a>
+                    <a class="btn btn-link" href="/privacy">Privacy Policy</a>
+                    <a class="btn btn-link" href="/signin">Sign In</a>
+                </div>
+                <div class="col-lg-3 col-md-6">
+                    <h4 class="text-white mb-4">Security Standard</h4>
+                    <p class="small">Protected by Argon2id hashing, TLS 1.3 transport, email OTP verification, and CIP/OFAC compliance.</p>
                 </div>
             </div>
         </div>
@@ -507,15 +604,27 @@
         }
 
         function updateButtonState() {
-            const ok = signupsEnabled &&
-                isFullNameValid(document.getElementById('full_name').value) &&
-                VALIDATION_RULES.email.test(document.getElementById('email').value.trim()) &&
-                isPasswordValid(document.getElementById('password').value) &&
-                document.getElementById('password').value === document.getElementById('confirm-password').value &&
-                validateTransferPinOptional() &&
-                document.getElementById('terms-check').checked &&
-                document.getElementById('data-check').checked;
-            document.getElementById('signUpBtn').disabled = !ok;
+            const signUpBtn = document.getElementById('signUpBtn');
+            if (signUpBtn) signUpBtn.disabled = !signupsEnabled;
+        }
+
+        async function checkAndLockIfLoggedIn() {
+            try {
+                const adminResp = await withTimeout(fetch('/user/admin/user-info', { credentials: 'include' }), 4000);
+                if (adminResp.ok) {
+                    const d = await adminResp.json().catch(() => ({}));
+                    if (d && d.user && d.user.is_admin) {
+                        window.location.replace('/user/admin/dashboard');
+                        return;
+                    }
+                }
+            } catch (_) {}
+            try {
+                const profResp = await withTimeout(fetch('/api/user/profile', { credentials: 'include' }), 4000);
+                if (profResp.ok) {
+                    window.location.replace('/user/dashboard');
+                }
+            } catch (_) {}
         }
 
         document.getElementById('full_name').addEventListener('input', () => {
@@ -583,10 +692,43 @@
             } catch (_) {}
         }
 
+        const INTEL_PROFILES = {
+            US: { badge: 'US • USD', cur: 'USD ($)', rails: 'ACH, Fedwire, FedNow, RTP, FX', daily: '$50,000.00', sca: '$2,500.00', res: 'US-EAST (GLBA)', regs: 'BSA/AML, OFAC, Reg E, NACHA' },
+            GB: { badge: 'UK • GBP', cur: 'GBP (£)', rails: 'Faster Payments, Wire, FX', daily: '$35,000.00 eq.', sca: '$1,000.00', res: 'UK-LON (UK-GDPR)', regs: 'FCA, PSR, UK-GDPR' },
+            CA: { badge: 'CA • CAD', cur: 'CAD (C$)', rails: 'EFT, Wire, FX', daily: '$35,000.00 eq.', sca: '$2,000.00', res: 'NA-CA (PIPEDA)', regs: 'FINTRAC, PIPEDA' },
+            EEA: { badge: 'EEA • EUR', cur: 'EUR (€)', rails: 'SEPA, SWIFT Wire, FX', daily: '$35,000.00 eq.', sca: '$1,000.00 (PSD2)', res: 'EU-WEST (GDPR)', regs: 'PSD2 SCA, GDPR, AMLD6' },
+            CH: { badge: 'CH • CHF', cur: 'CHF (Fr)', rails: 'SIC, SWIFT Wire, FX', daily: '$35,000.00 eq.', sca: '$1,000.00', res: 'EU-CH (FADP)', regs: 'FINMA, FADP' },
+            SG: { badge: 'SG • SGD', cur: 'SGD (S$)', rails: 'FAST, SWIFT Wire, FX', daily: '$35,000.00 eq.', sca: '$1,500.00', res: 'APAC-SG (PDPA)', regs: 'MAS, PDPA' },
+            AU: { badge: 'AU • AUD', cur: 'AUD (A$)', rails: 'NPP, SWIFT Wire, FX', daily: '$35,000.00 eq.', sca: '$1,500.00', res: 'APAC-AU', regs: 'AUSTRAC, APRA' },
+            JP: { badge: 'JP • JPY', cur: 'JPY (¥)', rails: 'Zengin, SWIFT Wire, FX', daily: '$35,000.00 eq.', sca: '$1,500.00', res: 'APAC-JP (APPI)', regs: 'FSA, APPI' },
+            BR: { badge: 'BR • BRL', cur: 'BRL (R$)', rails: 'PIX, SWIFT Wire, FX', daily: '$15,000.00 eq.', sca: '$1,000.00', res: 'LATAM-BR (LGPD)', regs: 'BCB, LGPD' },
+            NG: { badge: 'NG • NGN', cur: 'NGN (₦)', rails: 'NIP Instant, SWIFT Wire, FX', daily: '$15,000.00 eq.', sca: '$500.00', res: 'AF-NG (NDPR)', regs: 'CBN, NDPR, NFIU' },
+            INTL: { badge: 'INTL • USD', cur: 'USD ($)', rails: 'SWIFT Wire, Internal, FX', daily: '$10,000.00 eq.', sca: '$500.00', res: 'US-EAST / Global', regs: 'OFAC, Enhanced CIP/EDD' }
+        };
+        const EEA_CODES = new Set(['DE','FR','NL','ES','IT','IE','BE','AT','PT','SE','NO']);
+
+        function updateJurisdictionPanel() {
+            const sel = document.getElementById('country');
+            if (!sel) return;
+            const code = sel.value || 'US';
+            const p = INTEL_PROFILES[code] || (EEA_CODES.has(code) ? INTEL_PROFILES.EEA : INTEL_PROFILES.INTL);
+            document.getElementById('intelCountryBadge').textContent = code + ' • ' + (sel.options[sel.selectedIndex].getAttribute('data-currency') || 'USD');
+            document.getElementById('intelCurrency').textContent = p.cur;
+            document.getElementById('intelRails').textContent = p.rails;
+            document.getElementById('intelDailyLimit').textContent = p.daily;
+            document.getElementById('intelSca').textContent = p.sca;
+            document.getElementById('intelResidency').textContent = p.res;
+            document.getElementById('intelRegs').textContent = p.regs;
+        }
+        document.getElementById('country').addEventListener('change', updateJurisdictionPanel);
+
         window.addEventListener('load', async () => {
+            updateJurisdictionPanel();
+            checkAndLockIfLoggedIn();
             await Promise.all([checkRegistrationStatus(), loadRegistrationChallenge()]);
             updateButtonState();
         });
+        window.addEventListener('pageshow', checkAndLockIfLoggedIn);
 
         document.getElementById('signUpForm').addEventListener('submit', async (event) => {
             event.preventDefault();

@@ -13,17 +13,45 @@
     <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
     <script src="/static/js/pwa-init.js" defer></script>
 </head>
-<body data-page-title="Cards Studio" data-page-subtitle="Manage virtual & physical Visa/Mastercard cards, freeze controls & spending limits">
+<body data-page-title="Cards Studio" data-page-subtitle="Manage virtual &amp; physical Visa/Mastercard cards, underwriting status, freeze controls &amp; spending limits">
 
 <div id="bank-page-content" style="display:none;">
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
         <div>
-            <h2 class="h5 fw-bold mb-1">Your Payment Cards</h2>
-            <p class="text-muted small mb-0">Instant virtual issuance, contactless Apple/Google Pay compatibility, and real-time security controls</p>
+            <h2 class="h5 fw-bold mb-1">Your Payment Cards &amp; Credit Lines</h2>
+            <p class="text-muted small mb-0">Instant virtual debit/savings issuance, revolving credit underwriting, contactless readiness &amp; security controls</p>
         </div>
         <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#issueCardModal">
-            <i class="fas fa-plus-circle me-2"></i> Issue New Card
+            <i class="fas fa-plus-circle me-2"></i> Request / Issue Card
         </button>
+    </div>
+
+    <!-- 4-KPI Portfolio Summary -->
+    <div class="row g-3 mb-4">
+        <div class="col-6 col-md-3">
+            <div class="fb-card p-3">
+                <div class="small text-muted fw-semibold">Active Cards</div>
+                <div class="fs-4 fw-extrabold text-success tabular-nums" id="kpiClientActiveCards">0</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="fb-card p-3">
+                <div class="small text-muted fw-semibold">Pending Approval</div>
+                <div class="fs-4 fw-extrabold text-warning tabular-nums" id="kpiClientPendingCards">0</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="fb-card p-3">
+                <div class="small text-muted fw-semibold">Total Credit Line</div>
+                <div class="fs-4 fw-extrabold text-primary tabular-nums" id="kpiClientCreditLine">$0.00</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="fb-card p-3">
+                <div class="small text-muted fw-semibold">Combined Daily Cap</div>
+                <div class="fs-4 fw-extrabold text-dark tabular-nums" id="kpiClientDailyCap">$0.00</div>
+            </div>
+        </div>
     </div>
 
     <!-- Cards Grid -->
@@ -33,33 +61,48 @@
         </div>
     </div>
 
+    <!-- Security & Lost/Stolen Card Protection Banner -->
+    <div class="fb-card mb-4">
+        <div class="fb-card-header">
+            <h3 class="fb-card-title"><i class="fas fa-shield-halved text-primary"></i> Card Protection &amp; Zero-Liability Safeguards</h3>
+            <span class="fb-badge fb-badge-info">Reg E &amp; Reg Z Protected</span>
+        </div>
+        <div class="fb-card-body">
+            <div class="row g-3 small text-muted">
+                <div class="col-md-4"><strong class="text-dark d-block mb-1">Instant Freeze &amp; Block</strong>Freeze misplaced cards in 1 click without closing recurring subscriptions, or permanently block a compromised card and alert Fraud Operations.</div>
+                <div class="col-md-4"><strong class="text-dark d-block mb-1">No Synthetic CVVs</strong>For PCI-DSS compliance, card security codes are never synthesized in browser storage. Always rely on your encrypted issuance notification or physical card back.</div>
+                <div class="col-md-4"><strong class="text-dark d-block mb-1">Underwriting &amp; Activation</strong>Debit &amp; Savings cards activate immediately upon KYC approval; Credit Cards enter underwriting review and require 1-click activation once issued.</div>
+            </div>
+        </div>
+    </div>
+
     <!-- Modal: Issue New Card -->
     <div class="modal fade" id="issueCardModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content border-0 shadow-lg" style="border-radius:16px;">
                 <div class="modal-header border-bottom px-4 py-3">
-                    <h5 class="modal-title fw-bold mb-0"><i class="fas fa-credit-card text-primary me-2"></i>Issue Instant Payment Card</h5>
+                    <h5 class="modal-title fw-bold mb-0"><i class="fas fa-credit-card text-primary me-2"></i>Issue / Request Payment Card</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
                 <form id="issueCardForm">
                     <div class="modal-body p-4">
                         <div class="mb-3">
                             <label class="form-label">Card Product Tier</label>
-                            <select class="form-select" id="newCardType" required>
-                                <option value="debit">Visa Infinite Debit Card (Linked to Primary Checking)</option>
-                                <option value="credit">Finanza World Elite Credit Card ($10,000 Revolving Limit)</option>
+                            <select class="form-select" id="newCardType" required onchange="updateIssueHint()">
+                                <option value="debit">Visa Infinite Debit Card (Linked to Active Accounts)</option>
+                                <option value="credit">Finanza World Elite Credit Card (Underwriting Review)</option>
                                 <option value="savings">Treasury Vault Card (Linked to Savings)</option>
                             </select>
                         </div>
-                        <div class="alert alert-light border small text-secondary mb-0">
-                            <i class="fas fa-shield-halved text-primary me-1"></i>
-                            Your new Luhn-validated card is issued immediately for online & contactless use. You can reveal full PAN/CVV or freeze the card at any time.
+                        <div class="alert alert-light border small text-secondary mb-0" id="issueCardHint">
+                            <i class="fas fa-bolt text-primary me-1"></i>
+                            Debit &amp; Savings cards are Luhn-issued and activated immediately for online &amp; contactless use.
                         </div>
                     </div>
                     <div class="modal-footer border-top px-4 py-3">
                         <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
                         <button type="submit" class="btn btn-primary" id="issueCardSubmitBtn">
-                            <i class="fas fa-bolt me-1"></i> Issue Card Now
+                            <i class="fas fa-bolt me-1"></i> Submit Card Request
                         </button>
                     </div>
                 </form>
@@ -101,12 +144,23 @@
 let userCards = [];
 let revealedCards = {};
 
+function escCard(val) {
+    return String(val == null ? '' : val).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function updateIssueHint() {
+    const tp = document.getElementById('newCardType').value;
+    const hint = document.getElementById('issueCardHint');
+    if (!hint) return;
+    hint.innerHTML = tp === 'credit'
+        ? '<i class="fas fa-clipboard-check text-warning me-1"></i> Credit cards undergo automated &amp; admin underwriting approval before limits are granted and you activate the card.'
+        : '<i class="fas fa-bolt text-primary me-1"></i> Debit &amp; Savings cards are Luhn-issued and activated immediately for online &amp; contactless use.';
+}
+
 function formatCardPan(num, revealed) {
     const clean = String(num || '').replace(/\D/g, '');
     if (!clean) return '•••• •••• •••• ••••';
-    if (revealed) {
-        return clean.replace(/(.{4})/g, '$1 ').trim();
-    }
+    if (revealed) return clean.replace(/(.{4})/g, '$1 ').trim();
     return `•••• •••• •••• ${clean.slice(-4)}`;
 }
 
@@ -114,9 +168,17 @@ async function loadCardsStudio() {
     try {
         const res = await FinanzaShell.api('/api/user/cards');
         userCards = Array.isArray(res) ? res : [];
+        const activeCount = userCards.filter(c => (c.status||'').toLowerCase() === 'active').length;
+        const pendingCount = userCards.filter(c => ['pending_approval','requested','issued'].includes((c.status||'').toLowerCase())).length;
+        const totalCredit = userCards.reduce((s, c) => s + ((c.card_type||'').toLowerCase() === 'credit' ? Number(c.credit_limit || 0) : 0), 0);
+        const totalDaily = userCards.filter(c => (c.status||'').toLowerCase() === 'active').reduce((s, c) => s + Number(c.transaction_limit || 5000), 0);
+        document.getElementById('kpiClientActiveCards').textContent = activeCount;
+        document.getElementById('kpiClientPendingCards').textContent = pendingCount;
+        document.getElementById('kpiClientCreditLine').textContent = FinanzaShell.fmt(totalCredit);
+        document.getElementById('kpiClientDailyCap').textContent = FinanzaShell.fmt(totalDaily);
         renderCardsGrid();
     } catch (err) {
-        document.getElementById('cardsStudioGrid').innerHTML = `<div class="col-12 text-center py-4 text-danger">${err.message}</div>`;
+        document.getElementById('cardsStudioGrid').innerHTML = `<div class="col-12 text-center py-4 text-danger">${escCard(err.message)}</div>`;
     }
 }
 
@@ -129,10 +191,10 @@ function renderCardsGrid() {
                     <div class="fb-kpi-icon mx-auto mb-3" style="width:56px;height:56px;background:var(--fb-primary-soft);color:var(--fb-primary);font-size:1.4rem;">
                         <i class="fas fa-credit-card"></i>
                     </div>
-                    <h4 class="fw-bold">No Active Payment Cards Yet</h4>
-                    <p class="text-muted mx-auto mb-4" style="max-width:460px;">Issue an instant virtual or physical Debit or Credit card linked directly to your Finanza account.</p>
+                    <h4 class="fw-bold">No Payment Cards Yet</h4>
+                    <p class="text-muted mx-auto mb-4" style="max-width:460px;">Issue an instant virtual Debit card or apply for a Finanza World Elite Credit Card.</p>
                     <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#issueCardModal">
-                        <i class="fas fa-plus-circle me-2"></i>Issue Your First Card
+                        <i class="fas fa-plus-circle me-2"></i>Request Your First Card
                     </button>
                 </div>
             </div>
@@ -142,40 +204,42 @@ function renderCardsGrid() {
 
     grid.innerHTML = userCards.map(c => {
         const isRev = !!revealedCards[c.id];
-        const isFrozen = (c.status || 'active').toLowerCase() === 'frozen';
+        const st = (c.status || 'active').toLowerCase();
+        const isFrozen = st === 'frozen';
+        const isPending = st === 'pending_approval' || st === 'requested';
+        const isIssued = st === 'issued';
+        const isBlockedOrClosed = st === 'blocked' || st === 'closed' || st === 'inactive';
+        const isActive = st === 'active';
         const ctype = (c.card_type || 'debit').toLowerCase();
-        const cvv = '•••';
+        const badgeClass = (isFrozen || isBlockedOrClosed) ? 'bg-danger' : ((isPending || isIssued) ? 'bg-warning text-dark' : 'bg-light text-dark');
+        const statusLabel = isPending ? `${ctype} • PENDING APPROVAL` : `${ctype} • ${st.replace(/_/g, ' ').toUpperCase()}`;
 
         return `
             <div class="col-xl-4 col-md-6">
                 <div class="fb-card h-100 d-flex flex-column justify-content-between">
                     <div class="p-3">
-                        <div class="fb-bank-card card-${ctype} ${isFrozen ? 'card-frozen' : ''}">
+                        <div class="fb-bank-card card-${escCard(ctype)} ${(isFrozen || isBlockedOrClosed) ? 'card-frozen' : ''}">
                             <div class="d-flex justify-content-between align-items-center">
                                 <div class="d-flex align-items-center gap-2">
                                     <div class="fb-card-chip"></div>
                                     <i class="fas fa-wifi text-white-50" style="transform:rotate(90deg);"></i>
                                 </div>
-                                <span class="badge ${isFrozen ? 'bg-danger' : 'bg-light text-dark'} text-uppercase">
-                                    ${isFrozen ? 'FROZEN' : ctype + ' • ACTIVE'}
-                                </span>
+                                <span class="badge ${badgeClass} text-uppercase">${escCard(statusLabel)}</span>
                             </div>
-
-                            <div class="fb-card-number">${formatCardPan(c.card_number, isRev)}</div>
-
+                            <div class="fb-card-number">${formatCardPan(c.card_number, isRev && !isPending)}</div>
                             <div class="d-flex justify-content-between align-items-end small">
                                 <div>
                                     <div class="text-white-50" style="font-size:0.65rem;">CARDHOLDER</div>
-                                    <div class="fw-semibold text-uppercase">${c.card_holder_name || 'FINANZA CLIENT'}</div>
+                                    <div class="fw-semibold text-uppercase">${escCard(c.card_holder_name || 'FINANZA CLIENT')}</div>
                                 </div>
                                 <div class="d-flex gap-3 text-end">
                                     <div>
                                         <div class="text-white-50" style="font-size:0.65rem;">EXP</div>
-                                        <div class="font-mono fw-semibold">${c.expiry_date || '12/28'}</div>
+                                        <div class="font-mono fw-semibold">${escCard(c.expiry_date || '12/28')}</div>
                                     </div>
                                     <div>
                                         <div class="text-white-50" style="font-size:0.65rem;">CVV</div>
-                                        <div class="font-mono fw-semibold">${cvv}</div>
+                                        <div class="font-mono fw-semibold">&bull;&bull;&bull;</div>
                                     </div>
                                 </div>
                             </div>
@@ -184,8 +248,8 @@ function renderCardsGrid() {
 
                     <div class="px-4 pb-4 pt-2">
                         <div class="d-flex justify-content-between small py-2 border-bottom">
-                            <span class="text-muted">${ctype === 'credit' ? 'Revolving Credit Limit' : 'Linked Balance'}</span>
-                            <span class="fw-bold tabular-nums">${FinanzaShell.fmt(ctype === 'credit' ? (c.credit_limit || 10000) : (FinanzaShell.state.totalBalance || c.balance || 0))}</span>
+                            <span class="text-muted">${ctype === 'credit' ? 'Revolving Credit Limit' : 'Linked Account Liquidity'}</span>
+                            <span class="fw-bold tabular-nums">${FinanzaShell.fmt(ctype === 'credit' ? (c.credit_limit || 0) : (FinanzaShell.state.totalBalance || c.balance || 0))}</span>
                         </div>
                         <div class="d-flex justify-content-between small py-2 border-bottom mb-3">
                             <span class="text-muted">Daily Spending Limit</span>
@@ -193,18 +257,31 @@ function renderCardsGrid() {
                         </div>
 
                         <div class="d-flex flex-wrap gap-2">
-                            <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" onclick="toggleRevealCard(${c.id})">
-                                <i class="far ${isRev ? 'fa-eye-slash' : 'fa-eye'} me-1"></i>${isRev ? 'Hide PAN' : 'Reveal PAN'}
-                            </button>
-                            <button type="button" class="btn btn-sm btn-outline-primary" onclick="FinanzaShell.copyText('${c.card_number}', 'Card Number')">
-                                <i class="far fa-copy"></i>
-                            </button>
-                            <button type="button" class="btn btn-sm ${isFrozen ? 'btn-success' : 'btn-outline-danger'}" onclick="toggleCardFreeze(${c.id}, '${isFrozen ? 'active' : 'frozen'}')">
-                                <i class="fas ${isFrozen ? 'fa-unlock' : 'fa-snowflake'} me-1"></i>${isFrozen ? 'Unfreeze' : 'Freeze'}
-                            </button>
-                            <button type="button" class="btn btn-sm btn-light border" onclick="openLimitModal(${c.id}, ${Number(c.transaction_limit || 5000)})" title="Edit Daily Limit">
-                                <i class="fas fa-sliders"></i>
-                            </button>
+                            ${isIssued ? `
+                                <button type="button" class="btn btn-sm btn-success flex-fill" onclick="activateIssuedCard(${c.id})">
+                                    <i class="fas fa-check-circle me-1"></i>Activate Card
+                                </button>
+                            ` : isPending ? `
+                                <span class="text-muted small"><i class="fas fa-hourglass-half me-1"></i>Awaiting underwriting &amp; admin approval</span>
+                            ` : isBlockedOrClosed ? `
+                                <span class="text-danger small"><i class="fas fa-ban me-1"></i>Card ${escCard(st)} &mdash; <a href="/user/contact">Contact Care</a></span>
+                            ` : `
+                                <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" onclick="toggleRevealCard(${c.id})">
+                                    <i class="far ${isRev ? 'fa-eye-slash' : 'fa-eye'} me-1"></i>${isRev ? 'Hide PAN' : 'Reveal PAN'}
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-primary" onclick="FinanzaShell.copyText('${escCard(c.card_number)}', 'Card Number')">
+                                    <i class="far fa-copy"></i>
+                                </button>
+                                <button type="button" class="btn btn-sm ${isFrozen ? 'btn-success' : 'btn-outline-danger'}" onclick="toggleCardFreeze(${c.id}, '${isFrozen ? 'active' : 'frozen'}')">
+                                    <i class="fas ${isFrozen ? 'fa-unlock' : 'fa-snowflake'} me-1"></i>${isFrozen ? 'Unfreeze' : 'Freeze'}
+                                </button>
+                                ${isActive ? `<button type="button" class="btn btn-sm btn-light border" onclick="openLimitModal(${c.id}, ${Number(c.transaction_limit || 5000)})" title="Edit Daily Limit">
+                                    <i class="fas fa-sliders"></i>
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-danger" onclick="reportLostCard(${c.id}, '${escCard(String(c.card_number||'').slice(-4))}')" title="Report Lost / Stolen">
+                                    <i class="fas fa-shield-exclamation"></i> Report Lost
+                                </button>` : ''}
+                            `}
                         </div>
                     </div>
                 </div>
@@ -218,6 +295,16 @@ function toggleRevealCard(id) {
     renderCardsGrid();
 }
 
+async function activateIssuedCard(cardId) {
+    try {
+        await FinanzaShell.api(`/api/v1/cards/activate/${cardId}`, { method: 'POST', body: {} });
+        FinanzaShell.toast('Card activated and ready to use!', 'success');
+        await loadCardsStudio();
+    } catch (err) {
+        FinanzaShell.toast(err.message, 'error');
+    }
+}
+
 async function toggleCardFreeze(cardId, targetStatus) {
     try {
         const res = await FinanzaShell.api(`/api/user/cards/${cardId}/status`, {
@@ -225,6 +312,26 @@ async function toggleCardFreeze(cardId, targetStatus) {
             body: { status: targetStatus }
         });
         FinanzaShell.toast(res.message, 'info');
+        await loadCardsStudio();
+    } catch (err) {
+        FinanzaShell.toast(err.message, 'error');
+    }
+}
+
+async function reportLostCard(cardId, last4) {
+    if (!confirm(`Permanently block card ending in ${last4} as lost/stolen and alert Fraud Operations?`)) return;
+    try {
+        await FinanzaShell.api(`/api/user/cards/${cardId}/status`, { method: 'PUT', body: { status: 'blocked' } });
+        await FinanzaShell.api('/api/user/support-tickets', {
+            method: 'POST',
+            body: {
+                subject: `Lost / Compromised Card Blocked (**** ${last4})`,
+                category: 'fraud_security',
+                priority: 'urgent',
+                message: `Customer reported card #${cardId} ending in ${last4} lost or compromised and requested permanent block and replacement review.`
+            }
+        }).catch(() => null);
+        FinanzaShell.toast(`Card **** ${last4} permanently blocked and Fraud Desk notified.`, 'warning');
         await loadCardsStudio();
     } catch (err) {
         FinanzaShell.toast(err.message, 'error');
@@ -259,14 +366,19 @@ document.getElementById('issueCardForm').addEventListener('submit', async (e) =>
     const btn = document.getElementById('issueCardSubmitBtn');
     const orig = btn.innerHTML;
     btn.disabled = true;
-    btn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Issuing...';
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Processing...';
     try {
         const card_type = document.getElementById('newCardType').value;
-        await FinanzaShell.api('/api/user/cards', {
+        const created = await FinanzaShell.api('/api/user/cards', {
             method: 'POST',
             body: { card_type }
         });
-        FinanzaShell.toast(`New ${card_type.toUpperCase()} card issued!`, 'success');
+        FinanzaShell.toast(
+            created && created.status === 'pending_approval'
+                ? 'Credit card application submitted for underwriting & admin approval.'
+                : `New ${card_type.toUpperCase()} card issued!`,
+            created && created.status === 'pending_approval' ? 'info' : 'success'
+        );
         bootstrap.Modal.getInstance(document.getElementById('issueCardModal')).hide();
         await loadCardsStudio();
     } catch (err) {

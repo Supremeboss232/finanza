@@ -155,7 +155,9 @@
                             <select class="form-select" id="newSubAccType" required>
                                 <option value="savings">High-Yield Savings Account (3.50% APY)</option>
                                 <option value="checking">Secondary Personal Checking</option>
-                                <option value="business_checking">Commercial / Treasury Checking</option>
+                                <option value="business">Commercial / Business Treasury</option>
+                                <option value="investment">Brokerage / Investment Account</option>
+                                <option value="money_market">Money Market Reserve Account</option>
                                 <option value="multi_currency">Multi-Currency FX Settlement Account</option>
                             </select>
                         </div>
@@ -222,7 +224,12 @@ async function loadAccountsPage() {
         if (!accounts.length) {
             grid.innerHTML = `<div class="col-12 text-center py-4 text-muted">No accounts available.</div>`;
         } else {
-            grid.innerHTML = accounts.map((acc, idx) => `
+            grid.innerHTML = accounts.map((acc, idx) => {
+                const st = String(acc.status || 'active').toLowerCase();
+                const badgeCls = st === 'frozen' ? 'fb-badge-danger' : (st === 'closed' ? 'fb-badge-warning' : 'fb-badge-success');
+                const badgeIcon = st === 'frozen' ? 'fa-snowflake' : (st === 'closed' ? 'fa-ban' : 'fa-circle-check');
+                const isActive = st === 'active';
+                return `
                 <div class="col-lg-6">
                     <div class="fb-card fb-card-hover h-100">
                         <div class="fb-card-body d-flex flex-column justify-content-between">
@@ -233,7 +240,7 @@ async function loadAccountsPage() {
                                         <h4 class="fw-extrabold tabular-nums mb-0">${FinanzaShell.fmt(acc.balance, acc.currency || 'USD')}</h4>
                                         <small class="text-muted">Available Ledger Balance (${acc.currency || 'USD'})</small>
                                     </div>
-                                    <span class="fb-badge fb-badge-success"><i class="fas fa-circle-check"></i> ${acc.status || 'Active'}</span>
+                                    <span class="fb-badge ${badgeCls} text-uppercase"><i class="fas ${badgeIcon}"></i> ${st}</span>
                                 </div>
                             </div>
                             <div class="p-3 rounded-3 bg-light border mt-2">
@@ -250,17 +257,19 @@ async function loadAccountsPage() {
                                 </div>
                             </div>
                             <div class="d-flex gap-2 mt-3 no-print">
-                                <button type="button" class="btn btn-sm btn-emerald" onclick="FinanzaShell.openAddMoneyModal('gateway')">
-                                    <i class="fas fa-plus me-1"></i>Add Funds
-                                </button>
-                                <a href="/user/transfers" class="btn btn-sm btn-outline-primary">
-                                    <i class="fas fa-paper-plane me-1"></i>Transfer
-                                </a>
+                                ${isActive ? `
+                                    <button type="button" class="btn btn-sm btn-emerald" onclick="FinanzaShell.openAddMoneyModal('gateway')">
+                                        <i class="fas fa-plus me-1"></i>Add Funds
+                                    </button>
+                                    <a href="/user/transfers" class="btn btn-sm btn-outline-primary">
+                                        <i class="fas fa-paper-plane me-1"></i>Transfer
+                                    </a>
+                                ` : `<span class="text-muted small"><i class="fas fa-lock me-1"></i>Account is ${st}. Contact Customer Care if assistance is needed.</span>`}
                             </div>
                         </div>
                     </div>
                 </div>
-            `).join('');
+            `; }).join('');
         }
 
         renderStatementRows();

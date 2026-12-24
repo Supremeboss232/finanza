@@ -286,7 +286,13 @@ class Settings(BaseSettings):
                 self.DATABASE_URL = self.DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
 
         if self.DATABASE_URL and not self.ALEMBIC_DATABASE_URL:
-            self.ALEMBIC_DATABASE_URL = self.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://", 1).replace("?ssl=disable", "")
+            from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+            _sync_url = self.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://", 1)
+            _parts = urlsplit(_sync_url)
+            if _parts.query:
+                _qs = [(k, v) for k, v in parse_qsl(_parts.query) if k not in ("pgbouncer", "connection_limit", "pool_timeout", "ssl")]
+                _sync_url = urlunsplit((_parts.scheme, _parts.netloc, _parts.path, urlencode(_qs), _parts.fragment))
+            self.ALEMBIC_DATABASE_URL = _sync_url
 
         self._validate_security_settings()
         return self

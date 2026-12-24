@@ -242,6 +242,93 @@ async def admin_all_tickets(
     return res.scalars().all()
 
 
+@router.get("/admin/metrics")
+async def admin_support_metrics(
+    db_session: SessionDep = None,
+    current_user: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("support:manage")),
+):
+    """Return Customer Care queue metrics, SLA breaches (>24h open), and breakdowns."""
+    res = await db_session.execute(select(DBSupportTicket))
+    all_tickets = res.scalars().all()
+    now = datetime.utcnow()
+    by_status = {}
+    by_category = {}
+    by_priority = {}
+    sla_breached = 0
+    for t in all_tickets:
+        st = (t.status or "open").lower()
+        cat = (t.category or "general").lower()
+        pr = (t.priority or "normal").lower()
+        by_status[st] = by_status.get(st, 0) + 1
+        by_category[cat] = by_category.get(cat, 0) + 1
+        by_priority[pr] = by_priority.get(pr, 0) + 1
+        if st in ("open", "in_progress", "escalated") and t.created_at:
+            ct = t.created_at.replace(tzinfo=None) if getattr(t.created_at, "tzinfo", None) else t.created_at
+            if (now - ct).total_seconds() > 86400:
+                sla_breached += 1
+    return {
+        "success": True,
+        "total": len(all_tickets),
+        "open": by_status.get("open", 0) + by_status.get("in_progress", 0),
+        "escalated": by_status.get("escalated", 0),
+        "resolved": by_status.get("resolved", 0) + by_status.get("closed", 0),
+        "sla_breached": sla_breached,
+        "by_status": by_status,
+        "by_category": by_category,
+        "by_priority": by_priority,
+    }
+
+
+@router.post("/admin/bulk-update")
+async def admin_bulk_update_tickets(
+    payload: dict = Body(...),
+    db_session: SessionDep = None,
+    current_user: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("support:manage")),
+):
+    """Bulk update status/priority across selected tickets."""
+    ticket_ids = payload.get("ticket_ids") or []
+    new_status = (payload.get("status") or "").strip().lower() or None
+    new_priority = (payload.get("priority") or "").strip().lower() or None
+    if new_status and new_status not in ALLOWED_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Invalid status '{new_status}'.")
+    if new_priority and new_priority not in ALLOWED_PRIORITIES:
+        raise HTTPException(status_code=400, detail=f"Invalid priority '{new_priority}'.")
+    if not isinstance(ticket_ids, list) or not ticket_ids:
+        raise HTTPException(status_code=400, detail="ticket_ids must be a non-empty list")
+
+    updated = 0
+    for raw_id in ticket_ids[:100]:
+        try:
+            tid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        ticket = await get_support_ticket(db_session, tid)
+        if not ticket:
+            continue
+        if new_status:
+            ticket.status = new_status
+            if new_status in ("resolved", "closed") and not ticket.resolved_at:
+                ticket.resolved_at = datetime.utcnow()
+        if new_priority:
+            ticket.priority = new_priority
+        ticket.assigned_to = current_user.id
+        ticket.updated_at = datetime.utcnow()
+        db_session.add(ticket)
+        if ticket.user_id and new_status:
+            db_session.add(DBNotification(
+                user_id=ticket.user_id,
+                title=f"Ticket {ticket.ticket_number} Updated",
+                message=f"Status updated to '{ticket.status}' by Customer Care.",
+                notification_type="alert",
+                is_read=False,
+            ))
+        updated += 1
+    await db_session.commit()
+    return {"success": True, "updated": updated}
+
+
 @router.get("/{ticket_id}", response_model=SupportTicket)
 async def get_ticket(
     ticket_id: int,

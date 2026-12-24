@@ -112,13 +112,15 @@ class CardProcessingService:
             if not card:
                 return {"success": False, "error": "Card not found"}
 
-            if card.status != "requested":
+            if card.status not in ("requested", "pending_approval"):
                 return {"success": False, "error": f"Cannot approve card in status {card.status}"}
 
             admin = await db.get(User, admin_id)
             if not admin or not admin.is_admin:
                 return {"success": False, "error": "Admin verification failed"}
 
+            if (card.card_type or "").lower() == "credit" and Decimal(str(card.credit_limit or 0)) <= 0:
+                card.credit_limit = Decimal("5000.00")
             card.status = "issued"
             db.add(card)
 

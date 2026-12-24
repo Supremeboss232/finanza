@@ -13,13 +13,21 @@
     <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
     <script src="/static/js/pwa-init.js" defer></script>
 </head>
-<body data-page-title="24/7 Private Concierge &amp; Complaints" data-page-subtitle="Priority client desk, formal complaint escalation &amp; transaction disputes">
+<body data-page-title="24/7 Private Concierge &amp; Complaints" data-page-subtitle="Priority client desk, Reg E transaction disputes, formal complaint escalation &amp; SLA tracking">
 
 <div id="bank-page-content" style="display:none;">
+    <!-- Top SLA & Ticket Metrics -->
+    <div class="row g-3 mb-4">
+        <div class="col-6 col-md-3"><div class="fb-card p-3"><div class="small text-muted fw-semibold">Active Cases</div><div class="fs-4 fw-extrabold text-primary tabular-nums" id="kpiSupportActive">0</div></div></div>
+        <div class="col-6 col-md-3"><div class="fb-card p-3"><div class="small text-muted fw-semibold">Complaints / Disputes</div><div class="fs-4 fw-extrabold text-danger tabular-nums" id="kpiSupportComplaints">0</div></div></div>
+        <div class="col-6 col-md-3"><div class="fb-card p-3"><div class="small text-muted fw-semibold">Resolved Cases</div><div class="fs-4 fw-extrabold text-success tabular-nums" id="kpiSupportResolved">0</div></div></div>
+        <div class="col-6 col-md-3"><div class="fb-card p-3"><div class="small text-muted fw-semibold">Priority Response SLA</div><div class="fs-5 fw-extrabold text-dark">&lt; 2h &bull; 24/7</div></div></div>
+    </div>
+
     <div class="row g-4">
         <!-- Submit Support / Formal Complaint / Dispute Ticket -->
         <div class="col-lg-5">
-            <div class="fb-card">
+            <div class="fb-card mb-4">
                 <div class="fb-card-header">
                     <h2 class="fb-card-title"><i class="fas fa-headset text-primary"></i> Open Support Ticket or Complaint</h2>
                     <span class="fb-badge fb-badge-success">24/7 Private Desk</span>
@@ -54,8 +62,11 @@
                             </div>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">Related Transaction Reference (Optional)</label>
-                            <input type="text" class="form-control font-mono" id="tktRef" placeholder="TRF-XXXXXXXX" maxlength="100">
+                            <label class="form-label">Attach Recent Transaction (1-Click Dispute)</label>
+                            <select class="form-select form-select-sm mb-2" id="tktRecentTxnSelect" onchange="attachRecentTxn(this.value)">
+                                <option value="">— Optional: pick a recent ledger transaction —</option>
+                            </select>
+                            <input type="text" class="form-control font-mono" id="tktRef" placeholder="Or type Reference # (e.g. TRF-XXXXXXXX)" maxlength="100">
                         </div>
                         <div class="mb-3">
                             <label class="form-label">Detailed Message / Complaint Narrative</label>
@@ -65,6 +76,27 @@
                             <i class="fas fa-paper-plane me-2"></i> Submit Support / Complaint Ticket
                         </button>
                     </form>
+                </div>
+            </div>
+
+            <!-- Regulatory Protections FAQ Accordion -->
+            <div class="fb-card">
+                <div class="fb-card-header"><h3 class="fb-card-title"><i class="fas fa-scale-balanced text-primary"></i> Client Protections &amp; Escalation SLAs</h3></div>
+                <div class="fb-card-body p-0">
+                    <div class="accordion accordion-flush" id="supportFaqAcc">
+                        <div class="accordion-item">
+                            <h2 class="accordion-header"><button class="accordion-button collapsed small fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq1">Regulation E Unauthorized Transfer &amp; Dispute Timeline</button></h2>
+                            <div id="faq1" class="accordion-collapse collapse" data-bs-parent="#supportFaqAcc"><div class="accordion-body small text-muted">Report suspected unauthorized electronic transfers promptly. Compliance investigates within 10 business days (provisional credit review applies where eligible).</div></div>
+                        </div>
+                        <div class="accordion-item">
+                            <h2 class="accordion-header"><button class="accordion-button collapsed small fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq2">Formal Complaint &amp; Ombudsman Immutability</button></h2>
+                            <div id="faq2" class="accordion-collapse collapse" data-bs-parent="#supportFaqAcc"><div class="accordion-body small text-muted">All formal complaints are retained immutably for regulatory inspection, automatically escalated to High/Urgent priority, and tracked under 24-hour specialist SLA.</div></div>
+                        </div>
+                        <div class="accordion-item">
+                            <h2 class="accordion-header"><button class="accordion-button collapsed small fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq3">Fedwire / SWIFT Recall &amp; Trace Requests</button></h2>
+                            <div id="faq3" class="accordion-collapse collapse" data-bs-parent="#supportFaqAcc"><div class="accordion-body small text-muted">Attach your wire reference above and select "Wires &amp; Settlement Desk" for an immediate IMAD/OMAD or UETR trace request.</div></div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -133,12 +165,12 @@
             <div class="modal-body">
                 <div class="d-flex flex-wrap gap-2 mb-3 small" id="detailMetaBadges"></div>
                 <div class="mb-3">
-                    <div class="small text-muted fw-semibold mb-1">Your Submission</div>
-                    <div class="p-3 bg-light rounded border small" id="detailMessageBody" style="white-space:pre-wrap;"></div>
+                    <div class="small text-muted fw-semibold mb-1">Your Submission &amp; Follow-Ups</div>
+                    <div class="p-3 bg-light rounded border small" id="detailMessageBody" style="white-space:pre-wrap;max-height:220px;overflow-y:auto;"></div>
                 </div>
                 <div class="mb-3" id="detailAdminRespWrap">
                     <div class="small text-muted fw-semibold mb-1">Customer Care / Compliance Response</div>
-                    <div class="p-3 bg-white rounded border border-primary-subtle small" id="detailAdminResponse" style="white-space:pre-wrap;"></div>
+                    <div class="p-3 bg-white rounded border border-primary-subtle small" id="detailAdminResponse" style="white-space:pre-wrap;max-height:220px;overflow-y:auto;"></div>
                 </div>
                 <form id="ticketReplyForm">
                     <input type="hidden" id="replyTicketDbId">
@@ -163,6 +195,13 @@ function esc(val) {
     return String(val == null ? '' : val).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function attachRecentTxn(val) {
+    if (!val) return;
+    document.getElementById('tktRef').value = val;
+    const subj = document.getElementById('tktSubject');
+    if (!subj.value.trim()) subj.value = `Inquiry regarding transaction ${val}`;
+}
+
 function setTicketFilter(filter, btn) {
     currentFilter = filter;
     btn.closest('.btn-group').querySelectorAll('button').forEach(b => b.classList.remove('active'));
@@ -183,7 +222,7 @@ function renderTickets() {
         tbody.innerHTML = '<tr><td colspan="5" class="text-center py-4 text-muted small">No tickets match this filter.</td></tr>';
         return;
     }
-    tbody.innerHTML = filtered.map((t, idx) => {
+    tbody.innerHTML = filtered.map(t => {
         const st = String(t.status || 'open').toLowerCase();
         const badgeCls = (st === 'resolved' || st === 'closed') ? 'fb-badge-success' : (st === 'escalated' ? 'fb-badge-danger' : 'fb-badge-info');
         const hasResp = Boolean(t.admin_response);
@@ -197,9 +236,7 @@ function renderTickets() {
                 </td>
                 <td class="small">${FinanzaShell.fmtDate(t.created_at)}</td>
                 <td><span class="fb-badge ${badgeCls} text-uppercase">${esc(t.status || 'OPEN')}</span></td>
-                <td>
-                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="openTicketDetail(${origIdx})">View / Reply</button>
-                </td>
+                <td><button type="button" class="btn btn-sm btn-outline-primary" onclick="openTicketDetail(${origIdx})">View / Reply</button></td>
             </tr>
         `;
     }).join('');
@@ -225,8 +262,22 @@ function openTicketDetail(idx) {
 
 async function loadSupportPage() {
     try {
-        const list = await FinanzaShell.api('/api/user/support-tickets');
+        const [list, txns] = await Promise.all([
+            FinanzaShell.api('/api/user/support-tickets'),
+            FinanzaShell.api('/api/user/transactions?limit=25').catch(() => [])
+        ]);
         allTickets = Array.isArray(list) ? list : [];
+        document.getElementById('kpiSupportActive').textContent = allTickets.filter(t => ['open','in_progress','escalated'].includes((t.status||'').toLowerCase())).length;
+        document.getElementById('kpiSupportComplaints').textContent = allTickets.filter(t => ['complaint','transaction_dispute','fraud_security'].includes((t.category||'').toLowerCase())).length;
+        document.getElementById('kpiSupportResolved').textContent = allTickets.filter(t => ['resolved','closed'].includes((t.status||'').toLowerCase())).length;
+        const txnList = Array.isArray(txns) ? txns : (txns.transactions || []);
+        const sel = document.getElementById('tktRecentTxnSelect');
+        if (sel && txnList.length) {
+            sel.innerHTML = '<option value="">— Optional: pick a recent ledger transaction —</option>' + txnList.map(tx => {
+                const ref = tx.reference_number || ('TXN-' + tx.id);
+                return `<option value="${esc(ref)}">${esc(ref)} &bull; $${Number(tx.amount||0).toFixed(2)} (${esc(tx.transaction_type || 'transfer')})</option>`;
+            }).join('');
+        }
         renderTickets();
     } catch (err) {
         console.error('[Support] Error:', err);

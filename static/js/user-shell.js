@@ -56,16 +56,27 @@
         ready: false
     };
 
-    function getAuthHeaders(extra = {}) {
+    function readCookie(name) {
+        const match = document.cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
+        return match ? decodeURIComponent(match[1]) : '';
+    }
+
+    function getAuthHeaders(extra = {}, method = 'GET') {
         const token = localStorage.getItem('access_token') || localStorage.getItem('token');
         const headers = Object.assign({ 'Accept': 'application/json' }, extra);
         if (token) headers['Authorization'] = `Bearer ${token}`;
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method || 'GET').toUpperCase())) {
+            const csrf = readCookie('csrf_token');
+            if (csrf && !headers['X-CSRF-Token'] && !headers['x-csrf-token']) {
+                headers['X-CSRF-Token'] = csrf;
+            }
+        }
         return headers;
     }
 
     async function api(url, options = {}) {
         const opts = Object.assign({ credentials: 'include' }, options);
-        opts.headers = getAuthHeaders(options.headers || {});
+        opts.headers = getAuthHeaders(options.headers || {}, opts.method || 'GET');
         if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)) {
             opts.headers['Content-Type'] = 'application/json';
             opts.body = JSON.stringify(opts.body);

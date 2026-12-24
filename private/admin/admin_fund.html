@@ -356,7 +356,7 @@
 
         // ==================== STATE MANAGEMENT ====================
         const state = {
-            token: localStorage.getItem('token'),
+            token: null,
             adminRole: (localStorage.getItem('admin_role') || 'SUPER_ADMIN').toUpperCase(),
             currentUser: null,
             selectedFundUser: null,
@@ -366,6 +366,11 @@
             deviceId: generateDeviceId(),
             idempotencyKeys: new Set()
         };
+
+        function getAdminHeaders(extra = {}) {
+            const headers = Object.assign({ 'Accept': 'application/json' }, extra);
+            return headers;
+        }
 
         // ==================== SECURITY UTILITIES ====================
         function generateIdempotencyKey() {
@@ -451,7 +456,8 @@
         async function searchUsers(query, type) {
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/users/search?q=${encodeURIComponent(query)}&limit=${CONFIG.MAX_SEARCH_RESULTS}`, {
-                    headers: { 'Authorization': `Bearer ${state.token}` }
+                    credentials: 'include',
+                    headers: getAdminHeaders()
                 });
 
                 if (!response.ok) throw new Error('Search failed');
@@ -484,7 +490,8 @@
             sel.innerHTML = '<option value="">Loading accounts...</option>';
             try {
                 const resp = await fetch(`${CONFIG.API_BASE}/users/${userId}/accounts`, {
-                    headers: { 'Authorization': `Bearer ${state.token}` }
+                    credentials: 'include',
+                    headers: getAdminHeaders()
                 });
                 const data = await resp.json();
                 const accts = (data.accounts || []).filter(a => a.status !== 'closed');
@@ -647,11 +654,11 @@
 
                 const response = await fetch(`${CONFIG.API_BASE}/fund/transfer`, {
                     method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${state.token}`,
+                    credentials: 'include',
+                    headers: getAdminHeaders({
                         'X-Idempotency-Key': idempotencyKey,
                         'Content-Type': 'application/json'
-                    },
+                    }),
                     body: JSON.stringify(requestBody)
                 });
 
@@ -704,11 +711,11 @@
 
                 const response = await fetch(`${CONFIG.API_BASE}/fund/adjust`, {
                     method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${state.token}`,
+                    credentials: 'include',
+                    headers: getAdminHeaders({
                         'X-Idempotency-Key': idempotencyKey,
                         'Content-Type': 'application/json'
-                    },
+                    }),
                     body: JSON.stringify(requestBody)
                 });
 
@@ -738,7 +745,8 @@
         async function loadPendingApprovals() {
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/fund/approvals/pending`, {
-                    headers: { 'Authorization': `Bearer ${state.token}` }
+                    credentials: 'include',
+                    headers: getAdminHeaders()
                 });
 
                 if (!response.ok) return;
@@ -761,9 +769,9 @@
                             <div class="card-body">
                                 <div class="row">
                                     <div class="col-md-8">
-                                        <h6>${approval.operation_type === 'fund' ? 'Fund' : 'Adjust'} - <span class="text-muted">${escapeHtml(approval.user_email)}</span></h6>
-                                        <p class="mb-1"><strong>Amount:</strong> $${approval.amount.toFixed(2)}</p>
-                                        <p class="mb-1"><small>${approval.reason}</small></p>
+                                        <h6>${escapeHtml((approval.operation_type || 'fund').toUpperCase())} - <span class="text-muted">${escapeHtml(approval.user_email)}</span></h6>
+                                        <p class="mb-1"><strong>Amount:</strong> $${Number(approval.amount || 0).toFixed(2)} ${approval.account_type ? `<span class="badge bg-info text-dark text-uppercase ms-1">${escapeHtml(approval.account_type)} #${escapeHtml(approval.account_id || '')}</span>` : ''}</p>
+                                        <p class="mb-1"><small>${escapeHtml(approval.reason || '')}</small></p>
                                         <small class="text-muted">Requested by: ${escapeHtml(approval.requested_by)} • ${new Date(approval.created_at).toLocaleString()}</small>
                                     </div>
                                     <div class="col-md-4 text-end">
@@ -788,7 +796,8 @@
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/fund/approvals/${approvalId}/approve`, {
                     method: 'POST',
-                    headers: { 'Authorization': `Bearer ${state.token}` }
+                    credentials: 'include',
+                    headers: getAdminHeaders()
                 });
 
                 if (response.ok) {
@@ -808,7 +817,8 @@
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/fund/approvals/${approvalId}/reject`, {
                     method: 'POST',
-                    headers: { 'Authorization': `Bearer ${state.token}` }
+                    credentials: 'include',
+                    headers: getAdminHeaders()
                 });
 
                 if (response.ok) {
@@ -827,7 +837,8 @@
         async function refreshOperationHistory() {
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/fund/operations/history`, {
-                    headers: { 'Authorization': `Bearer ${state.token}` }
+                    credentials: 'include',
+                    headers: getAdminHeaders()
                 });
 
                 if (!response.ok) return;
@@ -893,10 +904,10 @@
             try {
                 await fetch(`${CONFIG.API_BASE}/fund/audit-log`, {
                     method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${state.token}`,
+                    credentials: 'include',
+                    headers: getAdminHeaders({
                         'Content-Type': 'application/json'
-                    },
+                    }),
                     body: JSON.stringify({
                         action,
                         category,

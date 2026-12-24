@@ -71,7 +71,8 @@ window.DEFAULT_ROLE_MATRIX = {
         ],
         allowed_pages: [
             "/user/admin/dashboard", "/user/admin/users", "/user/admin/kyc",
-            "/user/admin/transactions", "/user/admin/fund", "/user/admin/lending",
+            "/user/admin/transactions", "/user/admin/fund", "/user/admin/cards",
+            "/user/admin/support", "/user/admin/lending",
             "/user/admin/lending_compliance", "/user/admin/hmda", "/user/admin/bill_pay",
             "/user/admin/mobile_deposit", "/user/admin/bulk_operations", "/user/admin/advanced_search",
             "/user/admin/reporting", "/user/admin/activity_dashboard", "/user/admin/monitoring",
@@ -155,7 +156,8 @@ window.DEFAULT_ROLE_MATRIX = {
             "Cannot process ACH/Wire settlement batches or change vendor API keys"
         ],
         allowed_pages: [
-            "/user/admin/dashboard", "/user/admin/kyc", "/user/admin/fraud_detection",
+            "/user/admin/dashboard", "/user/admin/kyc", "/user/admin/support",
+            "/user/admin/fraud_detection",
             "/user/admin/international_compliance", "/user/admin/lending_compliance",
             "/user/admin/hmda", "/user/admin/activity_dashboard", "/user/admin/reporting",
             "/user/admin/users", "/user/admin/transactions", "/user/admin/advanced_search",
@@ -193,7 +195,8 @@ window.DEFAULT_ROLE_MATRIX = {
             "Cannot create or manage Admin accounts, Treasury, or System Settings"
         ],
         allowed_pages: [
-            "/user/admin/dashboard", "/user/admin/users", "/user/admin/transactions",
+            "/user/admin/dashboard", "/user/admin/users", "/user/admin/support",
+            "/user/admin/transactions",
             "/user/admin/advanced_search", "/user/admin/activity_dashboard",
             "/user/admin/monitoring", "/user/admin/profile", "/user/admin/mfa_setup"
         ],
@@ -427,15 +430,16 @@ window.FinanzaAdminRBAC = {
             }
 
             if (role === 'SUPPORT') {
-                // Support can only view and assist with password reset / lockout
-                const isAllowedSupport = txt.includes('password') || txt.includes('unlock') || onclick.includes('resetpassword') || onclick.includes('unlock');
+                // Support can assist with password resets, lockouts, and Customer Care ticket responses
+                const onSupportPage = normalizeAdminPath(window.location.pathname) === '/user/admin/support';
+                const isAllowedSupport = onSupportPage || txt.includes('password') || txt.includes('unlock') || txt.includes('ticket') || txt.includes('respond') || onclick.includes('resetpassword') || onclick.includes('unlock') || onclick.includes('ticket');
                 const isMutating = txt.includes('approve') || txt.includes('reject') || txt.includes('deny') ||
                     txt.includes('delete') || txt.includes('suspend') || txt.includes('freeze') ||
                     txt.includes('fund') || txt.includes('credit') || txt.includes('debit') ||
                     txt.includes('adjust') || txt.includes('create') || txt.includes('originate') ||
                     txt.includes('process') || txt.includes('revoke') || txt.includes('save');
                 if (isMutating && !isAllowedSupport) {
-                    lockButton(btn, 'SUPPORT tier is read-only (except password/lockout assistance)');
+                    lockButton(btn, 'SUPPORT tier is read-only (except password/lockout & support ticket assistance)');
                 }
             } else if (role === 'COMPLIANCE') {
                 // Compliance cannot credit/debit/adjust balances, create/delete users, or manage admins
@@ -487,6 +491,11 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
     // Purge any legacy client-stored JWTs; admin auth relies strictly on HttpOnly cookies
     clearStoredTokens();
 
+    function readCookie(name) {
+        const match = document.cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
+        return match ? decodeURIComponent(match[1]) : '';
+    }
+
     if (!window.__finanzaAdminFetchWrapped) {
         window.__finanzaAdminFetchWrapped = true;
         const originalFetch = window.fetch.bind(window);
@@ -494,15 +503,21 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
             config = config ? Object.assign({}, config) : {};
             const urlStr = typeof resource === 'string' ? resource : (resource && resource.url ? resource.url : '');
             const isInternal = urlStr.startsWith('/') || urlStr.startsWith(window.location.origin);
+            const method = String(config.method || 'GET').toUpperCase();
             if (isInternal) {
                 if (!config.credentials) {
                     config.credentials = 'include';
                 }
+                const csrfToken = readCookie('csrf_token');
+                const needsCsrf = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && csrfToken;
                 if (config.headers instanceof Headers) {
                     const currentAuth = config.headers.get('Authorization') || config.headers.get('authorization');
                     if (currentAuth && (currentAuth.includes('cookie-session') || currentAuth.includes('null') || currentAuth.includes('undefined'))) {
                         config.headers.delete('Authorization');
                         config.headers.delete('authorization');
+                    }
+                    if (needsCsrf && !config.headers.has('X-CSRF-Token')) {
+                        config.headers.set('X-CSRF-Token', csrfToken);
                     }
                 } else {
                     config.headers = Object.assign({}, config.headers || {});
@@ -510,6 +525,9 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
                     if (currentAuth && (String(currentAuth).includes('cookie-session') || String(currentAuth).includes('null') || String(currentAuth).includes('undefined'))) {
                         delete config.headers['Authorization'];
                         delete config.headers['authorization'];
+                    }
+                    if (needsCsrf && !config.headers['X-CSRF-Token'] && !config.headers['x-csrf-token']) {
+                        config.headers['X-CSRF-Token'] = csrfToken;
                     }
                 }
             }

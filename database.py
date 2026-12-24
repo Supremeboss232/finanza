@@ -64,6 +64,11 @@ def get_alembic_db_url():
         url = url.replace("postgresql+asyncpg://", "postgresql://", 1)
     if url and "sqlite+aiosqlite://" in url:
         url = url.replace("sqlite+aiosqlite://", "sqlite://", 1)
+    if url and "postgresql" in url:
+        _p = urlsplit(url)
+        if _p.query:
+            _qs = [(k, v) for k, v in parse_qsl(_p.query) if k not in ("pgbouncer", "connection_limit", "pool_timeout", "ssl")]
+            url = urlunsplit((_p.scheme, _p.netloc, _p.path, urlencode(_qs), _p.fragment))
     return url
 
 # Set up appropriate connect_args based on database type
@@ -130,7 +135,12 @@ SessionLocal = async_sessionmaker(
 
 # Synchronous engine/session for legacy sync-written routers and services
 _sync_db_url = get_alembic_db_url()
-_sync_connect_args = {"check_same_thread": False, "timeout": 30} if "sqlite" in _sync_db_url else {}
+if "sqlite" in _sync_db_url:
+    _sync_connect_args = {"check_same_thread": False, "timeout": 30}
+elif "postgresql" in _sync_db_url and _ssl_required and "sslmode=" not in _sync_db_url:
+    _sync_connect_args = {"sslmode": "require"}
+else:
+    _sync_connect_args = {}
 sync_engine = create_engine(
     _sync_db_url,
     echo=False,

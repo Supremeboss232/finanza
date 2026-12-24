@@ -996,6 +996,7 @@ async def admin_list_all_accounts(
 async def admin_get_user_accounts(
     user_id: int,
     db_session: SessionDep,
+    include_closed: bool = True,
 ):
     """Get all depository, business, investment, and currency sub-accounts for a specific user."""
     from models import MultiCurrencyAccount, CurrencySubAccount
@@ -1004,33 +1005,44 @@ async def admin_get_user_accounts(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    acc_res = await db_session.execute(
-        select(DBAccount).where(DBAccount.owner_id == user_id).order_by(DBAccount.id.asc())
-    )
+    stmt = select(DBAccount).where(DBAccount.owner_id == user_id)
+    if not include_closed:
+        stmt = stmt.where(DBAccount.status != "closed")
+    acc_res = await db_session.execute(stmt.order_by(DBAccount.id.asc()))
     accounts = acc_res.scalars().all()
     acc_ids = [a.id for a in accounts]
 
     mc_map = {}
     sub_map = {}
     if acc_ids:
-        mc_res = await db_session.execute(
-            select(MultiCurrencyAccount).where(MultiCurrencyAccount.account_id.in_(acc_ids))
-        )
-        for mc in mc_res.scalars().all():
-            mc_map[mc.account_id] = {
-                "base_currency": mc.base_currency,
-                "secondary_currencies": mc.secondary_currencies,
-                "is_active": mc.is_active,
-            }
-        cs_res = await db_session.execute(
-            select(CurrencySubAccount).where(CurrencySubAccount.account_id.in_(acc_ids))
-        )
-        for cs in cs_res.scalars().all():
-            sub_map.setdefault(cs.account_id, []).append({
-                "id": cs.id,
-                "currency": cs.currency,
-                "balance": float(cs.balance or 0),
-            })
+        # Isolate optional FX sub-account enrichment in a SAVEPOINT so legacy schema drift never breaks account listing
+        try:
+            async with db_session.begin_nested():
+                mc_res = await db_session.execute(
+                    select(MultiCurrencyAccount).where(MultiCurrencyAccount.account_id.in_(acc_ids))
+                )
+                for mc in mc_res.scalars().all():
+                    mc_map[mc.account_id] = {
+                        "base_currency": mc.base_currency,
+                        "secondary_currencies": mc.secondary_currencies,
+                        "is_active": mc.is_active,
+                    }
+        except Exception as fx_err:
+            log.warning(f"Skipping multi_currency_accounts enrichment for user {user_id}: {fx_err}")
+
+        try:
+            async with db_session.begin_nested():
+                cs_res = await db_session.execute(
+                    select(CurrencySubAccount).where(CurrencySubAccount.account_id.in_(acc_ids))
+                )
+                for cs in cs_res.scalars().all():
+                    sub_map.setdefault(cs.account_id, []).append({
+                        "id": cs.id,
+                        "currency": cs.currency,
+                        "balance": float(cs.balance or 0),
+                    })
+        except Exception as sub_err:
+            log.warning(f"Skipping currency_sub_accounts enrichment for user {user_id}: {sub_err}")
 
     out = [
         {
@@ -1044,7 +1056,7 @@ async def admin_get_user_accounts(
             "is_primary": (user.account_number == a.account_number) or (len(accounts) > 0 and a.id == accounts[0].id),
             "multi_currency": mc_map.get(a.id),
             "currency_sub_accounts": sub_map.get(a.id, []),
-            "created_at": a.created_at.isoformat() if a.created_at else None,
+            "created_at": a.created_at.isoformat() if hasattr(a.created_at, "isoformat") else (str(a.created_at) if a.created_at else None),
         }
         for a in accounts
     ]
@@ -1081,15 +1093,21 @@ async def admin_create_user_account(
         raise HTTPException(status_code=400, detail=f"Invalid account_type '{acct_type}'. Allowed: {', '.join(sorted(allowed_types))}")
 
     currency = (payload.get("currency") or "USD").strip().upper()[:3] or "USD"
+    raw_dep = payload.get("initial_deposit")
+    if raw_dep is None:
+        raw_dep = payload.get("initial_balance", 0)
     try:
-        init_dep = float(payload.get("initial_deposit") or 0)
+        init_dep = float(raw_dep or 0)
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid initial_deposit")
     if not math.isfinite(init_dep) or init_dep < 0 or init_dep > 1000000:
         raise HTTPException(status_code=400, detail="initial_deposit must be between 0 and 1,000,000")
 
     init_dec = Decimal(str(round(init_dep, 2)))
-    new_num = f"AC-{secrets.token_hex(3).upper()}-{int(__import__('time').time())}"
+    new_num = (payload.get("account_number") or "").strip() or f"AC-{secrets.token_hex(3).upper()}-{int(__import__('time').time())}"
+    if not user.account_number:
+        user.account_number = new_num
+        db_session.add(user)
     new_acc = DBAccount(
         owner_id=user_id,
         account_number=new_num,
@@ -2160,85 +2178,6 @@ async def get_admin_reports(db_session: SessionDep):
 # USER ACCOUNTS & KYC SUPPORT (Admin)
 # ============================================================================
 
-@admin_router.get("/users/{user_id}/accounts")
-async def get_user_accounts(
-    user_id: int,
-    db_session: SessionDep,
-    include_closed: bool = False,
-):
-    """Get active user accounts (optionally including closed accounts)."""
-    stmt = select(DBAccount).filter(DBAccount.owner_id == user_id)
-    if not include_closed:
-        stmt = stmt.filter(DBAccount.status != "closed")
-    stmt = stmt.order_by(DBAccount.id.asc())
-    result = await db_session.execute(stmt)
-    accounts = result.scalars().all()
-    if not accounts:
-        raise HTTPException(status_code=404, detail="No accounts found for user")
-    first_id = accounts[0].id
-    return [{
-        "id": acc.id,
-        "account_number": acc.account_number,
-        "account_type": (acc.account_type or "checking").lower(),
-        "balance": float(acc.balance or 0),
-        "currency": acc.currency,
-        "status": acc.status,
-        "is_primary": acc.id == first_id,
-        "created_at": acc.created_at,
-    } for acc in accounts]
-
-
-@admin_router.post("/users/{user_id}/accounts")
-async def create_user_account(
-    user_id: int,
-    payload: CreateAccountRequest,
-    db_session: SessionDep,
-    current_admin: DBUser = Depends(require_permission("users:edit")),
-):
-    """Create an additional or primary account for a user with normalized account type."""
-    import secrets as _secrets
-    result = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    normalized_type = (payload.account_type or "checking").strip().lower()
-    allowed_types = {"checking", "savings", "business", "investment", "money_market"}
-    if normalized_type not in allowed_types:
-        raise HTTPException(status_code=400, detail=f"Invalid account_type. Allowed: {sorted(allowed_types)}")
-    if float(payload.initial_balance or 0) < 0:
-        raise HTTPException(status_code=400, detail="Initial balance cannot be negative")
-
-    existing_res = await db_session.execute(
-        select(DBAccount).filter(DBAccount.owner_id == user_id, DBAccount.status != "closed")
-    )
-    is_first = len(existing_res.scalars().all()) == 0
-    account_number = payload.account_number or f"ACC{user_id}_{_secrets.token_hex(4).upper()}"
-    if not user.account_number:
-        user.account_number = account_number
-
-    new_account = DBAccount(
-        owner_id=user_id,
-        account_number=account_number,
-        account_type=normalized_type,
-        balance=payload.initial_balance,
-        currency=payload.currency or "USD",
-        status="active",
-    )
-    db_session.add(new_account)
-    await db_session.commit()
-    await db_session.refresh(new_account)
-
-    return {
-        "id": new_account.id,
-        "account_number": new_account.account_number,
-        "balance": float(new_account.balance or 0),
-        "currency": new_account.currency,
-        "account_type": new_account.account_type,
-        "is_primary": is_first,
-        "created_at": new_account.created_at,
-    }
-
 
 @admin_router.get("/users/{user_id}/kyc")
 async def get_user_kyc(
@@ -3010,33 +2949,46 @@ async def get_all_audit_logs(
         
         result = await db_session.execute(query)
         audit_logs = result.scalars().all()
-        
-        # Format response
+
+        # Batch-load user/admin emails to avoid AsyncSession lazy-load MissingGreenlet 500s
+        uid_set = {x for entry in audit_logs for x in (entry.admin_id, entry.user_id) if x}
+        email_map = {}
+        if uid_set:
+            u_rows = await db_session.execute(select(DBUser.id, DBUser.email).where(DBUser.id.in_(uid_set)))
+            email_map = {row[0]: row[1] for row in u_rows.all()}
+
+        def _parse_details(raw):
+            if not raw:
+                return None
+            try:
+                return json.loads(raw)
+            except Exception:
+                return raw
+
         logs = []
-        for log in audit_logs:
-            log_dict = {
-                "id": log.id,
-                "admin_id": log.admin_id,
-                "admin_email": log.admin.email if log.admin else "Unknown",
-                "user_id": log.user_id,
-                "user_email": log.user.email if log.user else "Unknown",
-                "account_id": log.account_id,
-                "action_type": log.action_type,
-                "reason": log.reason,
-                "details": json.loads(log.details) if log.details else None,
-                "status": log.status,
-                "status_message": log.status_message,
-                "created_at": log.created_at.isoformat() if log.created_at else None
-            }
-            logs.append(log_dict)
-        
+        for entry in audit_logs:
+            logs.append({
+                "id": entry.id,
+                "admin_id": entry.admin_id,
+                "admin_email": email_map.get(entry.admin_id, "Unknown"),
+                "user_id": entry.user_id,
+                "user_email": email_map.get(entry.user_id, "Unknown"),
+                "account_id": entry.account_id,
+                "action_type": entry.action_type,
+                "reason": entry.reason,
+                "details": _parse_details(entry.details),
+                "status": entry.status,
+                "status_message": getattr(entry, "status_message", None),
+                "created_at": entry.created_at.isoformat() if entry.created_at else None
+            })
+
         return {
             "total": len(logs),
             "skip": skip,
             "limit": limit,
             "logs": logs
         }
-        
+
     except Exception as e:
         log.error(f"Error retrieving audit logs: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error retrieving audit logs: {str(e)}")
@@ -3051,52 +3003,55 @@ async def get_user_audit_logs(
 ):
     """
     Get all admin actions performed ON a specific user.
-    
-    This shows what admins have done to this user:
-    - Funded their account
-    - Reset their password
-    - Approved/rejected KYC
-    - Frozen/unfrozen account
-    - etc.
     """
     from models import AuditLog as DBAuditLog
-    
+
     try:
-        # Verify user exists
         user_result = await db_session.execute(
             select(DBUser).filter(DBUser.id == user_id)
         )
         if not user_result.scalar_one_or_none():
             raise HTTPException(status_code=404, detail="User not found")
-        
-        # Get all audit logs for this user
+
         query = select(DBAuditLog).filter(DBAuditLog.user_id == user_id)
         query = query.order_by(DBAuditLog.created_at.desc()).offset(skip).limit(limit)
-        
+
         result = await db_session.execute(query)
         audit_logs = result.scalars().all()
-        
-        # Format response
+
+        admin_ids = {entry.admin_id for entry in audit_logs if entry.admin_id}
+        email_map = {}
+        if admin_ids:
+            u_rows = await db_session.execute(select(DBUser.id, DBUser.email).where(DBUser.id.in_(admin_ids)))
+            email_map = {row[0]: row[1] for row in u_rows.all()}
+
+        def _parse_details(raw):
+            if not raw:
+                return None
+            try:
+                return json.loads(raw)
+            except Exception:
+                return raw
+
         logs = []
-        for log in audit_logs:
-            log_dict = {
-                "id": log.id,
-                "admin_id": log.admin_id,
-                "admin_email": log.admin.email if log.admin else "Unknown",
-                "action_type": log.action_type,
-                "reason": log.reason,
-                "details": json.loads(log.details) if log.details else None,
-                "status": log.status,
-                "created_at": log.created_at.isoformat() if log.created_at else None
-            }
-            logs.append(log_dict)
-        
+        for entry in audit_logs:
+            logs.append({
+                "id": entry.id,
+                "admin_id": entry.admin_id,
+                "admin_email": email_map.get(entry.admin_id, "Unknown"),
+                "action_type": entry.action_type,
+                "reason": entry.reason,
+                "details": _parse_details(entry.details),
+                "status": entry.status,
+                "created_at": entry.created_at.isoformat() if entry.created_at else None
+            })
+
         return {
             "user_id": user_id,
             "total_actions": len(logs),
             "logs": logs
         }
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -3113,54 +3068,58 @@ async def get_admin_actions(
 ):
     """
     Get all actions performed BY a specific admin.
-    
-    This shows the complete action history for an admin user:
-    - Who they funded
-    - Who they reset passwords for
-    - When and what they did
-    - Reason for each action
     """
     from models import AuditLog as DBAuditLog
-    
+
     try:
-        # Verify admin exists
         admin_result = await db_session.execute(
             select(DBUser).filter(DBUser.id == admin_id)
         )
         admin = admin_result.scalar_one_or_none()
         if not admin or not admin.is_admin:
             raise HTTPException(status_code=404, detail="Admin user not found")
-        
-        # Get all audit logs for this admin
+
         query = select(DBAuditLog).filter(DBAuditLog.admin_id == admin_id)
         query = query.order_by(DBAuditLog.created_at.desc()).offset(skip).limit(limit)
-        
+
         result = await db_session.execute(query)
         audit_logs = result.scalars().all()
-        
-        # Format response
+
+        user_ids = {entry.user_id for entry in audit_logs if entry.user_id}
+        email_map = {}
+        if user_ids:
+            u_rows = await db_session.execute(select(DBUser.id, DBUser.email).where(DBUser.id.in_(user_ids)))
+            email_map = {row[0]: row[1] for row in u_rows.all()}
+
+        def _parse_details(raw):
+            if not raw:
+                return None
+            try:
+                return json.loads(raw)
+            except Exception:
+                return raw
+
         logs = []
-        for log in audit_logs:
-            log_dict = {
-                "id": log.id,
-                "user_id": log.user_id,
-                "user_email": log.user.email if log.user else "Unknown",
-                "account_id": log.account_id,
-                "action_type": log.action_type,
-                "reason": log.reason,
-                "details": json.loads(log.details) if log.details else None,
-                "status": log.status,
-                "created_at": log.created_at.isoformat() if log.created_at else None
-            }
-            logs.append(log_dict)
-        
+        for entry in audit_logs:
+            logs.append({
+                "id": entry.id,
+                "user_id": entry.user_id,
+                "user_email": email_map.get(entry.user_id, "Unknown"),
+                "account_id": entry.account_id,
+                "action_type": entry.action_type,
+                "reason": entry.reason,
+                "details": _parse_details(entry.details),
+                "status": entry.status,
+                "created_at": entry.created_at.isoformat() if entry.created_at else None
+            })
+
         return {
             "admin_id": admin_id,
             "admin_email": admin.email,
             "total_actions": len(logs),
             "logs": logs
         }
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -3177,55 +3136,48 @@ async def get_audit_logs_by_action(
 ):
     """
     Get all audit logs for a specific action type.
-    
-    Valid action types:
-    - fund: Admin funding operations
-    - freeze: Account freezing
-    - unfreeze: Account unfreezing
-    - reset_password: Password resets
-    - approve_kyc: KYC approvals
-    - reject_kyc: KYC rejections
-    - reverse_transaction: Transaction reversals
-    - create_user: User creation
-    - delete_user: User deletion
     """
     from models import AuditLog as DBAuditLog
-    
+
     try:
         query = select(DBAuditLog).filter(DBAuditLog.action_type == action_type)
         query = query.order_by(DBAuditLog.created_at.desc()).offset(skip).limit(limit)
-        
+
         result = await db_session.execute(query)
         audit_logs = result.scalars().all()
-        
+
         if not audit_logs:
             return {
                 "action_type": action_type,
                 "total": 0,
                 "logs": []
             }
-        
-        # Format response
+
+        uid_set = {x for entry in audit_logs for x in (entry.admin_id, entry.user_id) if x}
+        email_map = {}
+        if uid_set:
+            u_rows = await db_session.execute(select(DBUser.id, DBUser.email).where(DBUser.id.in_(uid_set)))
+            email_map = {row[0]: row[1] for row in u_rows.all()}
+
         logs = []
-        for log in audit_logs:
-            log_dict = {
-                "id": log.id,
-                "admin_id": log.admin_id,
-                "admin_email": log.admin.email if log.admin else "Unknown",
-                "user_id": log.user_id,
-                "user_email": log.user.email if log.user else "Unknown",
-                "reason": log.reason,
-                "status": log.status,
-                "created_at": log.created_at.isoformat() if log.created_at else None
-            }
-            logs.append(log_dict)
-        
+        for entry in audit_logs:
+            logs.append({
+                "id": entry.id,
+                "admin_id": entry.admin_id,
+                "admin_email": email_map.get(entry.admin_id, "Unknown"),
+                "user_id": entry.user_id,
+                "user_email": email_map.get(entry.user_id, "Unknown"),
+                "reason": entry.reason,
+                "status": entry.status,
+                "created_at": entry.created_at.isoformat() if entry.created_at else None
+            })
+
         return {
             "action_type": action_type,
             "total": len(logs),
             "logs": logs
         }
-        
+
     except Exception as e:
         log.error(f"Error retrieving audit logs by action: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error retrieving audit logs: {str(e)}")

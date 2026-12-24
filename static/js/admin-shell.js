@@ -25,7 +25,9 @@ window.navigateTo = window.navigateTo || function (url) {
                 { label: "User Management", href: "/user/admin/users", aliases: ["/user/admin/users", "/user/admin/admin_users.html"], icon: "fa-users" },
                 { label: "Advanced Search", href: "/user/admin/advanced_search", aliases: ["/user/admin/advanced_search"], icon: "fa-search-plus" },
                 { label: "Bulk Operations", href: "/user/admin/bulk_operations", aliases: ["/user/admin/bulk_operations"], icon: "fa-layer-group" },
-                { label: "KYC Verification", href: "/user/admin/kyc", aliases: ["/user/admin/kyc", "/user/admin/submissions"], icon: "fa-id-card" }
+                { label: "KYC Verification", href: "/user/admin/kyc", aliases: ["/user/admin/kyc", "/user/admin/submissions"], icon: "fa-id-card" },
+                { label: "Card Operations & Limits", href: "/user/admin/cards", aliases: ["/user/admin/cards"], icon: "fa-credit-card" },
+                { label: "Customer Care & Complaints", href: "/user/admin/support", aliases: ["/user/admin/support"], icon: "fa-headset" }
             ]
         },
         {
@@ -80,6 +82,8 @@ window.navigateTo = window.navigateTo || function (url) {
         "/user/admin/advanced_search": "Advanced Search",
         "/user/admin/bulk_operations": "Bulk Operations",
         "/user/admin/kyc": "KYC Verification",
+        "/user/admin/cards": "Card Operations & Limits",
+        "/user/admin/support": "Customer Care & Complaints",
         "/user/admin/fund": "Fund & Adjust Balance",
         "/user/admin/transactions": "Transactions Ledger",
         "/user/admin/treasury": "Treasury & Portfolio",

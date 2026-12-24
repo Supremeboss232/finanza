@@ -542,6 +542,84 @@ async def auto_migrate_columns():
 
         ],
 
+        "multi_currency_accounts": [
+
+            ("account_id",           "INTEGER"),
+
+            ("base_currency",        "VARCHAR(10) DEFAULT 'USD'"),
+
+            ("secondary_currencies", "TEXT"),
+
+            ("is_active",            "BOOLEAN DEFAULT TRUE"),
+
+            ("created_by",           "INTEGER"),
+
+            ("created_at",           "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"),
+
+            ("updated_at",           "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"),
+
+        ],
+
+        "currency_sub_accounts": [
+
+            ("account_id",           "INTEGER"),
+
+            ("currency",             "VARCHAR(10) DEFAULT 'USD'"),
+
+            ("balance",              "NUMERIC(15, 2) DEFAULT 0.0"),
+
+            ("created_at",           "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"),
+
+            ("updated_at",           "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"),
+
+        ],
+
+        "audit_logs": [
+
+            ("admin_id",             "INTEGER"),
+
+            ("user_id",              "INTEGER"),
+
+            ("account_id",           "INTEGER"),
+
+            ("action_type",          "VARCHAR(100)"),
+
+            ("reason",               "TEXT"),
+
+            ("details",              "TEXT"),
+
+            ("status",               "VARCHAR(50) DEFAULT 'success'"),
+
+            ("status_message",       "TEXT"),
+
+            ("created_at",           "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"),
+
+        ],
+
+        "cards": [
+
+            ("user_id",              "INTEGER"),
+
+            ("card_number",          "VARCHAR(64)"),
+
+            ("card_type",            "VARCHAR(50) DEFAULT 'debit'"),
+
+            ("card_holder_name",     "VARCHAR(255)"),
+
+            ("expiry_date",          "VARCHAR(20)"),
+
+            ("balance",              "NUMERIC(15, 2) DEFAULT 0.0"),
+
+            ("credit_limit",         "NUMERIC(15, 2) DEFAULT 0.0"),
+
+            ("transaction_limit",    "NUMERIC(15, 2) DEFAULT 0.0"),
+
+            ("status",               "VARCHAR(50) DEFAULT 'active'"),
+
+            ("created_at",           "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"),
+
+        ],
+
     }
 
     try:
@@ -558,7 +636,11 @@ async def auto_migrate_columns():
 
                         try:
 
-                            await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {col_def}"))
+                            # Use a SAVEPOINT per statement so one failed ALTER never aborts subsequent Postgres migrations
+
+                            async with conn.begin_nested():
+
+                                await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {col_def}"))
 
                             print(f"  [MIGRATE] Ensured {table}.{col}")
 
@@ -593,6 +675,58 @@ async def auto_migrate_columns():
                             except Exception as e:
 
                                 print(f"  [MIGRATE] Skip {table}.{col}: {e}")
+
+            # Universal metadata column sync across ALL existing SQLAlchemy tables
+            # Ensures no pre-existing Postgres/SQLite table crashes on newly added columns.
+            try:
+                from sqlalchemy import Boolean as SABool, Integer as SAInt, Numeric as SANum, Float as SAFloat, DateTime as SADT, Text as SAText, String as SAStr
+                for tbl_name, tbl in Base.metadata.tables.items():
+                    if tbl_name in MIGRATIONS:
+                        continue
+                    try:
+                        if is_postgres:
+                            col_res = await conn.execute(
+                                text("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = :t"),
+                                {"t": tbl_name},
+                            )
+                        else:
+                            col_res = await conn.execute(text(f"PRAGMA table_info({tbl_name})"))
+                        existing_cols = {row[0] if is_postgres else row[1] for row in col_res.fetchall()}
+                        if not existing_cols:
+                            continue
+                        for col in tbl.columns:
+                            if col.name in existing_cols or col.primary_key:
+                                continue
+                            if isinstance(col.type, SABool):
+                                col_sql = "BOOLEAN DEFAULT FALSE" if is_postgres else "BOOLEAN DEFAULT 0"
+                            elif isinstance(col.type, SAInt):
+                                col_sql = "INTEGER"
+                            elif isinstance(col.type, SANum):
+                                col_sql = "NUMERIC(15, 2) DEFAULT 0.0"
+                            elif isinstance(col.type, SAFloat):
+                                col_sql = "DOUBLE PRECISION DEFAULT 0.0" if is_postgres else "FLOAT DEFAULT 0.0"
+                            elif isinstance(col.type, SADT):
+                                col_sql = "TIMESTAMP WITH TIME ZONE" if is_postgres else "DATETIME"
+                            elif isinstance(col.type, SAText):
+                                col_sql = "TEXT"
+                            elif isinstance(col.type, SAStr):
+                                ln = getattr(col.type, "length", None) or 255
+                                col_sql = f"VARCHAR({ln})"
+                            else:
+                                col_sql = "TEXT"
+                            try:
+                                if is_postgres:
+                                    async with conn.begin_nested():
+                                        await conn.execute(text(f'ALTER TABLE "{tbl_name}" ADD COLUMN IF NOT EXISTS "{col.name}" {col_sql}'))
+                                else:
+                                    await conn.execute(text(f'ALTER TABLE "{tbl_name}" ADD COLUMN "{col.name}" {col_sql}'))
+                                print(f"  [MIGRATE] Synced {tbl_name}.{col.name}")
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+            except Exception as sync_err:
+                print(f"  [MIGRATE] Metadata sync non-fatal: {sync_err}")
 
     except Exception as e:
 
@@ -1374,6 +1508,7 @@ async def csrf_protection_middleware(request: Request, call_next):
             path in ("/health", "/logout", "/user/logout")
             or path.startswith(("/webhooks/", "/auth/", "/api/v1/forms/"))
             or path in (
+                "/api/v1/support/public",
                 "/api/v1/settlement/webhook",
                 "/api/v1/settlement/ach",
                 "/api/v1/auth/login",

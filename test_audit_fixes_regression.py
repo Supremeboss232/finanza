@@ -936,4 +936,20 @@ def test_admin_multi_account_and_cards_and_fund_approvals(monkeypatch):
         assert created_c.status_code == 201, created_c.text
         assert client.post("/cards/validate", headers=o_hdr, json={"card_number": adm_pan, "amount": 10}).status_code == 403
         assert client.post("/cards/validate", headers=u_hdr, json={"card_number": adm_pan, "amount": 10}).status_code == 200
+
+        # 7. User portal cards + sub-account consistency (/api/user/cards pending_approval -> admin approve + /api/user/accounts multi_currency)
+        u_mc = client.post("/api/user/accounts", headers=u_hdr, json={"account_type": "multi_currency", "currency": "EUR", "initial_deposit": 0})
+        assert u_mc.status_code == 200, u_mc.text
+        assert u_mc.json()["account"]["account_type"] == "multi_currency"
+        u_bc = client.post("/api/user/accounts", headers=u_hdr, json={"account_type": "business_checking", "currency": "USD", "initial_deposit": 0})
+        assert u_bc.status_code == 200, u_bc.text
+        assert u_bc.json()["account"]["account_type"] == "business"
+
+        u_cc = client.post("/api/user/cards", headers=u_hdr, json={"card_type": "credit"})
+        assert u_cc.status_code == 200, u_cc.text
+        cc2_id = u_cc.json()["id"]
+        assert u_cc.json()["status"] == "pending_approval"
+        app_cc2 = client.post(f"/api/v1/cards/approve/{cc2_id}", headers=adm_hdr)
+        assert app_cc2.status_code == 200, app_cc2.text
+        assert app_cc2.json()["status"] == "issued"
     get_rate_limiter().requests.clear()

@@ -2,37 +2,130 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <title>Privacy Policy - Finanza Bank</title>
+    <title>Privacy &amp; Data Protection Policy - Finanza Bank</title>
     <meta content="width=device-width, initial-scale=1.0" name="viewport">
     <link href="/static/img/favicon.ico" rel="icon">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Jost:wght@500;600;700&family=Open+Sans:wght@400;500&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.10.0/css/all.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.4.1/font/bootstrap-icons.css" rel="stylesheet">
+    <link href="/static/lib/animate/animate.min.css" rel="stylesheet">
     <link href="/static/css/bootstrap.min.css" rel="stylesheet">
     <link href="/static/css/style.css" rel="stylesheet">
     <link href="/static/css/public-modern.css" rel="stylesheet">
 </head>
-<body class="bg-light">
-    <div class="container py-5" style="max-width: 880px;">
-        <div class="card border-0 shadow-sm rounded-3 p-4 p-md-5">
-            <div class="d-flex justify-content-between align-items-center border-bottom pb-3 mb-4">
-                <div>
-                    <h1 class="h3 fw-bold text-primary mb-1">Finanza Digital Bank — Privacy &amp; Data Protection Policy</h1>
-                    <p class="small text-muted mb-0">Effective Date: January 1, 2026 &bull; GLBA, GDPR &amp; Regional Data Residency</p>
-                </div>
-                <a href="/signup" class="btn btn-outline-primary btn-sm">Back to Sign Up</a>
+<body>
+    <div id="spinner" class="show bg-white position-fixed translate-middle w-100 vh-100 top-50 start-50 d-flex align-items-center justify-content-center">
+        <div class="spinner-border text-primary" role="status" style="width: 3rem; height: 3rem;"></div>
+    </div>
+
+    <div class="container-fluid fixed-top px-0 wow fadeIn" data-wow-delay="0.1s">
+        <div class="top-bar row gx-0 align-items-center d-none d-lg-flex">
+            <div class="col-lg-6 px-5 text-start">
+                <small><i class="fa fa-map-marker-alt text-primary me-2"></i>123 Main Street, New York, NY 10001</small>
+                <small class="ms-4"><i class="fa fa-clock text-primary me-2"></i>8:00 AM - 8:00 PM ET</small>
             </div>
-            <h2 class="h5 fw-bold mt-3">1. Information We Collect</h2>
-            <p class="small text-muted">When you open an account or submit a support inquiry, Finanza collects your legal name, email address, phone number, country/jurisdiction of residency, authentication telemetry, KYC identity documents, and transaction records strictly for account operation, fraud prevention, and statutory AML/CIP compliance.</p>
-            <h2 class="h5 fw-bold mt-3">2. Encryption &amp; Security Controls</h2>
-            <p class="small text-muted">Passwords and Transfer PINs are hashed using Argon2. MFA authenticator secrets and sensitive verification tokens are encrypted at rest with AES-256-GCM authenticated encryption. Security and financial actions are recorded in tamper-evident HMAC hash-chained audit logs.</p>
-            <h2 class="h5 fw-bold mt-3">3. Cross-Border Processing &amp; Retention</h2>
-            <p class="small text-muted">Regional data residency profiles and privacy safeguards (including GLBA in the US, GDPR/UK-GDPR in EEA/UK, PIPEDA in Canada, and equivalent local statutes) govern how customer records are processed and retained for regulatory recordkeeping.</p>
-            <h2 class="h5 fw-bold mt-3">4. Privacy Inquiries &amp; Complaints</h2>
-            <p class="small text-muted">To exercise data access rights or lodge a privacy complaint, contact <code>contact@finanza.com</code> or log a request through <a href="/contact">Customer Care &amp; Complaints</a>.</p>
-            <div class="mt-4 pt-3 border-top d-flex justify-content-between small text-muted">
-                <span>&copy; Finanza Bank &bull; 123 Main Street, New York, NY 10001</span>
-                <a href="/terms">Read Terms of Service &rarr;</a>
+            <div class="col-lg-6 px-5 text-end">
+                <small><i class="fa fa-envelope text-primary me-2"></i>contact@finanza.com</small>
+                <small class="ms-4"><i class="fa fa-phone-alt text-primary me-2"></i>+1 (212) 555-1234</small>
+            </div>
+        </div>
+        <nav class="navbar navbar-expand-lg navbar-light py-lg-0 px-lg-5 wow fadeIn" data-wow-delay="0.1s">
+            <a href="/" class="navbar-brand ms-4 ms-lg-0"><h1 class="display-5 text-primary m-0">Finanza</h1></a>
+            <button type="button" class="navbar-toggler me-4" data-bs-toggle="collapse" data-bs-target="#navbarCollapse"><span class="navbar-toggler-icon"></span></button>
+            <div class="collapse navbar-collapse" id="navbarCollapse">
+                <div class="navbar-nav ms-auto p-4 p-lg-0">
+                    <a href="/" class="nav-item nav-link">Home</a>
+                    <a href="/personal" class="nav-item nav-link">Personal</a>
+                    <a href="/corporate" class="nav-item nav-link">Corporate</a>
+                    <a href="/contact" class="nav-item nav-link">Customer Care</a>
+                    <a href="/signup" class="nav-item nav-link">Sign Up</a>
+                </div>
+                <div class="d-none d-lg-flex ms-2"><a class="tp-btn btn btn-primary py-3 px-5" href="/signin">E-BANKING <i class="fa fa-lock"></i></a></div>
+            </div>
+        </nav>
+    </div>
+
+    <div class="container-fluid page-header mb-5 wow fadeIn" data-wow-delay="0.1s">
+        <div class="container">
+            <h1 class="display-4 pb-3 animated slideInDown">Privacy &amp; Data Protection Policy</h1>
+            <nav aria-label="breadcrumb animated slideInDown">
+                <ol class="breadcrumb mb-0">
+                    <li class="breadcrumb-item"><a class="text-white" href="/">Home</a></li>
+                    <li class="breadcrumb-item text-primary active" aria-current="page">Privacy Policy</li>
+                </ol>
+            </nav>
+        </div>
+    </div>
+
+    <div class="container-xxl py-5">
+        <div class="container">
+            <div class="row g-5">
+                <div class="col-lg-4">
+                    <div class="bg-light rounded p-4 border sticky-top" style="top: 110px;">
+                        <h5 class="fw-bold mb-3">Privacy Topics</h5>
+                        <ul class="list-unstyled small mb-3 d-flex flex-column gap-2">
+                            <li><a href="#p1" class="text-decoration-none">1. Personal &amp; Financial Information Collected</a></li>
+                            <li><a href="#p2" class="text-decoration-none">2. Cryptographic Controls &amp; Key Vaulting</a></li>
+                            <li><a href="#p3" class="text-decoration-none">3. Regional Data Residency (US, UK, EEA, APAC)</a></li>
+                            <li><a href="#p4" class="text-decoration-none">4. Regulatory Reporting &amp; Zero Data Selling</a></li>
+                            <li><a href="#p5" class="text-decoration-none">5. Retention, Immutable Audits &amp; User Rights</a></li>
+                            <li><a href="#p6" class="text-decoration-none">6. Data Protection Officer &amp; Inquiries</a></li>
+                        </ul>
+                        <a href="/signup" class="btn btn-primary w-100 btn-sm">Return to Account Signup</a>
+                    </div>
+                </div>
+                <div class="col-lg-8">
+                    <div class="bg-white rounded p-4 p-md-5 border shadow-sm">
+                        <div class="border-bottom pb-3 mb-4">
+                            <h2 class="h4 fw-bold text-primary mb-1">Finanza Digital Bank, N.A. — Privacy &amp; Security Notice</h2>
+                            <small class="text-muted">Effective Date: January 1, 2026 &bull; GLBA, GDPR, UK-GDPR, PIPEDA &amp; CCPA Aligned</small>
+                        </div>
+                        <section id="p1" class="mb-4">
+                            <h4 class="h5 fw-bold">1. Personal &amp; Financial Information Collected</h4>
+                            <p class="small text-muted">To open and maintain your banking relationship, Finanza collects identity attributes (legal name, email, phone, residential address, country/jurisdiction), KYC verification documents, device telemetry/WebAuthn public keys for fraud protection, and transaction/ledger records.</p>
+                        </section>
+                        <section id="p2" class="mb-4">
+                            <h4 class="h5 fw-bold">2. Cryptographic Controls &amp; Key Vaulting</h4>
+                            <p class="small text-muted">Passwords and Transfer Security PINs are hashed with Argon2id/salted cryptographic KDFs. TOTP MFA secrets and sensitive verification credentials are encrypted at rest with AES-256-GCM authenticated encryption. Session tokens use HttpOnly, SameSite, and production-enforced Secure attributes with CSRF double-submit verification.</p>
+                        </section>
+                        <section id="p3" class="mb-4">
+                            <h4 class="h5 fw-bold">3. Regional Data Residency &amp; Jurisdictional Safeguards</h4>
+                            <p class="small text-muted">Depending on your declared jurisdiction at signup, regional compliance profiles enforce data handling under GLBA (US-EAST), UK-GDPR/FCA (UK-LON), GDPR/PSD2 (EU-WEST), FINMA/FADP (EU-CH), PIPEDA (NA-CA), MAS/PDPA (APAC-SG), AUSTRAC (APAC-AU), and equivalent local privacy statutes.</p>
+                        </section>
+                        <section id="p4" class="mb-4">
+                            <h4 class="h5 fw-bold">4. Regulatory Disclosures &amp; No Sale of Customer Data</h4>
+                            <p class="small text-muted">Finanza never sells customer personal or transaction data to third-party advertisers. Information is shared solely with regulated payment networks (ACH, Fedwire, SWIFT, Card Issuers), identity/OFAC compliance providers, or statutory authorities as required by BSA/AML law.</p>
+                        </section>
+                        <section id="p5" class="mb-4">
+                            <h4 class="h5 fw-bold">5. Retention, Tamper-Evident Audit Logs &amp; Access Rights</h4>
+                            <p class="small text-muted">Financial ledger records, KYC submissions, and formal complaint records are retained for mandatory statutory windows (minimum 5&ndash;7 years under BSA/AML) with HMAC hash-chained audit logs. Subject to statutory retention obligations, customers may request data access, export statements, or update profile information.</p>
+                        </section>
+                        <section id="p6">
+                            <h4 class="h5 fw-bold">6. Contact the Data Protection Officer</h4>
+                            <p class="small text-muted">Questions or privacy requests may be submitted to <code>contact@finanza.com</code> or logged via <a href="/contact">Customer Care &amp; Complaints</a>.</p>
+                        </section>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
+
+    <div class="container-fluid bg-dark text-light footer mt-5 py-5">
+        <div class="container py-5">
+            <div class="row g-5">
+                <div class="col-lg-3 col-md-6"><h4 class="text-white mb-4">Our Office</h4><p class="mb-2"><i class="fa fa-map-marker-alt me-3"></i>123 Main Street, New York, NY 10001</p><p class="mb-2"><i class="fa fa-phone-alt me-3"></i>+1 (212) 555-1234</p><p class="mb-2"><i class="fa fa-envelope me-3"></i>contact@finanza.com</p></div>
+                <div class="col-lg-3 col-md-6"><h4 class="text-white mb-4">Services</h4><a class="btn btn-link" href="/personal">Personal Banking</a><a class="btn btn-link" href="/corporate">Corporate Treasury</a><a class="btn btn-link" href="/cards">Cards &amp; Credit</a><a class="btn btn-link" href="/loans">Loans</a></div>
+                <div class="col-lg-3 col-md-6"><h4 class="text-white mb-4">Quick Links</h4><a class="btn btn-link" href="/about">About Us</a><a class="btn btn-link" href="/contact">Customer Care</a><a class="btn btn-link" href="/terms">Terms of Service</a><a class="btn btn-link" href="/privacy">Privacy Policy</a></div>
+                <div class="col-lg-3 col-md-6"><h4 class="text-white mb-4">Open an Account</h4><p>Start personal or multi-currency corporate banking online.</p><a href="/signup" class="btn btn-primary py-2 px-4">Open Account</a></div>
+            </div>
+        </div>
+    </div>
+    <script src="https://code.jquery.com/jquery-3.4.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="/static/lib/wow/wow.min.js"></script>
+    <script src="/static/js/main.js"></script>
+    <script src="/static/js/public-shell.js"></script>
 </body>
 </html>

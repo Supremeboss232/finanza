@@ -2450,14 +2450,16 @@ async def open_sub_account(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Open an additional Checking, High-Yield Savings, Business, or Multi-Currency sub-account."""
+    """Open an additional Checking, High-Yield Savings, Business, Investment, Money Market, or Multi-Currency sub-account."""
     _require_kyc_approved(current_user)
-    account_type = (payload.get("account_type") or "savings").strip().lower()
-    allowed_types = {"checking", "savings", "business", "investment", "money_market"}
+    raw_type = (payload.get("account_type") or "savings").strip().lower()
+    type_aliases = {"business_checking": "business"}
+    account_type = type_aliases.get(raw_type, raw_type)
+    allowed_types = {"checking", "savings", "business", "investment", "money_market", "multi_currency"}
     if account_type not in allowed_types:
         raise HTTPException(
             status_code=400,
-            detail=f"Invalid account_type '{account_type}'. Allowed types: {', '.join(sorted(allowed_types))}.",
+            detail=f"Invalid account_type '{raw_type}'. Allowed types: {', '.join(sorted(allowed_types))}.",
         )
     currency = (payload.get("currency") or "USD").strip().upper()
     try:
@@ -2499,9 +2501,24 @@ async def open_sub_account(
         balance=Decimal(str(round(initial_deposit, 2))),
         currency=currency,
         status="active",
+        kyc_level="full" if (current_user.kyc_status or "").lower() == "approved" else "basic",
     )
     db_session.add(new_acc)
     await db_session.flush()
+
+    if account_type == "multi_currency":
+        try:
+            from models import MultiCurrencyAccount
+            async with db_session.begin_nested():
+                db_session.add(MultiCurrencyAccount(
+                    account_id=new_acc.id,
+                    base_currency=currency,
+                    secondary_currencies="EUR,GBP,CAD",
+                    is_active=True,
+                    created_by=current_user.id,
+                ))
+        except Exception:
+            pass
 
     if initial_deposit > 0:
         txn = Transaction(

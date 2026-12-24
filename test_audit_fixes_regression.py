@@ -1,0 +1,620 @@
+"""Regression tests for security, runtime, money-integrity, and route-auth fixes."""
+
+import hashlib
+import json
+import os
+import re
+import struct
+import time
+
+os.environ.setdefault("USE_LOCAL_DB", "true")
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+
+AUTH_KEYS = (
+    "user", "admin", "auth", "token", "permission", "scope", "role",
+    "require", "verify", "api_key", "signature", "guard",
+)
+
+PUBLIC_ALLOWLIST = [
+    r"^/(health|manifest\.json|sw\.js|404(\.html)?)$",
+    r"^/api/config$",
+    r"^/api/v1/config(/allow-signups|/maintenance-mode)?$",
+    r"^/api/v1/system/status$",
+    r"^/api/v1/auth/(login|forgot-password|resend-verification-code|reset-password|"
+    r"check-email|heartbeat|logout|login-audit|signup|register|csrf-token|refresh|"
+    r"biometric/login/options|biometric/login/verify)$",
+    r"^/auth/(login|register|logout|token|signup)$",
+    r"^/(logout|user/logout)$",
+    r"^/api/v1/audit/(login|page-access|dashboard-session)$",
+    r"^/webhooks/.*$",
+    r"^/api/v1/settlement/(webhook|ach)$",
+    r"^/(static/)?[a-z0-9_\-]*(\.html)?$",
+    r"^/(dashboard(/signup)?|signin|signup|forgot-password|reset-password)$",
+]
+_ALLOW_RX = [re.compile(p) for p in PUBLIC_ALLOWLIST]
+
+
+def _dep_names(dep, acc):
+    if dep is None:
+        return
+    call = getattr(dep, "call", None)
+    if call is not None:
+        acc.append(getattr(call, "__name__", str(call)).lower())
+    for d in getattr(dep, "dependencies", []) or []:
+        _dep_names(d, acc)
+
+
+def _walk_routes(routes, prefix="", extra=()):
+    for r in routes:
+        if type(r).__name__ == "_IncludedRouter":
+            ctx = r.include_context
+            ex = list(extra)
+            for d in (getattr(ctx, "dependencies", None) or []):
+                ex.append(getattr(getattr(d, "dependency", d), "__name__", str(d)).lower())
+            for d in (getattr(r.original_router, "dependencies", None) or []):
+                ex.append(getattr(getattr(d, "dependency", d), "__name__", str(d)).lower())
+            yield from _walk_routes(r.original_router.routes, prefix + (getattr(ctx, "prefix", "") or ""), ex)
+        elif isinstance(r, APIRoute):
+            acc = list(extra)
+            _dep_names(r.dependant, acc)
+            yield prefix + r.path, sorted(r.methods), acc
+
+
+def test_every_route_is_authenticated_or_allowlisted():
+    import main
+
+    offenders = []
+    for path, methods, deps in _walk_routes(main.app.routes):
+        if any(k in d for d in deps for k in AUTH_KEYS):
+            continue
+        if any(rx.match(path) for rx in _ALLOW_RX) and set(methods) <= {"GET", "HEAD", "POST", "OPTIONS"}:
+            continue
+        offenders.append(f"{','.join(methods)} {path}")
+    assert not offenders, "Unauthenticated routes not on allow-list:\n" + "\n".join(sorted(offenders))
+
+
+def test_lending_idor_admin_and_reporting_and_websocket(monkeypatch):
+    import main
+    import routers.auth_v1_api as auth_v1
+    from rate_limiter_service import get_rate_limiter
+    from starlette.websockets import WebSocketDisconnect
+
+    async def _noop_email(*args, **kwargs):
+        return {"success": True}
+
+    monkeypatch.setattr(auth_v1, "send_email", _noop_email, raising=False)
+    get_rate_limiter().requests.clear()
+    with TestClient(main.app) as client:
+        # 1. Reporting routes no longer raise NameError; reject anon and serve admin
+        assert client.get("/api/v1/reports/tasks").status_code in (401, 403)
+        assert client.get("/api/v1/reports/schedules").status_code in (401, 403)
+
+        # Register two regular users (Alice & Bob)
+        tokens = {}
+        for email in ("alice_audit@example.com", "bob_audit@example.com"):
+            reg = client.post("/api/v1/auth/register", json={
+                "email": email,
+                "password": "StrongPassword!123",
+                "full_name": email.split("@")[0] + " User",
+                "terms_accepted": True,
+                "privacy_accepted": True,
+            })
+            assert reg.status_code == 201, reg.text
+            tokens[email] = reg.json()["access_token"]
+        alice_hdr = {"Authorization": f"Bearer {tokens['alice_audit@example.com']}"}
+        bob_hdr = {"Authorization": f"Bearer {tokens['bob_audit@example.com']}"}
+
+        # 2. Unauthenticated WebSocket on /api/v1/realtime/ws/{client_id} must be rejected
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with client.websocket_connect("/api/v1/realtime/ws/999"):
+                pass
+        assert exc_info.value.code == 1008
+
+        # 3. Non-admin cannot charge-off loans or view /api/v1/reports/tasks
+        assert client.get("/api/v1/reports/tasks", headers=alice_hdr).status_code == 403
+        assert client.post("/api/v1/loans/1/charge-off?principal_amount=10&interest_amount=1", headers=alice_hdr).status_code == 403
+        assert client.post("/api/v1/loans/1/collections/escalate", headers=alice_hdr, json={"reason": "test"}).status_code == 403
+        assert client.post("/api/v1/loans/1/modification/1/approve", headers=alice_hdr, json={"approved_by": 1}).status_code == 403
+
+        # 4. Create a loan for Alice directly via sync DB, verify Bob gets 403 IDOR block and Alice gets 200
+        from deps import SyncSessionLocal
+        from models import Loan, User
+
+        with SyncSessionLocal() as db:
+            alice = db.query(User).filter(User.email == "alice_audit@example.com").first()
+            loan = Loan(user_id=alice.id, amount=1000.0, interest_rate=5.0, term_months=12, status="active")
+            db.add(loan)
+            db.commit()
+            db.refresh(loan)
+            alice_loan_id = loan.id
+
+        assert client.get(f"/api/v1/loans/{alice_loan_id}/schedule", headers=bob_hdr).status_code == 403
+        assert client.get(f"/api/v1/loans/{alice_loan_id}/payment-history", headers=bob_hdr).status_code == 403
+        sched_resp = client.get(f"/api/v1/loans/{alice_loan_id}/schedule", headers=alice_hdr)
+        assert sched_resp.status_code == 200, sched_resp.text
+        assert sched_resp.json()["success"] is True
+
+        # 5. KYC-unapproved user cannot submit ACH payment rail transfer
+        ach_resp = client.post(
+            "/api/v1/payments/ach",
+            headers=alice_hdr,
+            json={"receiving_account": "123456789", "receiving_routing": "021000021", "amount": 50.0},
+        )
+        assert ach_resp.status_code == 403
+
+        # 6. Admin can access reporting tasks & schedules without NameError
+        from config import settings
+        admin_tok = client.post("/api/v1/auth/login", data={"username": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD}).json()["access_token"]
+        admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+        assert client.get("/api/v1/reports/tasks", headers=admin_hdr).status_code == 200
+        assert client.get("/api/v1/reports/schedules", headers=admin_hdr).status_code == 200
+        assert client.get("/api/v1/reports/task/nonexistent/status", headers=admin_hdr).status_code == 200
+
+
+
+def test_crypto_vault_audit_chain_csrf_and_jurisdiction_engine(monkeypatch):
+    import pyotp
+    from fastapi.testclient import TestClient
+    import main
+    import routers.auth_v1_api as auth_v1
+    from crypto_vault import decrypt_field, encrypt_field, is_encrypted
+    from deps import SyncSessionLocal
+    from mfa_service import MFAService
+    from models import AuditLog, User
+    from rate_limiter_service import get_rate_limiter
+
+    async def _noop_email(*args, **kwargs):
+        return {"success": True}
+
+    monkeypatch.setattr(auth_v1, "send_email", _noop_email, raising=False)
+    get_rate_limiter().requests.clear()
+
+    # 1. Field-level AES-256-GCM encryption & TOTP compatibility
+    raw_totp = MFAService.generate_secret()
+    enc_totp = MFAService.encrypt_secret(raw_totp)
+    assert is_encrypted(enc_totp) and raw_totp not in enc_totp
+    assert decrypt_field(enc_totp) == raw_totp
+    code_now = pyotp.TOTP(raw_totp).now()
+    assert MFAService.verify_token(enc_totp, code_now) is True
+    assert MFAService.verify_token(raw_totp, code_now) is True  # legacy plaintext fallback
+
+    with TestClient(main.app) as client:
+        from config import settings
+
+        admin_tok = client.post(
+            "/api/v1/auth/login",
+            data={"username": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD},
+        ).json()["access_token"]
+        admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+
+        # Register EU (DE) and Sanctioned (KP) KYC-approved users to verify regional policies
+        for email, region in (("eu_user@example.com", "DE"), ("kp_user@example.com", "KP")):
+            reg = client.post("/api/v1/auth/register", json={
+                "email": email,
+                "password": "StrongPassword!123",
+                "full_name": email.split("@")[0] + " User",
+                "terms_accepted": True,
+                "privacy_accepted": True,
+            })
+            assert reg.status_code == 201, reg.text
+
+        with SyncSessionLocal() as db:
+            eu_u = db.query(User).filter(User.email == "eu_user@example.com").first()
+            kp_u = db.query(User).filter(User.email == "kp_user@example.com").first()
+            eu_u.region = "DE"
+            eu_u.kyc_status = "approved"
+            kp_u.region = "KP"
+            kp_u.kyc_status = "approved"
+            db.commit()
+
+        eu_tok = client.post("/api/v1/auth/login", data={"username": "eu_user@example.com", "password": "StrongPassword!123"}).json()["access_token"]
+        kp_tok = client.post("/api/v1/auth/login", data={"username": "kp_user@example.com", "password": "StrongPassword!123"}).json()["access_token"]
+
+        # 2. Jurisdiction policies differ by customer country and fail closed for sanctioned countries
+        eu_pol = client.get("/api/v1/compliance/my-jurisdiction", headers={"Authorization": f"Bearer {eu_tok}"})
+        assert eu_pol.status_code == 200
+        assert eu_pol.json()["policy"]["region_code"] == "EU"
+        assert eu_pol.json()["policy"]["data_residency"] == "EU-WEST"
+        assert eu_pol.json()["policy"]["sca_step_up_threshold_usd"] == 1000.0
+        assert "sepa" in eu_pol.json()["policy"]["permitted_rails"]
+        assert "ach" not in eu_pol.json()["policy"]["permitted_rails"]
+
+        # EU customer blocked from US-only ACH rail (403); Sanctioned KP customer blocked from Wire (403)
+        ach_eu = client.post(
+            "/api/v1/payments/ach",
+            headers={"Authorization": f"Bearer {eu_tok}"},
+            json={"receiving_account": "123456789", "receiving_routing": "021000021", "amount": 25.0},
+        )
+        assert ach_eu.status_code == 403
+        wire_kp = client.post(
+            "/api/v1/payments/wire",
+            headers={"Authorization": f"Bearer {kp_tok}"},
+            json={"receiving_bank": "Bank", "receiving_routing": "021000021", "receiving_account": "123", "amount": 25.0},
+        )
+        assert wire_kp.status_code == 403
+
+        # 3. CSRF middleware blocks cookie-only state-changing requests when csrf_token cookie mismatches or Origin is cross-site
+        client.cookies.clear()
+        client.cookies.set("access_token", eu_tok)
+        csrf_tok = client.get("/api/v1/auth/csrf-token").json()["csrf_token"]
+        bad_csrf = client.post(
+            "/api/v1/loans/1/payment",
+            json={"payment_amount": 10.0},
+            headers={"X-CSRF-Token": "wrong-token"},
+        )
+        assert bad_csrf.status_code == 403
+        assert bad_csrf.headers.get("X-CSRF-Token-Invalid") == "true"
+
+        cross_origin = client.post(
+            "/api/v1/loans/1/payment",
+            json={"payment_amount": 10.0},
+            headers={"Origin": "https://evil.attacker", "X-CSRF-Token": csrf_tok},
+        )
+        assert cross_origin.status_code == 403
+        client.cookies.clear()
+
+        # 4. Tamper-evident audit log chain detects tampering
+        assert client.get("/api/v1/audit/verify-chain", headers={"Authorization": f"Bearer {eu_tok}"}).status_code == 403
+        # Create an audit log via admin loan charge-off failure/success or direct AuditService
+        import asyncio
+        from audit_service import AuditService
+        from database import SessionLocal
+
+        async def _write_audit():
+            async with SessionLocal() as adb:
+                await AuditService.log_action(adb, "security_self_test", "system", 1, user_id=1, new_value={"ok": True})
+
+        asyncio.run(_write_audit())
+        vc1 = client.get("/api/v1/audit/verify-chain", headers=admin_hdr)
+        assert vc1.status_code == 200
+        assert vc1.json()["valid"] is True
+        assert vc1.json()["checked_chained_entries"] >= 1
+
+        # Tamper with the latest chained audit log entry and confirm detection
+        with SyncSessionLocal() as db:
+            last_entry = db.query(AuditLog).order_by(AuditLog.id.desc()).first()
+            tampered_id = last_entry.id
+            last_entry.details = last_entry.details.replace('"ok": true', '"ok": false')
+            db.commit()
+
+        vc2 = client.get("/api/v1/audit/verify-chain", headers=admin_hdr)
+        assert vc2.status_code == 200
+        assert vc2.json()["valid"] is False
+        assert tampered_id in vc2.json()["broken_ids"]
+
+
+
+def test_transfer_hardening_sanctions_velocity_paybill_and_directory_privacy(monkeypatch):
+    from fastapi.testclient import TestClient
+    import main
+    import routers.auth_v1_api as auth_v1
+    from deps import SyncSessionLocal
+    from models import Account, Ledger, User
+    from rate_limiter_service import get_rate_limiter
+
+    async def _noop_email(*args, **kwargs):
+        return {"success": True}
+
+    monkeypatch.setattr(auth_v1, "send_email", _noop_email, raising=False)
+    get_rate_limiter().requests.clear()
+
+    with TestClient(main.app) as client:
+        for email in ("tr_sender@example.com", "tr_other@example.com"):
+            reg = client.post("/api/v1/auth/register", json={
+                "email": email,
+                "password": "StrongPassword!123",
+                "full_name": email.split("@")[0] + " User",
+                "terms_accepted": True,
+                "privacy_accepted": True,
+            })
+            assert reg.status_code == 201, reg.text
+
+        with SyncSessionLocal() as db:
+            sender = db.query(User).filter(User.email == "tr_sender@example.com").first()
+            other = db.query(User).filter(User.email == "tr_other@example.com").first()
+            sender.kyc_status = "approved"
+            sender.is_verified = True
+            sender.region = "US"
+            other.kyc_status = "approved"
+            other.is_verified = True
+
+            s_acc = db.query(Account).filter(Account.owner_id == sender.id).first()
+            if not s_acc:
+                s_acc = Account(owner_id=sender.id, account_number="1099001122", account_type="checking", balance=60000.0, status="active")
+                db.add(s_acc)
+            else:
+                s_acc.balance = 60000.0
+            o_acc = db.query(Account).filter(Account.owner_id == other.id).first()
+            if not o_acc:
+                o_acc = Account(owner_id=other.id, account_number="1099003344", account_type="checking", balance=1000.0, status="active")
+                db.add(o_acc)
+            db.commit()
+            sender_id = sender.id
+
+        s_tok = client.post("/api/v1/auth/login", data={"username": "tr_sender@example.com", "password": "StrongPassword!123"}).json()["access_token"]
+        o_tok = client.post("/api/v1/auth/login", data={"username": "tr_other@example.com", "password": "StrongPassword!123"}).json()["access_token"]
+        s_hdr = {"Authorization": f"Bearer {s_tok}"}
+        o_hdr = {"Authorization": f"Bearer {o_tok}"}
+
+        # 1. GET /api/recipients must NOT leak other users' email or account_number
+        recs = client.get("/api/recipients", headers=s_hdr)
+        assert recs.status_code == 200
+        assert "1099003344" not in recs.text
+        assert "tr_other@example.com" not in recs.text
+
+        # 2. Sanctioned destination country & OFAC-matched counterparty name blocked on /api/user/transfers
+        r_dest = client.post(
+            "/api/user/transfers",
+            headers=s_hdr,
+            json={"recipient_name": "John Doe", "recipient_account": "99998888", "amount": 50, "country": "IR"},
+        )
+        assert r_dest.status_code == 403
+        r_sdn = client.post(
+            "/api/user/transfers",
+            headers=s_hdr,
+            json={"recipient_name": "OFAC_BLOCKED Holdings", "recipient_account": "99998888", "amount": 50, "country": "US"},
+        )
+        assert r_sdn.status_code == 403
+
+        # 3. /api/bills rejects NaN, supports Idempotency-Key, and creates a LedgerEntry debit
+        assert client.post("/api/bills", headers=s_hdr, json={"biller": "Electric Co", "amount": "NaN"}).status_code == 400
+        bill_ok = client.post(
+            "/api/bills",
+            headers={**s_hdr, "Idempotency-Key": "bill-idem-1"},
+            json={"biller": "Electric Co", "amount": 125.50},
+        )
+        assert bill_ok.status_code == 201, bill_ok.text
+        bill_replay = client.post(
+            "/api/bills",
+            headers={**s_hdr, "Idempotency-Key": "bill-idem-1"},
+            json={"biller": "Electric Co", "amount": 125.50},
+        )
+        assert bill_replay.status_code == 201
+        assert bill_replay.json()["reference_number"] == bill_ok.json()["reference_number"]
+
+        with SyncSessionLocal() as db:
+            le = db.query(Ledger).filter(Ledger.reference_number == bill_ok.json()["reference_number"]).first()
+            assert le is not None and float(le.amount) == 125.50
+
+        # 4. /api/transfers/{id} confirm & cancel cannot be invoked by another user (403)
+        tx_id = bill_ok.json()["id"]
+        assert client.get(f"/api/transfers/{tx_id}", headers=o_hdr).status_code == 403
+        assert client.post(f"/api/transfers/{tx_id}/confirm", headers=o_hdr).status_code == 403
+        assert client.post(f"/api/transfers/{tx_id}/cancel", headers=o_hdr).status_code == 403
+        assert client.post(f"/api/transfers/{tx_id}/cancel", headers=s_hdr).status_code == 400  # already completed
+
+
+def test_transfer_pin_and_biometric_only_step_up(monkeypatch):
+    import base64
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from fastapi.testclient import TestClient
+    import main
+    import routers.auth_v1_api as auth_v1
+    from deps import SyncSessionLocal
+    from models import Account, User
+    from otp_service import otp_service as _otp_svc
+    from payment_rail_service import PaymentRailService
+    from rate_limiter_service import get_rate_limiter
+
+    async def _noop_email(*args, **kwargs):
+        return {"success": True}
+
+    async def _mock_payrail(endpoint: str, method: str = "POST", data=None):
+        if endpoint == "/console/accounts":
+            return [{"id": "acc_test_1", "account_number": "88997766"}]
+        if endpoint == "/v1/payment_intents":
+            return {"id": "pi_test_1", "status": "requires_confirmation"}
+        if endpoint.endswith("/confirm"):
+            return {"id": "pi_test_1", "status": "succeeded", "routing_logs": []}
+        return {"status": "ok"}
+
+    monkeypatch.setattr(auth_v1, "send_email", _noop_email, raising=False)
+    monkeypatch.setattr(PaymentRailService, "_call_payrail", staticmethod(_mock_payrail))
+    get_rate_limiter().requests.clear()
+
+    def _b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    with TestClient(main.app) as client:
+        for email in ("pin_user@example.com", "bio_user@example.com", "pin_dest@example.com"):
+            _otp_svc._delete(f"finanza:pin_fail:{email}")
+            reg = client.post("/api/v1/auth/register", json={
+                "email": email,
+                "password": "StrongPassword!123",
+                "full_name": email.split("@")[0],
+                "terms_accepted": True,
+                "privacy_accepted": True,
+            })
+            assert reg.status_code == 201, reg.text
+
+        with SyncSessionLocal() as db:
+            pin_u = db.query(User).filter(User.email == "pin_user@example.com").first()
+            bio_u = db.query(User).filter(User.email == "bio_user@example.com").first()
+            dest_u = db.query(User).filter(User.email == "pin_dest@example.com").first()
+            for idx, u in enumerate((pin_u, bio_u, dest_u), start=1):
+                u.kyc_status = "approved"
+                u.is_verified = True
+                u.region = "US"
+                u.mfa_enabled = False
+                u.mfa_secret = None
+                acc = db.query(Account).filter(Account.owner_id == u.id).first()
+                if not acc:
+                    acc = Account(
+                        owner_id=u.id,
+                        account_number=f"20990000{idx}",
+                        account_type="checking",
+                        balance=50000.0,
+                        status="active",
+                    )
+                    db.add(acc)
+                else:
+                    acc.balance = 50000.0
+                    acc.status = "active"
+            # Give pin_user a second checking account for FX transfer testing
+            pin_eur_acc = Account(
+                owner_id=pin_u.id,
+                account_number="2099000099",
+                account_type="savings",
+                currency="USD",
+                balance=1000.0,
+                status="active",
+            )
+            db.add(pin_eur_acc)
+            db.commit()
+            pin_uid = pin_u.id
+            bio_uid = bio_u.id
+            pin_acc_id = db.query(Account).filter(Account.owner_id == pin_uid, Account.account_number != "2099000099").first().id
+            pin_acc2_id = pin_eur_acc.id
+            dest_acc_num = db.query(Account).filter(Account.owner_id == dest_u.id).first().account_number
+
+        _otp_svc._delete(f"finanza:pin_fail:{pin_uid}")
+        pin_tok = client.post("/api/v1/auth/login", data={"username": "pin_user@example.com", "password": "StrongPassword!123"}).json()["access_token"]
+        bio_tok = client.post("/api/v1/auth/login", data={"username": "bio_user@example.com", "password": "StrongPassword!123"}).json()["access_token"]
+        pin_hdr = {"Authorization": f"Bearer {pin_tok}"}
+        bio_hdr = {"Authorization": f"Bearer {bio_tok}"}
+
+        # 1. Weak PIN & wrong account password rejected
+        assert client.post(
+            "/api/v1/auth/transfer-pin/set",
+            headers=pin_hdr,
+            json={"new_pin": "1234", "current_password": "StrongPassword!123"},
+        ).status_code == 400
+        assert client.post(
+            "/api/v1/auth/transfer-pin/set",
+            headers=pin_hdr,
+            json={"new_pin": "4829", "current_password": "WrongPassword!"},
+        ).status_code in (401, 403)
+
+        # 2. Setting valid Transfer PIN updates /transfer-pin/status and /step-up/options
+        set_res = client.post(
+            "/api/v1/auth/transfer-pin/set",
+            headers=pin_hdr,
+            json={"new_pin": "4829", "current_password": "StrongPassword!123"},
+        )
+        assert set_res.status_code == 200, set_res.text
+        st = client.get("/api/v1/auth/transfer-pin/status", headers=pin_hdr)
+        assert st.status_code == 200 and st.json()["has_transfer_pin"] is True
+        opts = client.post("/api/v1/auth/step-up/options", headers=pin_hdr, json={"action": "transfer"})
+        assert opts.status_code == 200 and opts.json()["has_transfer_pin"] is True
+
+        # Enable currencies on pin_acc_id so FX rail can execute once authorized
+        assert client.post(
+            "/api/v1/currencies/enable",
+            headers=pin_hdr,
+            json={"account_id": pin_acc_id, "base_currency": "USD", "secondary_currencies": "EUR,GBP"},
+        ).status_code == 200
+
+        def _get_pin_step_up() -> str:
+            r = client.post("/api/v1/auth/step-up/verify", headers=pin_hdr, json={"action": "transfer", "pin": "4829"})
+            assert r.status_code == 200, r.text
+            return r.json()["step_up_token"]
+
+        # 3. With Transfer PIN enabled, even small ($25) outbound calls require X-Step-Up-Token
+        tr_body = {"recipient_account": dest_acc_num, "amount": 25.0, "transfer_type": "internal", "description": "Small pin transfer"}
+        assert client.post("/api/user/transfers", headers=pin_hdr, json=tr_body).status_code == 403
+        assert client.post(
+            "/api/user/transfers",
+            headers={**pin_hdr, "X-Step-Up-Token": _get_pin_step_up()},
+            json=tr_body,
+        ).status_code == 200
+
+        bill_body = {"biller": "Water Utility", "amount": 25.0}
+        assert client.post("/api/bills", headers=pin_hdr, json=bill_body).status_code == 403
+        assert client.post(
+            "/api/bills",
+            headers={**pin_hdr, "X-Step-Up-Token": _get_pin_step_up()},
+            json=bill_body,
+        ).status_code == 201
+
+        ach_body = {"receiving_account": "88997766", "receiving_routing": "021000021", "amount": 25.0, "description": "Small ACH"}
+        assert client.post("/api/v1/payments/ach", headers=pin_hdr, json=ach_body).status_code == 403
+        assert client.post(
+            "/api/v1/payments/ach",
+            headers={**pin_hdr, "X-Step-Up-Token": _get_pin_step_up()},
+            json=ach_body,
+        ).status_code == 200
+
+        fx_body = {"from_account_id": pin_acc_id, "to_account_id": pin_acc2_id, "from_currency": "USD", "to_currency": "EUR", "amount": 25.0}
+        assert client.post("/api/v1/fx/transfer", headers=pin_hdr, json=fx_body).status_code == 403
+        fx_ok = client.post(
+            "/api/v1/fx/transfer",
+            headers={**pin_hdr, "X-Step-Up-Token": _get_pin_step_up()},
+            json=fx_body,
+        )
+        assert fx_ok.status_code != 403
+
+        # 4. Five wrong PIN attempts lock out with 429
+        for attempt in range(5):
+            r_bad = client.post("/api/v1/auth/step-up/verify", headers=pin_hdr, json={"action": "transfer", "pin": "9999"})
+            if attempt < 4:
+                assert r_bad.status_code == 401
+            else:
+                assert r_bad.status_code == 429
+        assert client.post("/api/v1/auth/step-up/verify", headers=pin_hdr, json={"action": "transfer", "pin": "4829"}).status_code == 429
+
+        # 5. Biometric-only user (no TOTP, no PIN) blocked >= $2,500 without step-up, allowed via WebAuthn assertion
+        priv_key = ec.generate_private_key(ec.SECP256R1())
+        spki_der = priv_key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        cred_id = _b64u(b"bio-only-cred-001")
+
+        reg_opts = client.post("/api/v1/auth/biometric/register/options", headers=bio_hdr).json()
+        rp_id = reg_opts["rp"]["id"]
+        reg_origin = f"https://{rp_id}"
+        reg_cdata = json.dumps({
+            "type": "webauthn.create",
+            "challenge": reg_opts["challenge"],
+            "origin": reg_origin,
+        }).encode("utf-8")
+        reg_auth = hashlib.sha256(rp_id.encode("utf-8")).digest() + bytes([0x05]) + struct.pack(">I", 1)
+        reg_ver = client.post(
+            "/api/v1/auth/biometric/register/verify",
+            headers={**bio_hdr, "Origin": reg_origin},
+            json={
+                "credential_id": cred_id,
+                "clientDataJSON": _b64u(reg_cdata),
+                "authenticatorData": _b64u(reg_auth),
+                "publicKey": _b64u(spki_der),
+                "publicKeyAlgorithm": -7,
+                "device_name": "Test FaceID",
+            },
+        )
+        assert reg_ver.status_code == 200, reg_ver.text
+
+        high_tr = {"recipient_account": dest_acc_num, "amount": 2600.0, "transfer_type": "internal", "description": "Bio SCA"}
+        assert client.post("/api/user/transfers", headers=bio_hdr, json=high_tr).status_code == 403
+
+        su_opts = client.post("/api/v1/auth/step-up/options", headers=bio_hdr, json={"action": "transfer"}).json()
+        assert su_opts["has_biometrics"] is True
+        su_rp = su_opts["rpId"]
+        su_origin = f"https://{su_rp}"
+        su_cdata = json.dumps({
+            "type": "webauthn.get",
+            "challenge": su_opts["challenge"],
+            "origin": su_origin,
+        }).encode("utf-8")
+        su_auth = hashlib.sha256(su_rp.encode("utf-8")).digest() + bytes([0x05]) + struct.pack(">I", 2)
+        su_sig = priv_key.sign(su_auth + hashlib.sha256(su_cdata).digest(), ec.ECDSA(hashes.SHA256()))
+        su_ver = client.post(
+            "/api/v1/auth/step-up/verify",
+            headers={**bio_hdr, "Origin": su_origin},
+            json={
+                "action": "transfer",
+                "credential_id": cred_id,
+                "clientDataJSON": _b64u(su_cdata),
+                "authenticatorData": _b64u(su_auth),
+                "signature": _b64u(su_sig),
+            },
+        )
+        assert su_ver.status_code == 200, su_ver.text
+        bio_step_tok = su_ver.json()["step_up_token"]
+        assert client.post(
+            "/api/user/transfers",
+            headers={**bio_hdr, "X-Step-Up-Token": bio_step_tok},
+            json=high_tr,
+        ).status_code == 200
+        assert bio_uid > 0

@@ -506,6 +506,7 @@ async def queue_report(
 @router.get("/task/{task_id}/status")
 async def get_task_status(
     task_id: str,
+    session: SessionDep,
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
     for t in await _load_report_tasks(session):
@@ -530,6 +531,7 @@ async def get_task_status(
 
 @router.get("/tasks")
 async def list_tasks(
+    session: SessionDep,
     current_user: User = Depends(get_current_user),
     status: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
@@ -617,6 +619,7 @@ async def download_report_task(
 
 @router.get("/schedules")
 async def get_schedules(
+    session: SessionDep,
     current_user: User = Depends(get_current_user),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),

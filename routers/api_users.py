@@ -1116,7 +1116,8 @@ async def enable_2fa(
     except ImportError:
         import secrets as _secrets
         secret_key = _secrets.token_hex(20).upper()[:32]
-    current_user.mfa_secret = secret_key
+    from mfa_service import MFAService
+    current_user.mfa_secret = MFAService.encrypt_secret(secret_key)
     current_user.mfa_enabled = True
     db_session.add(current_user)
     await db_session.commit()
@@ -1664,13 +1665,28 @@ async def execute_user_transfer(
                 raise HTTPException(status_code=409, detail="Idempotency-Key reused with different transfer parameters.")
             return cached["response"]
 
-    # Require MFA / Biometric Step-Up on high-value transfers (>= $2,500) when 2FA is enabled
-    if amount_dec >= Decimal("2500.00") and bool(getattr(current_user, "mfa_enabled", False)):
-        if not x_step_up_token or not _wa.consume_step_up_token(x_step_up_token, current_user.id, "transfer"):
-            raise HTTPException(
-                status_code=403,
-                detail="Step-up MFA or biometric verification required for transfers of $2,500 or more.",
-            )
+    from jurisdiction_policy import enforce_jurisdiction_policy
+    j_profile = await enforce_jurisdiction_policy(
+        db_session,
+        current_user,
+        rail=transfer_type,
+        amount_usd=amount_dec,
+        destination_country=country,
+        recipient_name=recipient_name,
+        allow_compliance_queue=True,
+        is_admin_override=bool(getattr(current_user, "is_admin", False)),
+    )
+
+    # Enforce Transfer PIN (always when set) or Device Biometrics / TOTP (above regional SCA threshold)
+    from transfer_auth import enforce_transfer_step_up
+    await enforce_transfer_step_up(
+        db_session,
+        current_user,
+        amount_dec=amount_dec,
+        sca_threshold=j_profile.sca_step_up_threshold_usd,
+        x_step_up_token=x_step_up_token,
+        country_code=j_profile.country_code,
+    )
 
     # Fee calculation (0 for domestic/P2P/bill_pay, 1.5% for international wire)
     fee = round(float(amount_dec) * 0.015, 2) if "international" in transfer_type else 0.0
@@ -3768,10 +3784,10 @@ async def enable_user_two_factor(
     from models import Notification as DBNotification
     from auth_utils import get_password_hash
 
-    secret = getattr(current_user, "mfa_secret", None)
+    secret = MFAService.decrypt_secret(getattr(current_user, "mfa_secret", None))
     if not secret:
         secret = MFAService.generate_secret()
-        current_user.mfa_secret = secret
+        current_user.mfa_secret = MFAService.encrypt_secret(secret)
 
     backup_codes = MFAService.generate_backup_codes(8)
     hashed_codes = [get_password_hash(c) for c in backup_codes]

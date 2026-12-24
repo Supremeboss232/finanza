@@ -313,7 +313,7 @@ def test_signup_biometrics_kyc_and_dual_control():
         reg_cd = json.dumps({
             "type": "webauthn.create",
             "challenge": reg_opts["challenge"],
-            "origin": f"http://{rp_id}",
+            "origin": f"https://{rp_id}",
         }).encode("utf-8")
         reg_auth_data = rp_hash + bytes([0x05]) + struct.pack(">I", 1)
         ver_reg = client.post("/api/v1/auth/biometric/register/verify", headers=claire_hdrs, json={
@@ -332,7 +332,7 @@ def test_signup_biometrics_kyc_and_dual_control():
         login_cd = json.dumps({
             "type": "webauthn.get",
             "challenge": login_opts["challenge"],
-            "origin": f"http://{rp_id}",
+            "origin": f"https://{rp_id}",
         }).encode("utf-8")
         login_auth_data = rp_hash + bytes([0x05]) + struct.pack(">I", 2)
         forged_login = client.post("/api/v1/auth/biometric/login/verify", json={
@@ -348,7 +348,7 @@ def test_signup_biometrics_kyc_and_dual_control():
         login_cd2 = json.dumps({
             "type": "webauthn.get",
             "challenge": login_opts2["challenge"],
-            "origin": f"http://{rp_id}",
+            "origin": f"https://{rp_id}",
         }).encode("utf-8")
         login_auth_data2 = rp_hash + bytes([0x05]) + struct.pack(">I", 2)
         real_sig = priv.sign(login_auth_data2 + hashlib.sha256(login_cd2).digest(), ec.ECDSA(hashes.SHA256()))
@@ -366,7 +366,7 @@ def test_signup_biometrics_kyc_and_dual_control():
         su_cd = json.dumps({
             "type": "webauthn.get",
             "challenge": su_opts["challenge"],
-            "origin": f"http://{rp_id}",
+            "origin": f"https://{rp_id}",
         }).encode("utf-8")
         su_auth = rp_hash + bytes([0x05]) + struct.pack(">I", 3)
         su_sig = priv.sign(su_auth + hashlib.sha256(su_cd).digest(), ec.ECDSA(hashes.SHA256()))

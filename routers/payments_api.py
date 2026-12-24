@@ -3,27 +3,24 @@ Payment API Endpoints - /api/v1/payments/*
 ACH, Wire, RTP, FedNow transfer APIs
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
-from typing import Optional
 from datetime import datetime
-import uuid
-from pydantic import BaseModel
-
-from deps import get_sync_db, get_current_user
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import math
-from models import User, Account, Transaction, Settlement
-from payment_rail_service import (
-    PaymentRailService, ACHService, WireService, RTPService,
-    FedNowService, PaymentRail
-)
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
 from audit_service import AuditService
+from deps import get_current_active_user, get_current_user, get_sync_db
+from idempotency_helper import check_idempotency, save_idempotency
+from models import Account, Settlement, Transaction, User
+from payment_rail_service import ACHService, PaymentRail, PaymentRailService
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
 
-
-# ==================== PYDANTIC MODELS ====================
 
 class ACHTransferRequest(BaseModel):
     receiving_account: str
@@ -53,122 +50,223 @@ class PaymentResponseModel(BaseModel):
     transaction_id: int
 
 
-# ==================== ACH ENDPOINTS ====================
-
-@router.post("/ach", response_model=PaymentResponseModel)
-async def submit_ach_transfer(
-    request: ACHTransferRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
-):
-    """Submit ACH transfer request"""
+def _parse_positive_amount(raw_amount: float) -> Decimal:
+    if not math.isfinite(raw_amount) or raw_amount <= 0:
+        raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
     try:
-        # Validate user has account
-        if not math.isfinite(request.amount) or request.amount <= 0:
-            raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
-        sender_account = db.query(Account).filter(Account.owner_id == current_user.id).with_for_update().first()
+        dec = Decimal(str(raw_amount)).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid transfer amount")
+    if dec <= Decimal("0.00"):
+        raise HTTPException(status_code=400, detail="Transfer amount must be greater than zero")
+    return dec
+
+
+async def _execute_rail_transfer(
+    *,
+    db: Session,
+    current_user: User,
+    rail: PaymentRail,
+    tx_type: str,
+    ref_prefix: str,
+    amount_raw: float,
+    fee_dec: Decimal,
+    description: str,
+    audit_reason: str,
+    idempotency_key: Optional[str],
+    x_step_up_token: Optional[str],
+    payload_fingerprint: str,
+    route_kwargs: dict,
+) -> dict:
+    if not getattr(current_user, "is_admin", False):
+        kyc = (getattr(current_user, "kyc_status", "") or "").lower()
+        if kyc != "approved":
+            raise HTTPException(status_code=403, detail="KYC approval is required before initiating external payments")
+
+    amount_dec = _parse_positive_amount(amount_raw)
+    from jurisdiction_policy import enforce_jurisdiction_policy
+    from transfer_auth import enforce_transfer_step_up
+    j_profile = await enforce_jurisdiction_policy(
+        db,
+        current_user,
+        rail=rail.value.lower(),
+        amount_usd=amount_dec,
+        is_admin_override=bool(getattr(current_user, "is_admin", False)),
+    )
+    await enforce_transfer_step_up(
+        db,
+        current_user,
+        amount_dec=amount_dec,
+        sca_threshold=j_profile.sca_step_up_threshold_usd,
+        x_step_up_token=x_step_up_token,
+        country_code=j_profile.country_code,
+    )
+    total_debit = (amount_dec + fee_dec).quantize(Decimal("0.01"))
+
+    store_key, cached = check_idempotency(tx_type, current_user.id, idempotency_key, payload_fingerprint)
+    if cached is not None:
+        return cached
+
+    try:
+        sender_account = (
+            db.query(Account)
+            .filter(Account.owner_id == current_user.id)
+            .order_by(Account.id.asc())
+            .with_for_update()
+            .first()
+        )
         if not sender_account:
             raise HTTPException(status_code=400, detail="User has no accounts")
-        
-        # Validate sufficient funds
-        if float(sender_account.balance or 0) < float(request.amount):
-            raise HTTPException(status_code=400, detail="Insufficient funds")
-        sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(request.amount), 2)))
+        if (getattr(sender_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+            raise HTTPException(status_code=403, detail=f"Account {sender_account.account_number} is {sender_account.status}")
+
+        current_bal = Decimal(str(sender_account.balance or 0)).quantize(Decimal("0.01"))
+        if current_bal < total_debit:
+            raise HTTPException(
+                status_code=400,
+                detail="Insufficient funds for wire + fee" if fee_dec > 0 else "Insufficient funds",
+            )
+        sender_account.balance = (current_bal - total_debit).quantize(Decimal("0.01"))
         db.add(sender_account)
-        
-        # Create transaction
+
+        ref_num = f"{ref_prefix}-{uuid.uuid4().hex[:10].upper()}"
         transaction = Transaction(
             user_id=current_user.id,
             account_id=sender_account.id,
-            amount=request.amount,
-            transaction_type="ach",
-            description=request.description or "ACH Transfer",
-            reference_number=f"ACH-{uuid.uuid4().hex[:10].upper()}",
+            amount=float(amount_dec),
+            transaction_type=tx_type,
+            description=description,
+            reference_number=ref_num,
             status="pending",
-            direction="debit"
+            direction="debit",
         )
         db.add(transaction)
         db.flush()
-        
-        # Route to ACH
-        result = await PaymentRailService.route_transaction(
-            db, transaction.id, PaymentRail.ACH,
-            receiving_account=request.receiving_account,
-            receiving_routing=request.receiving_routing
-        )
-        
-        # Log audit
-        await AuditService.log_transaction_action(
-            db, "create", transaction.id,
-            new_status="pending", amount=request.amount,
+
+        from ledger_service import LedgerService
+        LedgerService.record_external_rail_debit_sync(
+            db,
             user_id=current_user.id,
-            reason="ACH transfer submitted"
+            transaction_id=transaction.id,
+            amount=total_debit,
+            description=description,
+            reference_number=ref_num,
         )
-        
+
+        result = await PaymentRailService.route_transaction(db, transaction.id, rail, **route_kwargs)
+        if not result.get("success"):
+            err_msg = result.get("error") or f"Failed to route {rail.value} transfer"
+            raise HTTPException(
+                status_code=400 if "routing" in err_msg.lower() else 502,
+                detail=err_msg,
+            )
+        await AuditService.log_transaction_action(
+            db,
+            "create",
+            transaction.id,
+            new_status="pending",
+            amount=float(amount_dec),
+            user_id=current_user.id,
+            reason=audit_reason,
+        )
         db.commit()
-        return {"success": result["success"], "transaction_id": transaction.id}
+        resp = {"success": result["success"], "transaction_id": transaction.id}
+        save_idempotency(store_key, payload_fingerprint, resp)
+        return resp
     except HTTPException:
+        db.rollback()
         raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _get_rail_status(db: Session, current_user: User, transaction_id: int, rail_type: str) -> dict:
+    tx = db.query(Transaction).filter(Transaction.id == transaction_id).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if (
+        not getattr(current_user, "is_admin", False)
+        and tx.user_id != current_user.id
+        and getattr(tx, "recipient_user_id", None) != current_user.id
+    ):
+        raise HTTPException(status_code=403, detail="Not authorized to view this transaction")
+    settlement = db.query(Settlement).filter(
+        Settlement.transaction_id == transaction_id,
+        Settlement.rail_type == rail_type,
+    ).first()
+    if not settlement:
+        raise HTTPException(status_code=404, detail=f"{rail_type} transfer not found")
+    out = {
+        "transaction_id": transaction_id,
+        "rail_type": rail_type,
+        "status": settlement.status,
+    }
+    if rail_type == "ACH":
+        out["settlement_date"] = settlement.settlement_date.isoformat() if settlement.settlement_date else None
+    else:
+        out["settlement_time"] = settlement.settlement_time.isoformat() if settlement.settlement_time else None
+    return out
+
+
+# ==================== ACH ENDPOINTS ====================
+
+@router.post("/ach", response_model=PaymentResponseModel)
+async def submit_ach_transfer(
+    request: ACHTransferRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    x_step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_sync_db),
+):
+    """Submit ACH transfer request."""
+    return await _execute_rail_transfer(
+        db=db,
+        current_user=current_user,
+        rail=PaymentRail.ACH,
+        tx_type="ach",
+        ref_prefix="ACH",
+        amount_raw=request.amount,
+        fee_dec=Decimal("0.00"),
+        description=request.description or "ACH Transfer",
+        audit_reason="ACH transfer submitted",
+        idempotency_key=idempotency_key,
+        x_step_up_token=x_step_up_token,
+        payload_fingerprint=f"ach:{request.receiving_account}:{request.receiving_routing}:{request.amount}",
+        route_kwargs={
+            "receiving_account": request.receiving_account,
+            "receiving_routing": request.receiving_routing,
+        },
+    )
+
+
 @router.get("/ach/{transaction_id}")
 async def get_ach_status(
     transaction_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
+    db: Session = Depends(get_sync_db),
 ):
-    """Get ACH transfer status"""
-    try:
-        tx = db.query(Transaction).filter(Transaction.id == transaction_id).first()
-        if not tx:
-            raise HTTPException(status_code=404, detail="Transaction not found")
-        if not getattr(current_user, "is_admin", False) and tx.user_id != current_user.id and getattr(tx, "recipient_user_id", None) != current_user.id:
-            raise HTTPException(status_code=403, detail="Not authorized to view this transaction")
-        settlement = db.query(Settlement).filter(
-            Settlement.transaction_id == transaction_id,
-            Settlement.rail_type == "ACH"
-        ).first()
-        
-        if not settlement:
-            raise HTTPException(status_code=404, detail="ACH transfer not found")
-        
-        return {
-            "transaction_id": transaction_id,
-            "rail_type": "ACH",
-            "status": settlement.status,
-            "settlement_date": settlement.settlement_date.isoformat() if settlement.settlement_date else None
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    """Get ACH transfer status."""
+    return _get_rail_status(db, current_user, transaction_id, "ACH")
 
 
 @router.post("/ach/batch")
 async def create_ach_batch(
     effective_date: str,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
+    db: Session = Depends(get_sync_db),
 ):
-    """Create ACH batch for submission (admin endpoint)"""
+    """Create ACH batch for submission (admin endpoint)."""
     try:
         from datetime import datetime as dt
-        
+
         if not current_user.is_admin:
             raise HTTPException(status_code=403, detail="Admin only")
-        
         effective = dt.fromisoformat(effective_date).date()
         result = await ACHService.batch_transactions(db, effective)
-        
         await AuditService.log_action(
-            db, "batch_ach", "ach_file", 0,
-            user_id=current_user.id,
-            new_value=result
+            db, "batch_ach", "ach_file", 0, user_id=current_user.id, new_value=result
         )
-        
         return result
     except HTTPException:
         raise
@@ -181,95 +279,41 @@ async def create_ach_batch(
 @router.post("/wire", response_model=PaymentResponseModel)
 async def submit_wire_transfer(
     request: WireTransferRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    x_step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_sync_db),
 ):
-    """Submit wire transfer request"""
-    try:
-        if not math.isfinite(request.amount) or request.amount <= 0:
-            raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
-        sender_account = db.query(Account).filter(Account.owner_id == current_user.id).with_for_update().first()
-        if not sender_account:
-            raise HTTPException(status_code=400, detail="User has no accounts")
-        
-        # Wire fee
-        wire_fee = 15.0
-        total_amount = request.amount + wire_fee
-        
-        if float(sender_account.balance or 0) < float(total_amount):
-            raise HTTPException(status_code=400, detail="Insufficient funds for wire + fee")
-        sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(total_amount), 2)))
-        db.add(sender_account)
-        
-        # Create transaction
-        transaction = Transaction(
-            user_id=current_user.id,
-            account_id=sender_account.id,
-            amount=request.amount,
-            transaction_type="wire_transfer",
-            description=f"Wire to {request.receiving_bank}",
-            reference_number=f"WIR-{uuid.uuid4().hex[:10].upper()}",
-            status="pending",
-            direction="debit"
-        )
-        db.add(transaction)
-        db.flush()
-        
-        # Route to Wire
-        result = await PaymentRailService.route_transaction(
-            db, transaction.id, PaymentRail.WIRE,
-            receiving_bank=request.receiving_bank,
-            receiving_routing=request.receiving_routing,
-            receiving_account=request.receiving_account
-        )
-        
-        await AuditService.log_transaction_action(
-            db, "create", transaction.id,
-            new_status="pending", amount=request.amount,
-            user_id=current_user.id,
-            reason=f"Wire transfer to {request.receiving_bank}"
-        )
-        
-        db.commit()
-        return {"success": result["success"], "transaction_id": transaction.id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
+    """Submit wire transfer request."""
+    return await _execute_rail_transfer(
+        db=db,
+        current_user=current_user,
+        rail=PaymentRail.WIRE,
+        tx_type="wire_transfer",
+        ref_prefix="WIR",
+        amount_raw=request.amount,
+        fee_dec=Decimal("15.00"),
+        description=f"Wire to {request.receiving_bank}",
+        audit_reason=f"Wire transfer to {request.receiving_bank}",
+        idempotency_key=idempotency_key,
+        x_step_up_token=x_step_up_token,
+        payload_fingerprint=f"wire:{request.receiving_bank}:{request.receiving_routing}:{request.receiving_account}:{request.amount}",
+        route_kwargs={
+            "receiving_bank": request.receiving_bank,
+            "receiving_routing": request.receiving_routing,
+            "receiving_account": request.receiving_account,
+        },
+    )
 
 
 @router.get("/wire/{transaction_id}")
 async def get_wire_status(
     transaction_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
+    db: Session = Depends(get_sync_db),
 ):
-    """Get wire transfer status"""
-    try:
-        tx = db.query(Transaction).filter(Transaction.id == transaction_id).first()
-        if not tx:
-            raise HTTPException(status_code=404, detail="Transaction not found")
-        if not getattr(current_user, "is_admin", False) and tx.user_id != current_user.id and getattr(tx, "recipient_user_id", None) != current_user.id:
-            raise HTTPException(status_code=403, detail="Not authorized to view this transaction")
-        settlement = db.query(Settlement).filter(
-            Settlement.transaction_id == transaction_id,
-            Settlement.rail_type == "Wire"
-        ).first()
-        
-        if not settlement:
-            raise HTTPException(status_code=404, detail="Wire transfer not found")
-        
-        return {
-            "transaction_id": transaction_id,
-            "rail_type": "Wire",
-            "status": settlement.status,
-            "settlement_time": settlement.settlement_time.isoformat() if settlement.settlement_time else None
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    """Get wire transfer status."""
+    return _get_rail_status(db, current_user, transaction_id, "Wire")
 
 
 # ==================== RTP ENDPOINTS ====================
@@ -277,53 +321,27 @@ async def get_wire_status(
 @router.post("/rtp", response_model=PaymentResponseModel)
 async def submit_rtp_transfer(
     request: ACHTransferRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    x_step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_sync_db),
 ):
-    """Submit Real-Time Payment (RTP) transfer"""
-    try:
-        if not math.isfinite(request.amount) or request.amount <= 0:
-            raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
-        sender_account = db.query(Account).filter(Account.owner_id == current_user.id).with_for_update().first()
-        if not sender_account:
-            raise HTTPException(status_code=400, detail="User has no accounts")
-        
-        if float(sender_account.balance or 0) < float(request.amount):
-            raise HTTPException(status_code=400, detail="Insufficient funds")
-        sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(request.amount), 2)))
-        db.add(sender_account)
-        
-        transaction = Transaction(
-            user_id=current_user.id,
-            account_id=sender_account.id,
-            amount=request.amount,
-            transaction_type="rtp",
-            description=request.description or "RTP Transfer",
-            reference_number=f"RTP-{uuid.uuid4().hex[:10].upper()}",
-            status="pending",
-            direction="debit"
-        )
-        db.add(transaction)
-        db.flush()
-        
-        result = await PaymentRailService.route_transaction(
-            db, transaction.id, PaymentRail.RTP
-        )
-        
-        await AuditService.log_transaction_action(
-            db, "create", transaction.id,
-            new_status="pending", amount=request.amount,
-            user_id=current_user.id,
-            reason="RTP transfer submitted"
-        )
-        
-        db.commit()
-        return {"success": result["success"], "transaction_id": transaction.id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
+    """Submit Real-Time Payment (RTP) transfer."""
+    return await _execute_rail_transfer(
+        db=db,
+        current_user=current_user,
+        rail=PaymentRail.RTP,
+        tx_type="rtp",
+        ref_prefix="RTP",
+        amount_raw=request.amount,
+        fee_dec=Decimal("0.00"),
+        description=request.description or "RTP Transfer",
+        audit_reason="RTP transfer submitted",
+        idempotency_key=idempotency_key,
+        x_step_up_token=x_step_up_token,
+        payload_fingerprint=f"rtp:{request.receiving_account}:{request.receiving_routing}:{request.amount}",
+        route_kwargs={},
+    )
 
 
 # ==================== FEDNOW ENDPOINTS ====================
@@ -331,122 +349,24 @@ async def submit_rtp_transfer(
 @router.post("/fednow", response_model=PaymentResponseModel)
 async def submit_fednow_transfer(
     request: ACHTransferRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    x_step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_sync_db),
 ):
-    """Submit FedNow instant payment"""
-    try:
-        if not math.isfinite(request.amount) or request.amount <= 0:
-            raise HTTPException(status_code=400, detail="Transfer amount must be a finite positive number")
-        sender_account = db.query(Account).filter(Account.owner_id == current_user.id).with_for_update().first()
-        if not sender_account:
-            raise HTTPException(status_code=400, detail="User has no accounts")
-        
-        if float(sender_account.balance or 0) < float(request.amount):
-            raise HTTPException(status_code=400, detail="Insufficient funds")
-        sender_account.balance = Decimal(str(round(float(sender_account.balance or 0) - float(request.amount), 2)))
-        db.add(sender_account)
-        
-        transaction = Transaction(
-            user_id=current_user.id,
-            account_id=sender_account.id,
-            amount=request.amount,
-            transaction_type="fednow",
-            description=request.description or "FedNow Transfer",
-            reference_number=f"FDN-{uuid.uuid4().hex[:10].upper()}",
-            status="pending",
-            direction="debit"
-        )
-        db.add(transaction)
-        db.flush()
-        
-        result = await PaymentRailService.route_transaction(
-            db, transaction.id, PaymentRail.FEDNOW
-        )
-        
-        await AuditService.log_transaction_action(
-            db, "create", transaction.id,
-            new_status="pending", amount=request.amount,
-            user_id=current_user.id,
-            reason="FedNow transfer submitted"
-        )
-        
-        db.commit()
-        return {"success": result["success"], "transaction_id": transaction.id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# ==================== SETTLEMENT STATUS ====================
-
-@router.get("/settlement/{transaction_id}")
-async def get_settlement_status(
-    transaction_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
-):
-    """Get settlement status for transaction"""
-    try:
-        tx = db.query(Transaction).filter(Transaction.id == transaction_id).first()
-        if not tx:
-            raise HTTPException(status_code=404, detail="Transaction not found")
-        if not getattr(current_user, "is_admin", False) and tx.user_id != current_user.id and getattr(tx, "recipient_user_id", None) != current_user.id:
-            raise HTTPException(status_code=403, detail="Not authorized to view this transaction")
-        settlement = db.query(Settlement).filter(
-            Settlement.transaction_id == transaction_id
-        ).first()
-        
-        if not settlement:
-            raise HTTPException(status_code=404, detail="Settlement not found")
-        
-        return {
-            "transaction_id": transaction_id,
-            "rail_type": settlement.rail_type,
-            "status": settlement.status,
-            "settlement_date": settlement.settlement_date.isoformat() if settlement.settlement_date else None,
-            "settlement_time": settlement.settlement_time.isoformat() if settlement.settlement_time else None,
-            "retry_count": settlement.retry_count
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get("/batch/{batch_id}")
-async def get_batch_details(
-    batch_id: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_sync_db)
-):
-    """Get ACH batch details (admin)"""
-    try:
-        if not current_user.is_admin:
-            raise HTTPException(status_code=403, detail="Admin only")
-        
-        from models import ACHFile
-        
-        batch = None
-        if str(batch_id).isdigit():
-            batch = db.query(ACHFile).filter(ACHFile.id == int(batch_id)).first()
-        if not batch:
-            batch = db.query(ACHFile).filter(ACHFile.file_name == batch_id).first()
-        if not batch:
-            raise HTTPException(status_code=404, detail="Batch not found")
-        
-        return {
-            "file_id": getattr(batch, "file_id", None) or f"ACH-{batch.id:04d}",
-            "batch_number": getattr(batch, "batch_number", batch.id),
-            "file_name": batch.file_name,
-            "status": batch.status,
-            "total_entries": getattr(batch, "total_entries", 0),
-            "total_amount": float(getattr(batch, "total_amount", 0.0) or 0.0),
-            "created_at": batch.created_at.isoformat() if batch.created_at else None,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    """Submit FedNow instant payment."""
+    return await _execute_rail_transfer(
+        db=db,
+        current_user=current_user,
+        rail=PaymentRail.FEDNOW,
+        tx_type="fednow",
+        ref_prefix="FDN",
+        amount_raw=request.amount,
+        fee_dec=Decimal("0.00"),
+        description=request.description or "FedNow Transfer",
+        audit_reason="FedNow transfer submitted",
+        idempotency_key=idempotency_key,
+        x_step_up_token=x_step_up_token,
+        payload_fingerprint=f"fednow:{request.receiving_account}:{request.receiving_routing}:{request.amount}",
+        route_kwargs={},
+    )

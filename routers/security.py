@@ -281,7 +281,7 @@ async def get_2fa_setup(
     db_session: SessionDep = None,
 ):
     """Generate TOTP setup secret, QR code, and available 2FA methods."""
-    secret = current_user.mfa_secret or MFAService.generate_secret()
+    secret = MFAService.decrypt_secret(current_user.mfa_secret) or MFAService.generate_secret()
     uri = MFAService.get_provisioning_uri(secret, current_user.email, app_name="Finanza Bank")
     qr_code = MFAService.generate_qr_code(uri)
     return {

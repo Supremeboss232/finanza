@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status, Body
 import hashlib
+import math
 from typing import List, Optional
 from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,16 +85,24 @@ async def create_transfer(
         amount = float(amount_dec)
         description = (transfer_data.description or "Transfer between users")[:255]
 
-        if amount_dec > Decimal("10000.00"):
-            raise HTTPException(status_code=400, detail="Amount exceeds maximum transfer limit")
+        from jurisdiction_policy import enforce_jurisdiction_policy
+        profile = await enforce_jurisdiction_policy(
+            db_session,
+            current_user,
+            rail="internal",
+            amount_usd=amount_dec,
+            is_admin_override=bool(getattr(current_user, "is_admin", False)),
+        )
 
-        # Require MFA / Biometric Step-Up on high-value transfers (>= $2,500) if user has MFA or biometrics enrolled
-        if amount_dec >= Decimal("2500.00") and bool(getattr(current_user, "mfa_enabled", False)):
-            if not x_step_up_token or not _wa.consume_step_up_token(x_step_up_token, current_user.id, "transfer"):
-                raise HTTPException(
-                    status_code=403,
-                    detail="Step-up MFA or biometric verification required for transfers of $2,500 or more."
-                )
+        from transfer_auth import enforce_transfer_step_up
+        await enforce_transfer_step_up(
+            db_session,
+            current_user,
+            amount_dec=amount_dec,
+            sca_threshold=profile.sca_step_up_threshold_usd,
+            x_step_up_token=x_step_up_token,
+            country_code=profile.country_code,
+        )
 
         # Idempotency check (24h window) to prevent duplicate transfers on retries
         idem_store_key = None
@@ -172,6 +181,44 @@ async def create_transfer(
         )
         if not is_valid:
             raise HTTPException(status_code=403, detail=f"Recipient account validation failed: {reason}")
+
+        # Enforce account status, active holds, and balance UNDER the FOR UPDATE lock (eliminates TOCTOU double-spend)
+        if (getattr(sender_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+            raise HTTPException(status_code=403, detail=f"Sender account is {sender_account.status}")
+        if (getattr(recipient_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+            raise HTTPException(status_code=403, detail=f"Recipient account is {recipient_account.status}")
+
+        hold_total = Decimal("0.00")
+        try:
+            from models import AccountHold, DepositHold
+            from sqlalchemy import func as _sql_func
+            acct_hold_res = await db_session.execute(
+                select(AccountHold).where(
+                    AccountHold.account_id == sender_account.id,
+                    AccountHold.released_at == None,
+                )
+            )
+            active_acct_hold = acct_hold_res.scalars().first()
+            if active_acct_hold:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Outbound transfers are blocked due to an active account hold: {active_acct_hold.reason}",
+                )
+            dep_hold_res = await db_session.execute(
+                select(_sql_func.coalesce(_sql_func.sum(DepositHold.hold_amount), 0)).where(
+                    DepositHold.account_id == sender_account.id,
+                    DepositHold.status == "active",
+                )
+            )
+            hold_total = Decimal(str(dep_hold_res.scalar() or 0)).quantize(Decimal("0.01"))
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+        locked_bal = Decimal(str(sender_account.balance or 0)).quantize(Decimal("0.01"))
+        if (locked_bal - hold_total) < amount_dec:
+            raise HTTPException(status_code=400, detail="Insufficient available balance after holds")
         
         # Generate reference number for audit trail
         reference_number = str(uuid.uuid4())
@@ -186,6 +233,7 @@ async def create_transfer(
         sender_transaction = DBTransaction(
             user_id=current_user.id,           # [OK] Sender
             account_id=sender_account.id,      # [OK] From where
+            recipient_user_id=recipient_id,
             transaction_type="transfer",       # [OK] What type
             amount=-amount,                    # [OK] NEGATIVE (money out)
             status=status_to_set,              # [OK] Completed or blocked
@@ -307,12 +355,12 @@ async def get_transfers(
 ):
     """Get transfer history for current user."""
     try:
-        # Get transactions for the current user (both sent and received)
+        # Get transactions belonging strictly to current_user (never substring-match description)
         result = await db_session.execute(
             select(DBTransaction)
             .filter(
-                (DBTransaction.user_id == current_user.id) | 
-                (DBTransaction.description.contains(f"to {current_user.id}"))
+                (DBTransaction.user_id == current_user.id) |
+                (DBTransaction.recipient_user_id == current_user.id)
             )
             .order_by(DBTransaction.created_at.desc())
             .offset(skip)
@@ -345,9 +393,25 @@ async def get_transfer(
     current_user: User = Depends(get_current_user),
     db_session: SessionDep = None
 ):
-    """Get transfer details."""
-    # Transfer details functionality to be implemented
-    return {}
+    """Get transfer details (owner, recipient, or admin only)."""
+    tx = await db_session.get(DBTransaction, transfer_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transfer not found")
+    if (
+        not getattr(current_user, "is_admin", False)
+        and tx.user_id != current_user.id
+        and getattr(tx, "recipient_user_id", None) != current_user.id
+    ):
+        raise HTTPException(status_code=403, detail="Not authorized to view this transfer")
+    return {
+        "id": tx.id,
+        "type": tx.transaction_type or "transfer",
+        "amount": float(tx.amount),
+        "status": tx.status,
+        "reference_id": tx.reference_number,
+        "description": tx.description,
+        "created_at": tx.created_at.isoformat() if tx.created_at else None,
+    }
 
 
 @router.post("/transfers/{transfer_id}/confirm", status_code=status.HTTP_200_OK)
@@ -356,12 +420,21 @@ async def confirm_transfer(
     current_user: User = Depends(get_current_user),
     db_session: SessionDep = None
 ):
-    """Confirm a pending transfer."""
+    """Inspect/confirm ownership of a transfer (completed transfers settle atomically at creation)."""
+    tx = await db_session.get(DBTransaction, transfer_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transfer not found")
+    if tx.user_id != current_user.id and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Not authorized to confirm this transfer")
+    if tx.status in ("blocked", "pending_compliance") and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Compliance/KYC review is required before completing this transfer")
+    if tx.status == "cancelled":
+        raise HTTPException(status_code=400, detail="Cannot confirm a cancelled transfer")
     return {
-        "id": transfer_id,
-        "status": "completed",
-        "message": "Transfer completed successfully",
-        "reference_id": "TRF20240115001"
+        "id": tx.id,
+        "status": tx.status,
+        "message": f"Transfer status is {tx.status}",
+        "reference_id": tx.reference_number,
     }
 
 
@@ -371,11 +444,23 @@ async def cancel_transfer(
     current_user: User = Depends(get_current_user),
     db_session: SessionDep = None
 ):
-    """Cancel a pending transfer."""
+    """Cancel a pending/blocked transfer (owner or admin only)."""
+    tx = await db_session.get(DBTransaction, transfer_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transfer not found")
+    if tx.user_id != current_user.id and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Not authorized to cancel this transfer")
+    if tx.status in ("completed", "settled"):
+        raise HTTPException(status_code=400, detail="Completed transfers cannot be cancelled")
+    if tx.status == "cancelled":
+        return {"id": tx.id, "status": "cancelled", "message": "Transfer already cancelled"}
+    tx.status = "cancelled"
+    db_session.add(tx)
+    await db_session.commit()
     return {
-        "id": transfer_id,
+        "id": tx.id,
         "status": "cancelled",
-        "message": "Transfer cancelled successfully"
+        "message": "Transfer cancelled successfully",
     }
 
 
@@ -430,40 +515,62 @@ async def get_recipients(
     except Exception:
         saved_recipients = []
 
-    other_users_res = await db_session.execute(
-        select(DBUser, DBAccount)
-        .join(DBAccount, DBAccount.owner_id == DBUser.id)
-        .where(DBUser.id != current_user.id, DBUser.is_active == True)
-        .limit(10)
-    )
-    internal_list = []
-    for u, a in other_users_res.all():
-        internal_list.append({
-            "id": f"internal_{a.id}",
-            "name": u.full_name or u.username or u.email,
-            "email": u.email,
-            "account_number": a.account_number,
-            "routing_number": "021000021",
-            "account_type": a.account_type or "checking",
-            "bank_name": "Finanza Bank (Internal)",
-            "is_internal": True,
-        })
-    return saved_recipients + internal_list
+    return saved_recipients
 
 
 @router.post("/bills", status_code=status.HTTP_201_CREATED)
 async def pay_bill(
     bill_data: dict,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    x_step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
     current_user: DBUser = Depends(get_current_user),
     db_session: SessionDep = None
 ):
-    """Create a ledger-backed bill payment."""
-    amount = float(bill_data.get("amount") or 0)
+    """Create a locked, KYC-gated, ledger-backed bill payment."""
+    if not getattr(current_user, "is_active", True) or getattr(current_user, "is_frozen", False) or getattr(current_user, "is_suspended", False):
+        raise HTTPException(status_code=403, detail="Account is restricted from outbound payments")
+    if not getattr(current_user, "is_admin", False) and (getattr(current_user, "kyc_status", "") or "").lower() != "approved":
+        raise HTTPException(status_code=403, detail="KYC approval is required before paying bills")
+
+    try:
+        amount = float(bill_data.get("amount") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid bill payment amount")
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Bill payment amount must be a finite number greater than $0.00")
+
+    amount_dec = Decimal(str(amount)).quantize(Decimal("0.01"))
+    if amount_dec <= Decimal("0.00"):
+        raise HTTPException(status_code=400, detail="Bill payment amount must be at least $0.01")
+
     biller = (bill_data.get("biller") or bill_data.get("payee_name") or "Utility Biller").strip()
     from_account_id = bill_data.get("from_account_id")
 
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Bill payment amount must be greater than $0.00")
+    from idempotency_helper import check_idempotency, save_idempotency
+    from jurisdiction_policy import enforce_jurisdiction_policy
+    from transfer_auth import enforce_transfer_step_up
+
+    bill_profile = await enforce_jurisdiction_policy(
+        db_session,
+        current_user,
+        rail="bill_pay",
+        amount_usd=amount_dec,
+        recipient_name=biller,
+        is_admin_override=bool(getattr(current_user, "is_admin", False)),
+    )
+    await enforce_transfer_step_up(
+        db_session,
+        current_user,
+        amount_dec=amount_dec,
+        sca_threshold=bill_profile.sca_step_up_threshold_usd,
+        x_step_up_token=x_step_up_token,
+        country_code=bill_profile.country_code,
+    )
+
+    fp = f"bill:{from_account_id}:{biller}:{amount_dec}"
+    store_key, cached = check_idempotency("bill_pay_legacy", current_user.id, idempotency_key, fp)
+    if cached is not None:
+        return cached
 
     acct_stmt = select(DBAccount).where(DBAccount.owner_id == current_user.id)
     if from_account_id:
@@ -473,27 +580,30 @@ async def pay_bill(
                 DBAccount.owner_id == current_user.id,
             )
         except (ValueError, TypeError):
-            pass
+            raise HTTPException(status_code=400, detail="Invalid source account ID")
 
-    acct_res = await db_session.execute(acct_stmt.order_by(DBAccount.id.asc()))
+    acct_res = await db_session.execute(acct_stmt.order_by(DBAccount.id.asc()).with_for_update())
     sender_account = acct_res.scalars().first()
     if not sender_account:
         raise HTTPException(status_code=400, detail="No active bank account found")
+    if (getattr(sender_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+        raise HTTPException(status_code=403, detail=f"Account {sender_account.account_number} is {sender_account.status}")
 
-    if float(sender_account.balance or 0) < amount:
+    bal_dec = Decimal(str(sender_account.balance or 0)).quantize(Decimal("0.01"))
+    if bal_dec < amount_dec:
         raise HTTPException(
             status_code=400,
-            detail=f"Insufficient account balance (${float(sender_account.balance or 0):,.2f}) to pay bill of ${amount:,.2f}",
+            detail=f"Insufficient account balance (${float(bal_dec):,.2f}) to pay bill of ${float(amount_dec):,.2f}",
         )
 
-    sender_account.balance = float(sender_account.balance or 0) - amount
+    sender_account.balance = (bal_dec - amount_dec).quantize(Decimal("0.01"))
     db_session.add(sender_account)
 
-    ref_num = f"BILL-{int(datetime.utcnow().timestamp())}-{current_user.id}"
+    ref_num = f"BILL-{uuid.uuid4().hex[:10].upper()}-{current_user.id}"
     tx = DBTransaction(
         user_id=current_user.id,
         account_id=sender_account.id,
-        amount=amount,
+        amount=float(amount_dec),
         transaction_type="bill_pay",
         direction="debit",
         status="completed",
@@ -501,19 +611,30 @@ async def pay_bill(
         reference_number=ref_num,
     )
     db_session.add(tx)
+    await db_session.flush()
+    await LedgerService.record_external_rail_debit_async(
+        db_session,
+        user_id=current_user.id,
+        transaction_id=tx.id,
+        amount=amount_dec,
+        description=tx.description,
+        reference_number=ref_num,
+    )
     await db_session.commit()
     await db_session.refresh(tx)
 
-    return {
+    resp = {
         "id": tx.id,
         "type": "bill_pay",
-        "amount": amount,
+        "amount": float(amount_dec),
         "biller": biller,
         "reference_number": ref_num,
         "new_balance": float(sender_account.balance),
         "status": "completed",
-        "message": f"Bill payment of ${amount:,.2f} to {biller} completed",
+        "message": f"Bill payment of ${float(amount_dec):,.2f} to {biller} completed",
     }
+    save_idempotency(store_key, fp, resp)
+    return resp
 
 
 @router.get("/bills")

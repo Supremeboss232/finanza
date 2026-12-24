@@ -353,28 +353,42 @@ async def execute_due_scheduled_payments(db) -> dict:
     failed_count = 0
 
     try:
+        from decimal import Decimal
         res = await db.execute(
             select(BillPayment).where(
                 BillPayment.status == "scheduled",
                 BillPayment.payment_date <= now,
-            )
+            ).with_for_update()
         )
         due_bills = res.scalars().all()
 
         for bp in due_bills:
-            acc = await db.get(Account, bp.account_id)
+            if bp.status != "scheduled":
+                continue
+            acc_res = await db.execute(
+                select(Account).where(Account.id == bp.account_id).with_for_update()
+            )
+            acc = acc_res.scalar_one_or_none()
             payee = await db.get(Payee, bp.payee_id) if bp.payee_id else None
             payee_name = payee.payee_name if payee else f"Payee #{bp.payee_id}"
-            amount = float(bp.amount or 0)
+            amount_dec = Decimal(str(bp.amount or 0)).quantize(Decimal("0.01"))
+            amount = float(amount_dec)
 
-            if not acc or amount <= 0:
+            if not acc or amount_dec <= Decimal("0.00"):
                 bp.status = "failed"
                 bp.failure_reason = "Invalid account or payment amount"
                 failed_count += 1
                 continue
 
-            current_bal = float(acc.balance or 0)
-            if current_bal < amount:
+            if (getattr(acc, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+                bp.status = "failed"
+                bp.failure_reason = f"Account is {acc.status}"
+                failed_count += 1
+                continue
+
+            current_bal_dec = Decimal(str(acc.balance or 0)).quantize(Decimal("0.01"))
+            current_bal = float(current_bal_dec)
+            if current_bal_dec < amount_dec:
                 bp.retry_count = (bp.retry_count or 0) + 1
                 bp.failure_reason = f"Insufficient funds (balance ${current_bal:,.2f} < ${amount:,.2f})"
                 if bp.retry_count >= 3:
@@ -391,8 +405,8 @@ async def execute_due_scheduled_payments(db) -> dict:
                 failed_count += 1
                 continue
 
-            # Debit account
-            acc.balance = round(current_bal - amount, 2)
+            # Debit account with Decimal precision
+            acc.balance = (current_bal_dec - amount_dec).quantize(Decimal("0.01"))
             db.add(acc)
 
             # Create ledger transaction

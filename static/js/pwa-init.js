@@ -69,8 +69,8 @@
     // Sync valid localStorage JWT into cookies so browser GET navigations (/user/dashboard, etc.) always authenticate
     const activeJwt = getValidJwt();
     if (activeJwt) {
-        document.cookie = 'access_token=' + encodeURIComponent(activeJwt) + '; path=/; max-age=1209600; SameSite=Lax';
-        document.cookie = 'token=' + encodeURIComponent(activeJwt) + '; path=/; max-age=1209600; SameSite=Lax';
+        document.cookie = 'access_token=' + encodeURIComponent(activeJwt) + '; path=/; max-age=1800; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+        document.cookie = 'token=' + encodeURIComponent(activeJwt) + '; path=/; max-age=1800; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
     }
 
     // Check if the current page rendered raw {"detail":"Could not validate credentials"}

@@ -609,105 +609,141 @@ class CurrencyConversionService:
             {"success": bool, "transaction_id": int}
         """
         try:
-            from models import Account, Transaction, CurrencyTransfer
-            
-            # Verify accounts exist
-            from_account = db.query(Account).filter(Account.id == from_account_id).first()
-            to_account = db.query(Account).filter(Account.id == to_account_id).first()
-            
+            from decimal import Decimal
+            import math
+            from models import Account, CurrencyTransfer, Transaction, User
+
+            if not math.isfinite(amount) or amount <= 0:
+                return {"success": False, "error": "Transfer amount must be positive"}
+            if from_account_id == to_account_id:
+                return {"success": False, "error": "Cannot cross-currency transfer to the same account"}
+
+            # Lock accounts in ascending ID order to prevent deadlocks and double-spend
+            locked = (
+                db.query(Account)
+                .filter(Account.id.in_([from_account_id, to_account_id]))
+                .order_by(Account.id.asc())
+                .with_for_update()
+                .all()
+            )
+            by_id = {a.id: a for a in locked}
+            from_account = by_id.get(from_account_id)
+            to_account = by_id.get(to_account_id)
+
             if not from_account or not to_account:
                 return {"success": False, "error": "Account not found"}
-            
+
+            if (getattr(from_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+                return {"success": False, "error": f"Source account is {from_account.status}"}
+
+            owner = db.query(User).filter(User.id == from_account.owner_id).first()
+            if owner and (not getattr(owner, "is_active", True) or ((getattr(owner, "kyc_status", "") or "").lower() != "approved" and not getattr(owner, "is_admin", False))):
+                return {"success": False, "error": "Account holder must be active and KYC-approved"}
+
             # Convert currency
             conversion = await CurrencyConversionService.convert_currency(
                 db=db,
                 amount=amount,
                 from_currency=from_currency,
-                to_currency=to_currency
+                to_currency=to_currency,
+                fee_type=fee_type,
             )
-            
+
             if not conversion["success"]:
                 return {"success": False, "error": conversion["error"]}
-            
-            converted_amount = conversion["converted_amount"]
-            exchange_rate = conversion["exchange_rate"]
-            
-            # Calculate FX fee
-            fee_rates = {
-                "standard": 0.01,
-                "premium": 0.005,
-                "vip": 0.0025
-            }
-            fx_fee = amount * fee_rates.get(fee_type, 0.01)
-            fx_fee_converted = fx_fee * exchange_rate
-            
-            # Verify sufficient balance
-            if from_account.available_balance < amount:
+
+            converted_amount = float(conversion["converted_amount"])
+            exchange_rate = float(conversion["exchange_rate"])
+            fee_rates = {"standard": Decimal("0.01"), "premium": Decimal("0.005"), "vip": Decimal("0.0025")}
+
+            amount_dec = Decimal(str(amount)).quantize(Decimal("0.01"))
+            converted_dec = Decimal(str(converted_amount)).quantize(Decimal("0.01"))
+            fx_fee_dec = (amount_dec * fee_rates.get(fee_type, Decimal("0.01"))).quantize(Decimal("0.01"))
+            total_debit_dec = (amount_dec + fx_fee_dec).quantize(Decimal("0.01"))
+
+            avail_raw = from_account.available_balance if from_account.available_balance is not None else from_account.balance
+            avail_dec = Decimal(str(avail_raw or 0)).quantize(Decimal("0.01"))
+            bal_dec = Decimal(str(from_account.balance or 0)).quantize(Decimal("0.01"))
+            if avail_dec < total_debit_dec or bal_dec < total_debit_dec:
                 return {"success": False, "error": "Insufficient balance"}
-            
-            # Execute transfer
-            from_account.available_balance -= amount
-            from_account.balance -= amount
-            
-            to_account.available_balance += converted_amount
-            to_account.balance += converted_amount
-            
-            # Record transactions
+
+            to_avail_dec = Decimal(str(to_account.available_balance if to_account.available_balance is not None else (to_account.balance or 0))).quantize(Decimal("0.01"))
+            to_bal_dec = Decimal(str(to_account.balance or 0)).quantize(Decimal("0.01"))
+
+            # Execute transfer using Decimal precision
+            if from_account.available_balance is not None:
+                from_account.available_balance = (avail_dec - total_debit_dec).quantize(Decimal("0.01"))
+            from_account.balance = (bal_dec - total_debit_dec).quantize(Decimal("0.01"))
+
+            if to_account.available_balance is not None:
+                to_account.available_balance = (to_avail_dec + converted_dec).quantize(Decimal("0.01"))
+            to_account.balance = (to_bal_dec + converted_dec).quantize(Decimal("0.01"))
+
+            # Record transactions and flush so IDs are populated
             from_transaction = Transaction(
                 account_id=from_account_id,
                 user_id=from_account.owner_id,
-                amount=amount,
+                amount=float(amount_dec),
                 transaction_type="cross_currency_transfer_out",
                 direction="debit",
                 status="completed",
                 description=f"Cross-currency transfer to {to_account_id} ({to_currency})",
-                created_at=datetime.utcnow()
+                created_at=datetime.utcnow(),
             )
-            
             to_transaction = Transaction(
                 account_id=to_account_id,
                 user_id=to_account.owner_id,
-                amount=converted_amount,
+                amount=float(converted_dec),
                 transaction_type="cross_currency_transfer_in",
                 direction="credit",
                 status="completed",
                 description=f"Cross-currency transfer from {from_account_id} ({from_currency})",
-                created_at=datetime.utcnow()
+                created_at=datetime.utcnow(),
             )
-            
             db.add(from_transaction)
             db.add(to_transaction)
-            
-            # Record currency transfer details
+            db.flush()
+
+            from ledger_service import LedgerService
+            import uuid as _uuid
+            fx_ref = f"FX-{_uuid.uuid4().hex[:10].upper()}"
+            from_transaction.reference_number = fx_ref
+            LedgerService.record_external_rail_debit_sync(
+                db,
+                user_id=from_account.owner_id,
+                transaction_id=from_transaction.id,
+                amount=total_debit_dec,
+                description=from_transaction.description,
+                reference_number=fx_ref,
+            )
+
             currency_transfer = CurrencyTransfer(
                 from_account_id=from_account_id,
                 to_account_id=to_account_id,
                 from_currency=from_currency,
                 to_currency=to_currency,
-                from_amount=amount,
-                to_amount=converted_amount,
+                from_amount=float(amount_dec),
+                to_amount=float(converted_dec),
                 exchange_rate=exchange_rate,
-                fx_fee=fx_fee,
+                fx_fee=float(fx_fee_dec),
                 fee_type=fee_type,
                 from_transaction_id=from_transaction.id,
                 to_transaction_id=to_transaction.id,
-                transfer_date=datetime.utcnow()
+                transfer_date=datetime.utcnow(),
             )
-            
             db.add(currency_transfer)
             db.commit()
-            
-            log.info(f"Cross-currency transfer: {amount} {from_currency} -> {converted_amount} {to_currency} (fee: {fx_fee})")
-            
+
+            log.info("Cross-currency transfer: %s %s -> %s %s (fee: %s)", amount_dec, from_currency, converted_dec, to_currency, fx_fee_dec)
             return {
                 "success": True,
                 "from_transaction_id": from_transaction.id,
                 "to_transaction_id": to_transaction.id,
-                "from_amount": amount,
-                "to_amount": converted_amount,
+                "from_amount": float(amount_dec),
+                "to_amount": float(converted_dec),
                 "exchange_rate": exchange_rate,
-                "fx_fee": fx_fee,
-                "fee_type": fee_type
+                "fx_fee": float(fx_fee_dec),
+                "fee_type": fee_type,
             }
         except Exception as e:
             db.rollback()

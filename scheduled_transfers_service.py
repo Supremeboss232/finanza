@@ -192,62 +192,117 @@ class ScheduledTransferService:
         """
         try:
             from models import Account, Transaction
+            from decimal import Decimal
+            import uuid as _uuid
+            from ledger_service import LedgerService
+            from models import Account, Transaction, User
             from models_priority_3 import ScheduledTransfer
-            
-            transfer = db.query(ScheduledTransfer).filter(
-                ScheduledTransfer.id == transfer_id
-            ).first()
-            
+
+            transfer = (
+                db.query(ScheduledTransfer)
+                .filter(ScheduledTransfer.id == transfer_id)
+                .with_for_update()
+                .first()
+            )
+
             if not transfer:
                 return {"success": False, "error": "Transfer not found"}
-            
+
             if transfer.status != "scheduled":
                 return {"success": False, "error": f"Transfer is {transfer.status}"}
-            
-            # Get accounts
-            from_account = db.query(Account).filter(
-                Account.id == transfer.from_account_id
-            ).first()
-            to_account = db.query(Account).filter(
-                Account.id == transfer.to_account_id
-            ).first()
-            
-            # Verify balance
-            if from_account.available_balance < transfer.amount:
+
+            locked = (
+                db.query(Account)
+                .filter(Account.id.in_([transfer.from_account_id, transfer.to_account_id]))
+                .order_by(Account.id.asc())
+                .with_for_update()
+                .all()
+            )
+            by_id = {a.id: a for a in locked}
+            from_account = by_id.get(transfer.from_account_id)
+            to_account = by_id.get(transfer.to_account_id)
+
+            if not from_account or not to_account:
+                transfer.status = "failed"
+                transfer.failed_reason = "Source or destination account missing"
+                db.commit()
+                return {"success": False, "error": "Account not found"}
+
+            if (getattr(from_account, "status", "active") or "active").lower() in ("frozen", "suspended", "closed", "locked"):
+                transfer.status = "failed"
+                transfer.failed_reason = f"Source account is {from_account.status}"
+                db.commit()
+                return {"success": False, "error": f"Source account is {from_account.status}"}
+
+            owner = db.query(User).filter(User.id == from_account.owner_id).first()
+            if owner and (not getattr(owner, "is_active", True) or ((getattr(owner, "kyc_status", "") or "").lower() != "approved" and not getattr(owner, "is_admin", False))):
+                transfer.status = "failed"
+                transfer.failed_reason = "Sender account is not active and KYC-approved"
+                db.commit()
+                return {"success": False, "error": "Sender KYC/account status ineligible"}
+
+            amt_dec = Decimal(str(transfer.amount or 0)).quantize(Decimal("0.01"))
+            if amt_dec <= Decimal("0.00"):
+                transfer.status = "failed"
+                transfer.failed_reason = "Invalid transfer amount"
+                db.commit()
+                return {"success": False, "error": "Invalid transfer amount"}
+
+            from_avail = Decimal(str(from_account.available_balance if from_account.available_balance is not None else (from_account.balance or 0))).quantize(Decimal("0.01"))
+            from_bal = Decimal(str(from_account.balance or 0)).quantize(Decimal("0.01"))
+            if from_avail < amt_dec or from_bal < amt_dec:
                 transfer.status = "failed"
                 transfer.failed_reason = "Insufficient available balance"
                 db.commit()
                 return {"success": False, "error": "Insufficient funds at execution time"}
-            
-            # Execute transfer
-            from_account.available_balance -= transfer.amount
-            from_account.balance -= transfer.amount
-            to_account.available_balance += transfer.amount
-            to_account.balance += transfer.amount
-            
-            # Record transactions
+
+            to_avail = Decimal(str(to_account.available_balance if to_account.available_balance is not None else (to_account.balance or 0))).quantize(Decimal("0.01"))
+            to_bal = Decimal(str(to_account.balance or 0)).quantize(Decimal("0.01"))
+
+            if from_account.available_balance is not None:
+                from_account.available_balance = (from_avail - amt_dec).quantize(Decimal("0.01"))
+            from_account.balance = (from_bal - amt_dec).quantize(Decimal("0.01"))
+            if to_account.available_balance is not None:
+                to_account.available_balance = (to_avail + amt_dec).quantize(Decimal("0.01"))
+            to_account.balance = (to_bal + amt_dec).quantize(Decimal("0.01"))
+
+            ref_num = f"SCH-{_uuid.uuid4().hex[:10].upper()}"
             from_txn = Transaction(
+                user_id=from_account.owner_id,
                 account_id=from_account.id,
-                amount=transfer.amount,
+                recipient_user_id=to_account.owner_id,
+                amount=float(amt_dec),
                 transaction_type="transfer_out",
+                direction="debit",
                 status="completed",
+                reference_number=ref_num,
                 description=f"Scheduled transfer to {to_account.id}",
-                created_at=datetime.utcnow()
+                created_at=datetime.utcnow(),
             )
-            
             to_txn = Transaction(
+                user_id=to_account.owner_id,
                 account_id=to_account.id,
-                amount=transfer.amount,
+                amount=float(amt_dec),
                 transaction_type="transfer_in",
+                direction="credit",
                 status="completed",
+                reference_number=ref_num,
                 description=f"Scheduled transfer from {from_account.id}",
-                created_at=datetime.utcnow()
+                created_at=datetime.utcnow(),
             )
-            
             db.add(from_txn)
             db.add(to_txn)
-            
-            # Update transfer
+            db.flush()
+
+            LedgerService.record_external_rail_debit_sync(
+                db,
+                user_id=from_account.owner_id,
+                transaction_id=from_txn.id,
+                amount=amt_dec,
+                description=from_txn.description,
+                reference_number=ref_num,
+            )
+
             transfer.status = "executed"
             transfer.executed_at = datetime.utcnow()
             transfer.transaction_id_from = from_txn.id

@@ -12,6 +12,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import User, Account, Transaction, AuditLog, Settlement
+from crypto_vault import compute_audit_hmac, verify_audit_hmac
 
 log = logging.getLogger(__name__)
 
@@ -94,13 +95,44 @@ class AuditService:
             if actor_id is None:
                 return True
 
+            prev_seq = 0
+            prev_hmac = "GENESIS"
+            last_res = await _exec(
+                db,
+                select(AuditLog).order_by(AuditLog.id.desc()).limit(1),
+            )
+            last_row = last_res.scalar_one_or_none()
+            if last_row and isinstance(last_row.details, str):
+                try:
+                    last_json = json.loads(last_row.details)
+                    if isinstance(last_json, dict) and isinstance(last_json.get("_chain"), dict):
+                        prev_seq = int(last_json["_chain"].get("seq", 0))
+                        prev_hmac = str(last_json["_chain"].get("hmac", "GENESIS"))
+                except Exception:
+                    pass
+
+            seq = prev_seq + 1
+            canonical_body = json.dumps(
+                {
+                    "action": action,
+                    "admin_id": actor_id,
+                    "reason": reason,
+                    "payload": payload,
+                },
+                sort_keys=True,
+                default=str,
+            )
+            entry_hmac = compute_audit_hmac(seq, prev_hmac, canonical_body)
+            sealed_payload = dict(payload)
+            sealed_payload["_chain"] = {"seq": seq, "prev": prev_hmac, "hmac": entry_hmac}
+
             entry = AuditLog(
                 admin_id=actor_id,
                 user_id=entity_id if entity_type == "user" else user_id,
                 account_id=entity_id if entity_type == "account" else None,
                 action_type=action,
                 reason=reason,
-                details=json.dumps(payload, default=str),
+                details=json.dumps(sealed_payload, default=str),
                 status="success" if (status_code is None or status_code < 400) else "failed",
                 status_message=api_endpoint,
             )
@@ -114,6 +146,66 @@ class AuditService:
             except Exception:
                 pass
             return False
+
+    @staticmethod
+    async def verify_audit_chain(db: Any, limit: int = 1000) -> Dict[str, Any]:
+        """Verify HMAC-SHA256 integrity across chained entries in `audit_logs`."""
+        res = await _exec(
+            db,
+            select(AuditLog).order_by(AuditLog.id.asc()).limit(limit),
+        )
+        rows = res.scalars().all()
+        checked = 0
+        broken_ids: List[int] = []
+        expected_prev = "GENESIS"
+        expected_seq = 0
+
+        for row in rows:
+            if not isinstance(row.details, str):
+                continue
+            try:
+                parsed = json.loads(row.details)
+            except Exception:
+                continue
+            if not isinstance(parsed, dict) or "_chain" not in parsed:
+                continue
+
+            chain = parsed["_chain"]
+            if not isinstance(chain, dict):
+                broken_ids.append(row.id)
+                continue
+
+            checked += 1
+            seq = int(chain.get("seq", -1))
+            prev_hmac = str(chain.get("prev", ""))
+            entry_hmac = str(chain.get("hmac", ""))
+
+            body_payload = {k: v for k, v in parsed.items() if k != "_chain"}
+            canonical_body = json.dumps(
+                {
+                    "action": row.action_type,
+                    "admin_id": row.admin_id,
+                    "reason": row.reason,
+                    "payload": body_payload,
+                },
+                sort_keys=True,
+                default=str,
+            )
+            expected_seq += 1
+            if (
+                seq != expected_seq
+                or prev_hmac != expected_prev
+                or not verify_audit_hmac(seq, prev_hmac, canonical_body, entry_hmac)
+            ):
+                broken_ids.append(row.id)
+            expected_prev = entry_hmac
+            expected_seq = seq
+
+        return {
+            "valid": len(broken_ids) == 0,
+            "checked_chained_entries": checked,
+            "broken_ids": broken_ids,
+        }
 
     @staticmethod
     async def log_user_action(

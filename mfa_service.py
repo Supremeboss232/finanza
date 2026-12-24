@@ -20,6 +20,7 @@ from typing import Optional, Tuple, List
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from models import User as DBUser, AuditLog
+from crypto_vault import encrypt_field, decrypt_field
 import logging
 
 logger = logging.getLogger(__name__)
@@ -34,9 +35,19 @@ class MFAService:
         return pyotp.random_base32()
     
     @staticmethod
+    def encrypt_secret(secret: Optional[str]) -> Optional[str]:
+        """Encrypt a TOTP secret for database storage."""
+        return encrypt_field(secret)
+
+    @staticmethod
+    def decrypt_secret(secret: Optional[str]) -> Optional[str]:
+        """Decrypt an encrypted TOTP secret (passes legacy base32 through)."""
+        return decrypt_field(secret)
+
+    @staticmethod
     def get_totp(secret: str) -> pyotp.TOTP:
         """Get TOTP object from secret"""
-        return pyotp.TOTP(secret)
+        return pyotp.TOTP(decrypt_field(secret))
     
     @staticmethod
     def verify_token(secret: str, token: str) -> bool:
@@ -45,7 +56,7 @@ class MFAService:
         Allows 1 time window (30 sec) of drift for clock skew.
         """
         try:
-            totp = pyotp.TOTP(secret)
+            totp = pyotp.TOTP(decrypt_field(secret))
             # Allow 1 time step (30 sec) of drift
             return totp.verify(token, valid_window=1)
         except Exception as e:
@@ -58,7 +69,7 @@ class MFAService:
         Get provisioning URI for QR code.
         Used by authenticator apps (Google Authenticator, Authy, etc.)
         """
-        totp = pyotp.TOTP(secret)
+        totp = pyotp.TOTP(decrypt_field(secret))
         return totp.provisioning_uri(
             name=email,
             issuer_name=app_name
@@ -116,8 +127,8 @@ class MFAService:
                 logger.error(f"User {user_id} not found")
                 return False
             
-            # Store MFA secret (in production, encrypt this)
-            user.mfa_secret = secret
+            # Encrypt MFA secret at rest (AES-256-GCM)
+            user.mfa_secret = encrypt_field(secret)
             user.mfa_enabled = True
             
             # Store hashed backup codes (comma-separated)

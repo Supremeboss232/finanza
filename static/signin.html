@@ -48,12 +48,12 @@
     <div class="container-fluid fixed-top px-0 wow fadeIn" data-wow-delay="0.1s">
         <div class="top-bar row gx-0 align-items-center d-none d-lg-flex">
             <div class="col-lg-6 px-5 text-start">
-                <small><i class="fa fa-map-marker-alt text-primary me-2"></i>100 Financial Ave, New York, NY 10001</small>
+                <small><i class="fa fa-map-marker-alt text-primary me-2"></i>123 Main Street, New York, NY 10001</small>
                 <small class="ms-4"><i class="fa fa-clock text-primary me-2"></i>8:00 AM - 8:00 PM ET</small>
             </div>
             <div class="col-lg-6 px-5 text-end">
-                <small><i class="fa fa-envelope text-primary me-2"></i>support@finanzabank.com</small>
-                <small class="ms-4"><i class="fa fa-phone-alt text-primary me-2"></i>+012 345 6789</small>
+                <small><i class="fa fa-envelope text-primary me-2"></i>contact@finanza.com</small>
+                <small class="ms-4"><i class="fa fa-phone-alt text-primary me-2"></i>+1 (212) 555-1234</small>
             </div>
         </div>
 
@@ -866,8 +866,8 @@
                         return;
                     }
                     // Sync valid token into cookies so GET /user/dashboard succeeds
-                    document.cookie = 'access_token=' + encodeURIComponent(token) + '; path=/; max-age=1209600; SameSite=Lax';
-                    document.cookie = 'token=' + encodeURIComponent(token) + '; path=/; max-age=1209600; SameSite=Lax';
+                    document.cookie = 'access_token=' + encodeURIComponent(token) + '; path=/; max-age=1800; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+                    document.cookie = 'token=' + encodeURIComponent(token) + '; path=/; max-age=1800; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
                 } catch (_) {
                     return;
                 }

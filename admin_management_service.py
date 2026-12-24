@@ -100,7 +100,7 @@ class AdminManagementService:
                 from mfa_service import MFAService
                 secret = MFAService.generate_secret()
                 backup_codes = MFAService.generate_backup_codes(count=10)
-                target_admin.mfa_secret = secret
+                target_admin.mfa_secret = MFAService.encrypt_secret(secret)
                 target_admin.mfa_enabled = True
                 target_admin.mfa_backup_codes = ",".join([get_password_hash(c) for c in backup_codes])
                 target_admin.mfa_enabled_at = datetime.utcnow()

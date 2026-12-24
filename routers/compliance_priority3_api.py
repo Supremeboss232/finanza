@@ -858,3 +858,23 @@ async def get_risk_distribution(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to get risk distribution"
         )
+
+
+@router.get("/my-jurisdiction", summary="Get effective jurisdiction policy for current user")
+async def get_my_jurisdiction_policy(current_user: User = Depends(get_current_user)):
+    """Return permitted rails, limits, SCA threshold, and residency for the authenticated user."""
+    from jurisdiction_policy import get_user_country_code, resolve_jurisdiction_profile
+    code = get_user_country_code(current_user)
+    return {"success": True, "policy": resolve_jurisdiction_profile(code).to_dict()}
+
+
+@router.get("/jurisdiction-policy/{country_code}", summary="Inspect jurisdiction policy (admin only)")
+async def get_jurisdiction_policy(
+    country_code: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Inspect regional compliance profile for any ISO country/region code (admin only)."""
+    if not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only administrators can inspect global policies")
+    from jurisdiction_policy import resolve_jurisdiction_profile
+    return {"success": True, "policy": resolve_jurisdiction_profile(country_code).to_dict()}

@@ -1334,6 +1334,64 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def csrf_protection_middleware(request: Request, call_next):
+    """
+    Enforce Origin / Sec-Fetch-Site and Double-Submit CSRF validation for
+    cookie-authenticated state-changing requests (when Bearer token is absent).
+    """
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        path = request.url.path or ""
+        auth_hdr = request.headers.get("authorization", "")
+        has_bearer = auth_hdr.lower().startswith("bearer ")
+        has_session_cookie = bool(request.cookies.get("access_token") or request.cookies.get("token"))
+
+        csrf_exempt = (
+            path in ("/health", "/logout", "/user/logout")
+            or path.startswith(("/webhooks/", "/auth/", "/api/v1/forms/"))
+            or path in (
+                "/api/v1/settlement/webhook",
+                "/api/v1/settlement/ach",
+                "/api/v1/auth/login",
+                "/api/v1/auth/register",
+                "/api/v1/auth/signup",
+                "/api/v1/auth/forgot-password",
+                "/api/v1/auth/reset-password",
+                "/api/v1/auth/resend-verification-code",
+                "/api/v1/auth/biometric/login/options",
+                "/api/v1/auth/biometric/login/verify",
+                "/api/v1/auth/logout",
+            )
+        )
+
+        if has_session_cookie and not has_bearer and not csrf_exempt:
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
+            origin = (request.headers.get("origin") or "").rstrip("/")
+            req_origin = f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
+            allowed = {o.rstrip("/") for o in get_allowed_origins()} | {req_origin}
+            if sec_fetch_site == "cross-site" or (origin and origin not in allowed):
+                from fastapi.responses import JSONResponse
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-site request blocked (CSRF protection)"},
+                    headers={"X-CSRF-Token-Invalid": "true"},
+                )
+
+            csrf_cookie = request.cookies.get("csrf_token")
+            if csrf_cookie:
+                import secrets as _secrets
+                csrf_header = request.headers.get("x-csrf-token") or ""
+                if not csrf_header or not _secrets.compare_digest(csrf_cookie, csrf_header):
+                    from fastapi.responses import JSONResponse
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Invalid or missing CSRF token"},
+                        headers={"X-CSRF-Token-Invalid": "true"},
+                    )
+
+    return await call_next(request)
+
+
 
 @app.middleware("http")
 async def maintenance_mode_middleware(request: Request, call_next):
@@ -2172,10 +2230,6 @@ try:
 
     from routers.card_processing_api import router as card_processing_router
 
-    # from routers.compliance_api import router as compliance_router  # Disabled - Priority 3 compliance_priority3_api used instead
-
-
-
     app.include_router(payments_api_router)  # ACH/Wire/RTP/FedNow payment rails
 
     app.include_router(credit_router)
@@ -2188,8 +2242,6 @@ try:
     app.include_router(investment_portfolio_router)
 
     app.include_router(card_processing_router)
-
-    # app.include_router(compliance_router, prefix="/api/v1")  # Disabled - Priority 3 version active
 
     log.info("Phase 1 Payment and Credit routers registered (Compliance uses Priority 3)")
 
@@ -2314,8 +2366,6 @@ except Exception as e:
 
 try:
 
-    from routers.webhooks_api import router as webhooks_router
-
     from routers.monitoring_api import router as monitoring_router
 
     from routers.realtime_api import router as realtime_update_router
@@ -2323,8 +2373,6 @@ try:
     from routers.optimization_api import router as optimization_router
 
 
-
-    # app.include_router(webhooks_router)  # Disabled: webhooks_priority3_router is active on /api/v1/webhooks
 
     app.include_router(monitoring_router)  # Prefix defined in router as /api/v1/monitoring
 

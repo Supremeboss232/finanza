@@ -91,6 +91,45 @@
                 </div>
             </div>
 
+            <!-- Transfer PIN (4-6 Digits) -->
+            <div class="fb-card mb-4">
+                <div class="fb-card-header">
+                    <h2 class="fb-card-title"><i class="fas fa-shield-alt text-primary"></i> Transfer PIN (4&ndash;6 Digits)</h2>
+                    <span class="fb-badge fb-badge-secondary" id="transferPinStatusBadge">Checking...</span>
+                </div>
+                <div class="fb-card-body">
+                    <p class="small text-muted mb-3">
+                        Protect every outbound transfer, bill payment, ACH/Wire/FedNow/RTP, and FX conversion with a dedicated 4&ndash;6 digit Transfer PIN. Once enabled, every outbound payment requires step-up authorization via Transfer PIN, Device Biometrics, or Authenticator Code.
+                    </p>
+                    <form id="transferPinForm">
+                        <div class="row g-3">
+                            <div class="col-md-4" id="transferPinCurrentPinGroup" style="display:none;">
+                                <label class="form-label" for="transferPinCurrentPin">Current Transfer PIN</label>
+                                <input type="password" class="form-control font-monospace" id="transferPinCurrentPin" maxlength="6" inputmode="numeric" pattern="[0-9]{4,6}" placeholder="Current PIN" autocomplete="off">
+                            </div>
+                            <div class="col-md-4" id="transferPinPasswordGroup">
+                                <label class="form-label" for="transferPinPassword">Account Password</label>
+                                <input type="password" class="form-control" id="transferPinPassword" placeholder="Verify account password" autocomplete="current-password">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label" for="transferPinNew">New Transfer PIN (4&ndash;6 digits)</label>
+                                <input type="password" class="form-control font-monospace" id="transferPinNew" maxlength="6" inputmode="numeric" pattern="[0-9]{4,6}" placeholder="e.g. 4829" required autocomplete="new-password">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label" for="transferPinConfirm">Confirm Transfer PIN</label>
+                                <input type="password" class="form-control font-monospace" id="transferPinConfirm" maxlength="6" inputmode="numeric" pattern="[0-9]{4,6}" placeholder="Re-enter PIN" required autocomplete="new-password">
+                            </div>
+                        </div>
+                        <div class="mt-3 d-flex align-items-center gap-3">
+                            <button type="submit" class="btn btn-primary btn-sm" id="saveTransferPinBtn">
+                                <i class="fas fa-lock me-1"></i> Save Transfer PIN
+                            </button>
+                            <span class="small text-muted" id="transferPinHint">Avoid sequential (1234) or repeated (1111) digits.</span>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
             <!-- Notification Preferences -->
             <div class="fb-card">
                 <div class="fb-card-header">
@@ -426,9 +465,73 @@ document.getElementById('closeAccountForm').addEventListener('submit', async (e)
     }
 });
 
+async function loadTransferPinStatus() {
+    const badge = document.getElementById('transferPinStatusBadge');
+    const curPinGrp = document.getElementById('transferPinCurrentPinGroup');
+    const pwdInput = document.getElementById('transferPinPassword');
+    const saveBtn = document.getElementById('saveTransferPinBtn');
+    try {
+        const res = await FinanzaShell.api('/api/v1/auth/transfer-pin/status');
+        if (res.pin_locked_out) {
+            badge.className = 'fb-badge fb-badge-danger';
+            badge.textContent = 'Locked Out (15m)';
+        } else if (res.has_transfer_pin) {
+            badge.className = 'fb-badge fb-badge-success';
+            badge.textContent = 'Enabled';
+            curPinGrp.style.display = 'block';
+            pwdInput.required = false;
+            saveBtn.innerHTML = '<i class="fas fa-lock me-1"></i> Update Transfer PIN';
+        } else {
+            badge.className = 'fb-badge fb-badge-warning';
+            badge.textContent = 'Not Set';
+            curPinGrp.style.display = 'none';
+            pwdInput.required = true;
+            saveBtn.innerHTML = '<i class="fas fa-lock me-1"></i> Set Transfer PIN';
+        }
+    } catch (err) {
+        badge.className = 'fb-badge fb-badge-secondary';
+        badge.textContent = 'Unavailable';
+    }
+}
+
+document.getElementById('transferPinForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const newPin = (document.getElementById('transferPinNew').value || '').trim();
+    const confirmPin = (document.getElementById('transferPinConfirm').value || '').trim();
+    const currentPin = (document.getElementById('transferPinCurrentPin').value || '').trim();
+    const currentPassword = document.getElementById('transferPinPassword').value || '';
+    if (!/^[0-9]{4,6}$/.test(newPin)) {
+        FinanzaShell.toast('Transfer PIN must be 4 to 6 numeric digits.', 'error');
+        return;
+    }
+    if (newPin !== confirmPin) {
+        FinanzaShell.toast('Transfer PIN confirmation does not match.', 'error');
+        return;
+    }
+    if (!currentPin && !currentPassword) {
+        FinanzaShell.toast('Enter your account password or current Transfer PIN.', 'error');
+        return;
+    }
+    try {
+        const body = { new_pin: newPin };
+        if (currentPassword) body.current_password = currentPassword;
+        if (currentPin) body.current_pin = currentPin;
+        const res = await FinanzaShell.api('/api/v1/auth/transfer-pin/set', {
+            method: 'POST',
+            body: body
+        });
+        FinanzaShell.toast(res.message || 'Transfer PIN updated.', 'success');
+        e.target.reset();
+        loadTransferPinStatus();
+    } catch (err) {
+        FinanzaShell.toast(err.message || 'Could not update Transfer PIN.', 'error');
+    }
+});
+
 document.addEventListener('DOMContentLoaded', () => {
     loadSecuritySettings();
     loadBiometricDevices();
+    loadTransferPinStatus();
 });
 </script>
 </body>

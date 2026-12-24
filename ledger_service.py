@@ -17,7 +17,7 @@ This ensures:
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_, or_
 from decimal import Decimal
-from typing import Tuple, Optional, Dict, List
+from typing import Any, Tuple, Optional, Dict, List
 from datetime import datetime
 from config import settings
 from monitoring_service import AlertService
@@ -245,6 +245,63 @@ class LedgerService:
         await db.flush()
         
         return debit_entry, credit_entry
+
+    @staticmethod
+    def record_external_rail_debit_sync(
+        db: Any,
+        *,
+        user_id: int,
+        transaction_id: int,
+        amount: Decimal,
+        description: str,
+        reference_number: str,
+        status: str = "posted",
+    ) -> DBLedger:
+        """Synchronously post a balanced debit LedgerEntry for external rails (ACH/Wire/RTP/FedNow/BillPay)."""
+        amt = Decimal(str(amount)).quantize(Decimal("0.01"))
+        entry = DBLedger(
+            user_id=user_id,
+            entry_type="debit",
+            amount=amt,
+            transaction_id=transaction_id,
+            source_user_id=user_id,
+            destination_user_id=None,
+            description=f"Debit: {description}",
+            reference_number=reference_number,
+            status=status,
+            posted_at=datetime.utcnow(),
+        )
+        db.add(entry)
+        return entry
+
+    @staticmethod
+    async def record_external_rail_debit_async(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        transaction_id: int,
+        amount: Decimal,
+        description: str,
+        reference_number: str,
+        status: str = "posted",
+    ) -> DBLedger:
+        """Asynchronously post a LedgerEntry debit for external rails / bill pay."""
+        amt = Decimal(str(amount)).quantize(Decimal("0.01"))
+        entry = DBLedger(
+            user_id=user_id,
+            entry_type="debit",
+            amount=amt,
+            transaction_id=transaction_id,
+            source_user_id=user_id,
+            destination_user_id=None,
+            description=f"Debit: {description}",
+            reference_number=reference_number,
+            status=status,
+            posted_at=datetime.utcnow(),
+        )
+        db.add(entry)
+        await db.flush()
+        return entry
     
     @staticmethod
     async def create_admin_funding(

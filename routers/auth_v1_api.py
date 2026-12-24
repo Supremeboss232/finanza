@@ -341,7 +341,7 @@ async def login_v1(
             data={"sub": user_email}, expires_delta=access_token_expires
         )
 
-        print(f"[LOGIN] [OK] Token generated for: {user_email}")
+        log.info("Access token issued for user_id=%s", user_id)
         print(f"[LOGIN] [OK] Admin: {is_admin}, Role: {admin_role}")
 
         # Determine correct redirect URL based on role
@@ -504,10 +504,7 @@ async def forgot_password_v1(payload: ForgotPasswordRequest, db_session: Session
                 base_url = getattr(settings, 'FRONTEND_URL', None) or getattr(settings, 'API_URL', None) or 'http://127.0.0.1:8000'
                 reset_link = f"{base_url}/reset-password?token={reset_token}"
                 
-                print(f"[DEBUG] Reset token generated: {reset_token[:20]}...")
-                print(f"[DEBUG] Reset link: {reset_link}")
-                log_instance.info(f"[SEC] Generated reset token: {reset_token}")
-                log_instance.info(f"🔗 Reset link: {reset_link}")
+                log_instance.info("[SEC] Password reset token generated for user_id=%s", user.id)
                 
                 # Email body
                 email_body = f"""
@@ -526,10 +523,8 @@ async def forgot_password_v1(payload: ForgotPasswordRequest, db_session: Session
                 """
                 
                 # Try to send email
-                print(f"[DEBUG] EMAIL_AVAILABLE = {EMAIL_AVAILABLE}")
                 if EMAIL_AVAILABLE:
-                    print(f"[DEBUG] 📤 Attempting to send email to {user.email}...")
-                    log_instance.info(f"📤 Attempting to send email to {user.email}...")
+                    log_instance.info("Attempting to send password reset email for user_id=%s", user.id)
                     try:
                         result = await send_email(
                             subject="Password Reset Request - Finanza",
@@ -537,15 +532,11 @@ async def forgot_password_v1(payload: ForgotPasswordRequest, db_session: Session
                             body=email_body,
                             subtype="html"
                         )
-                        print(f"[DEBUG] [OK] Email sent successfully! Result: {result}")
-                        log_instance.info(f"[OK] Password reset email sent successfully to {user.email}")
-                        log_instance.info(f"📨 Email send result: {result}")
+                        log_instance.info("Password reset email sent for user_id=%s", user.id)
                     except Exception as email_error:
-                        print(f"[DEBUG] [FAIL] Email sending failed: {email_error}")
-                        log_instance.error(f"[FAIL] Failed to send email: {email_error}", exc_info=True)
+                        log_instance.error("Failed to send password reset email for user_id=%s: %s", user.id, email_error, exc_info=True)
                 else:
-                    print(f"[DEBUG] [FAIL] EMAIL_AVAILABLE is False - email_utils not imported")
-                    log_instance.warning(f"[FAIL] EMAIL_AVAILABLE is False - email_utils not imported")
+                    log_instance.warning("EMAIL_AVAILABLE is False - email_utils not imported")
                     
             except Exception as token_error:
                 print(f"[DEBUG] [FAIL] Error in token generation: {token_error}")
@@ -986,9 +977,11 @@ async def reset_password(
             raise HTTPException(status_code=422, detail=pwd_msg)
 
         from auth_utils import get_password_hash
+        from deps import revoke_all_user_sessions
         user.hashed_password = get_password_hash(new_password)
         db_session.add(user)
         await db_session.commit()
+        await revoke_all_user_sessions(db_session, user.id)
         await _record_auth_audit(db_session, user.id, "password_reset", status_val="success")
         log.info(f"Password reset completed for user {user_id}")
         return {
@@ -1723,6 +1716,46 @@ async def biometric_login_verify(
     return _issue_full_login_response(user, remember_me=bool(rec.get("remember_me", True)))
 
 
+@auth_v1_router.get("/transfer-pin/status")
+async def transfer_pin_status(
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Return whether Transfer PIN and biometric/TOTP factors are configured."""
+    from transfer_auth import get_user_security_factors
+    return {"success": True, **(await get_user_security_factors(db_session, current_user))}
+
+
+@auth_v1_router.post("/transfer-pin/set")
+async def set_user_transfer_pin(
+    payload: dict,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Set or update the user's 4-6 digit Transfer PIN (verified via banking password or current PIN)."""
+    from transfer_auth import get_user_security_factors, set_transfer_pin, verify_transfer_pin
+
+    new_pin = str(payload.get("new_pin") or payload.get("pin") or "").strip()
+    current_pin = str(payload.get("current_pin") or "").strip()
+    current_password = str(payload.get("current_password") or payload.get("password") or "")
+
+    factors = await get_user_security_factors(db_session, current_user)
+    if factors["has_transfer_pin"]:
+        if current_pin:
+            await verify_transfer_pin(db_session, current_user.id, current_pin)
+        elif current_password and verify_password(current_password, current_user.hashed_password):
+            pass
+        else:
+            raise HTTPException(status_code=403, detail="Current Transfer PIN or banking password is required to update your PIN.")
+    else:
+        if not current_password or not verify_password(current_password, current_user.hashed_password):
+            raise HTTPException(status_code=403, detail="Current banking password is required to set a Transfer PIN.")
+
+    await set_transfer_pin(db_session, current_user.id, new_pin)
+    await _record_auth_audit(db_session, current_user.id, "TRANSFER_PIN_SET", status_val="success")
+    return {"success": True, "message": "Transfer PIN saved. Transfers now require PIN or biometric authorization."}
+
+
 @auth_v1_router.post("/step-up/options")
 async def step_up_options(
     request: Request,
@@ -1731,9 +1764,10 @@ async def step_up_options(
     current_user: User = Depends(get_current_user),
 ):
     """Issue step-up challenge for high-risk actions (transfers, beneficiary, security changes)."""
+    from transfer_auth import get_user_security_factors
     action = (payload.get("action") or "transfer").strip()[:64]
     creds = [c for c in await _get_user_biometric_credentials(db_session, current_user.id) if c.get("public_key_pem")]
-    has_totp = bool(getattr(current_user, "mfa_secret", None))
+    factors = await get_user_security_factors(db_session, current_user)
     rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
     challenge = _wa.b64url_encode(secrets.token_bytes(32))
     _wa.store_challenge(challenge, {
@@ -1745,8 +1779,9 @@ async def step_up_options(
     return {
         "success": True,
         "action": action,
+        "has_transfer_pin": factors["has_transfer_pin"],
         "has_biometrics": len(creds) > 0,
-        "has_totp": has_totp,
+        "has_totp": factors["has_totp"],
         "challenge": challenge,
         "rpId": rp_id,
         "timeout": 60000,
@@ -1765,10 +1800,18 @@ async def step_up_verify(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Verify step-up via WebAuthn biometric assertion OR TOTP code and return short-lived single-use X-Step-Up-Token."""
+    """Verify step-up via Transfer PIN, WebAuthn biometric assertion, OR TOTP code and return single-use X-Step-Up-Token."""
     from mfa_service import MFAService
+    from transfer_auth import verify_transfer_pin
     action = (payload.get("action") or "transfer").strip()[:64]
+    pin = (payload.get("pin") or "").strip()
     totp_code = (payload.get("code") or "").strip()
+
+    if pin:
+        await verify_transfer_pin(db_session, current_user.id, pin)
+        token = _wa.issue_step_up_token(current_user.id, action=action, ttl_seconds=300)
+        await _record_auth_audit(db_session, current_user.id, "STEP_UP_TRANSFER_PIN", status_val="success", details={"action": action})
+        return {"success": True, "step_up_token": token, "expires_in": 300}
 
     if totp_code:
         if not current_user.mfa_secret or not MFAService.verify_token(current_user.mfa_secret, totp_code):

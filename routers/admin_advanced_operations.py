@@ -480,7 +480,7 @@ async def regenerate_backup_codes(
         
         if not user.mfa_enabled:
             user.mfa_enabled = True
-            user.mfa_secret = user.mfa_secret or MFAService.generate_secret()
+            user.mfa_secret = user.mfa_secret or MFAService.encrypt_secret(MFAService.generate_secret())
             user.mfa_enabled_at = datetime.utcnow()
         
         # Generate new backup codes

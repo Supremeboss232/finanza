@@ -10,7 +10,8 @@ import logging
 from typing import List, Optional
 from datetime import datetime
 
-from deps import SessionDep, get_current_user
+from deps import SessionDep, get_current_admin_user, get_current_user
+from audit_service import AuditService
 
 # ==================== SCHEMAS ====================
 class DashboardAction(BaseModel):
@@ -108,3 +109,12 @@ async def log_login_audit(
 async def log_page_access(data: dict = None):
     """Log protected page access for security audit trail."""
     return {"success": True, "message": "Page access logged"}
+
+
+@audit_v1_router.get("/verify-chain")
+async def verify_audit_log_chain(
+    db_session: SessionDep,
+    current_admin=Depends(get_current_admin_user),
+):
+    """Verify cryptographic HMAC-SHA256 integrity of the audit log chain (admin only)."""
+    return await AuditService.verify_audit_chain(db_session)

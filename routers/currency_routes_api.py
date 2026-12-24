@@ -1,5 +1,6 @@
 """Currency Exchange API Routes - Phase 3B"""
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from idempotency_helper import check_idempotency, save_idempotency
 from sqlalchemy.orm import Session
 from typing import Optional
 from pydantic import BaseModel
@@ -178,12 +179,37 @@ async def convert_currency(
 @router.post("/fx/transfer", summary="Execute cross-currency transfer")
 async def cross_currency_transfer(
     request: CrossCurrencyTransferRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    x_step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     if not math.isfinite(request.amount) or request.amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be a finite positive number")
     _assert_account_owner(db, request.from_account_id, current_user)
+    from decimal import Decimal
+    from jurisdiction_policy import enforce_jurisdiction_policy
+    from transfer_auth import enforce_transfer_step_up
+    amt_dec = Decimal(str(request.amount)).quantize(Decimal("0.01"))
+    fx_profile = await enforce_jurisdiction_policy(
+        db,
+        current_user,
+        rail="fx",
+        amount_usd=amt_dec,
+        is_admin_override=bool(getattr(current_user, "is_admin", False)),
+    )
+    await enforce_transfer_step_up(
+        db,
+        current_user,
+        amount_dec=amt_dec,
+        sca_threshold=fx_profile.sca_step_up_threshold_usd,
+        x_step_up_token=x_step_up_token,
+        country_code=fx_profile.country_code,
+    )
+    fp = f"fx:{request.from_account_id}:{request.to_account_id}:{request.from_currency}:{request.to_currency}:{request.amount}:{request.fee_type}"
+    store_key, cached = check_idempotency("fx_transfer", current_user.id, idempotency_key, fp)
+    if cached is not None:
+        return cached
     result = await CurrencyConversionService.cross_currency_transfer(
         db=db,
         from_account_id=request.from_account_id,
@@ -196,4 +222,5 @@ async def cross_currency_transfer(
     )
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
+    save_idempotency(store_key, fp, result)
     return result

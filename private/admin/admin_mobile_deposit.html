@@ -542,7 +542,17 @@
         // SECURITY: Role-Based Access Control
         // ============================================================================
         async function checkAdminAccessWithRole(requiredRoles) {
-            return true;
+            try {
+                const res = await fetch('/user/admin/user-info', { credentials: 'include' });
+                if (!res.ok) return false;
+                const info = await res.json();
+                const userRole = String((info && (info.admin_role || (info.user && info.user.admin_role))) || '').toUpperCase();
+                if (userRole === 'SUPER_ADMIN') return true;
+                if (!Array.isArray(requiredRoles) || requiredRoles.length === 0) return Boolean(info && info.is_admin);
+                return requiredRoles.map(r => String(r).toUpperCase()).includes(userRole);
+            } catch (_) {
+                return false;
+            }
         }
 
         // ============================================================================

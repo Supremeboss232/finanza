@@ -33,7 +33,7 @@ So the endpoints below ARE querying real database data, not mock data.
 """
 
 from fastapi import APIRouter, Query, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession as Session
 from sqlalchemy import select, and_, desc, func
 from typing import List, Optional
 from datetime import datetime

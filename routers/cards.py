@@ -1,14 +1,56 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from typing import List
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import List, Optional
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from decimal import Decimal
 import math
 
-from deps import CurrentUserDep, VerifiedUserDep, SessionDep
-from models import Card
+from deps import CurrentUserDep, VerifiedUserDep, SessionDep, get_current_admin_user
+from models import Card, User
 from card_processing_service import CardProcessingService
 
 router = APIRouter(prefix="/api/v1/cards", tags=["cards"])
+
+
+@router.get("/admin/all")
+async def admin_list_all_cards(
+    status_filter: Optional[str] = Query(None),
+    card_type: Optional[str] = Query(None),
+    user_id: Optional[int] = Query(None),
+    limit: int = Query(200, ge=1, le=500),
+    current_user: User = Depends(get_current_admin_user),
+    db_session: SessionDep = None,
+):
+    """Admin endpoint to list all customer cards across the platform."""
+    query = select(Card, User).join(User, User.id == Card.user_id)
+    if status_filter:
+        query = query.where(Card.status == status_filter.strip().lower())
+    if card_type:
+        query = query.where(Card.card_type == card_type.strip().lower())
+    if user_id is not None:
+        query = query.where(Card.user_id == user_id)
+    res = await db_session.execute(query.order_by(Card.id.desc()).limit(limit))
+    cards_out = []
+    for c, u in res.all():
+        num = str(c.card_number or "")
+        last4 = num[-4:] if len(num) >= 4 else num
+        cards_out.append({
+            "id": c.id,
+            "user_id": c.user_id,
+            "owner_email": u.email,
+            "owner_name": u.full_name,
+            "card_holder_name": c.card_holder_name or u.full_name,
+            "card_type": c.card_type,
+            "status": c.status,
+            "last4": last4,
+            "masked_number": f"•••• •••• •••• {last4}",
+            "expiry_date": c.expiry_date,
+            "credit_limit": float(getattr(c, "credit_limit", 0) or 0),
+            "transaction_limit": float(getattr(c, "transaction_limit", 5000) or 5000),
+            "balance": float(getattr(c, "balance", 0) or 0),
+            "created_at": c.created_at.isoformat() if c.created_at else None,
+        })
+    return {"success": True, "cards": cards_out, "total": len(cards_out)}
 
 
 @router.post("/request")

@@ -248,10 +248,27 @@ async function loadDashboardWorkspace() {
 
         cachedDashTxns = txns;
 
-        // Status / KYC Banner
+        // Status / Verification / KYC Onboarding Banner
         const banner = document.getElementById('dashStatusBanner');
-        const kycStatus = (profile.kyc_status || (profile.is_verified ? 'approved' : 'unverified')).toLowerCase();
-        if (kycStatus !== 'approved' && kycStatus !== 'verified' && !profile.is_verified) {
+        const emailVerified = !!profile.is_verified;
+        const kycStatus = (profile.kyc_status || 'not_started').toLowerCase();
+        if (!emailVerified) {
+            banner.style.display = 'block';
+            banner.innerHTML = `
+                <div class="fb-card p-3 border-start border-4 border-danger d-flex flex-wrap align-items-center justify-content-between gap-3">
+                    <div class="d-flex align-items-center gap-3">
+                        <span class="fb-kpi-icon" style="background:#fee2e2;color:#b91c1c;">
+                            <i class="fas fa-envelope-open-text"></i>
+                        </span>
+                        <div>
+                            <div class="fw-bold">Step 1: Verify Your Email Address</div>
+                            <div class="small text-muted">Transfers, cards, bill pay, and deposits are locked until you confirm your 6-digit email verification code.</div>
+                        </div>
+                    </div>
+                    <a href="/verify-email" class="btn btn-sm btn-danger fw-semibold">Verify Email Now</a>
+                </div>
+            `;
+        } else if (kycStatus !== 'approved' && kycStatus !== 'verified') {
             banner.style.display = 'block';
             banner.innerHTML = `
                 <div class="fb-card p-3 border-start border-4 border-warning d-flex flex-wrap align-items-center justify-content-between gap-3">
@@ -260,8 +277,8 @@ async function loadDashboardWorkspace() {
                             <i class="fas fa-id-card-clip"></i>
                         </span>
                         <div>
-                            <div class="fw-bold">Complete Your Identity Verification (KYC)</div>
-                            <div class="small text-muted">Verify your government ID to unlock higher wire limits, international SWIFT transfers, and instant credit underwriting.</div>
+                            <div class="fw-bold">Step 2: Complete Your Identity Verification (KYC)</div>
+                            <div class="small text-muted">Verify your government ID to unlock outbound transfers, card issuance, wire limits, and credit underwriting. Then configure a Transfer PIN &amp; Device Biometrics in <a href="/user/settings">Security Settings</a>.</div>
                         </div>
                     </div>
                     <a href="/user/kyc" class="btn btn-sm btn-warning fw-semibold">Verify Identity Now</a>

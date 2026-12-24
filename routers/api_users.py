@@ -501,9 +501,14 @@ async def get_bank_product_rates():
 
 
 def _require_kyc_approved(current_user: User) -> None:
-    """Enforce KYC verification before allowing live banking operations for non-admin customers."""
+    """Enforce email verification AND KYC verification before allowing live banking operations for non-admin customers."""
     if getattr(current_user, "is_admin", False):
         return
+    if not bool(getattr(current_user, "is_verified", False)):
+        raise HTTPException(
+            status_code=403,
+            detail="Email verification is required before performing this banking operation. Please verify your email at /verify-email.",
+        )
     kyc_st = (getattr(current_user, "kyc_status", "") or "not_started").strip().lower()
     if kyc_st != "approved":
         raise HTTPException(
@@ -2757,7 +2762,7 @@ async def list_support_tickets(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Return user's support tickets from the authoritative support_tickets SQL table (plus any legacy JSON tickets)."""
+    """Return user's support tickets & complaints from the authoritative support_tickets SQL table."""
     from models import SupportTicket as DBSupportTicket
 
     sql_res = await db_session.execute(
@@ -2770,11 +2775,14 @@ async def list_support_tickets(
             "id": t.ticket_number or f"TKT-{t.id}",
             "db_id": t.id,
             "subject": t.subject,
-            "category": "general",
+            "category": getattr(t, "category", None) or "general",
             "priority": t.priority or "normal",
             "message": t.message,
+            "transaction_ref": getattr(t, "transaction_ref", None),
+            "admin_response": getattr(t, "admin_response", None),
             "status": t.status or "open",
             "created_at": t.created_at.isoformat() if t.created_at else None,
+            "updated_at": t.updated_at.isoformat() if getattr(t, "updated_at", None) else None,
             "resolved_at": t.resolved_at.isoformat() if t.resolved_at else None,
         }
         for t in sql_res.scalars().all()
@@ -2803,30 +2811,31 @@ async def create_support_ticket(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Create a support or transaction dispute ticket in the authoritative support_tickets SQL table for Admin visibility."""
+    """Create a support ticket or formal complaint in the authoritative support_tickets SQL table."""
+    from audit_service import AuditService
     from models import SupportTicket as DBSupportTicket, Notification as DBNotification
+    from routers.support import _normalize_category, _normalize_priority
 
-    subject = (payload.get("subject") or "Account Inquiry").strip()
-    category = (payload.get("category") or "general").strip()
-    priority = (payload.get("priority") or "normal").strip()
-    message = (payload.get("message") or "").strip()
-    transaction_ref = (payload.get("transaction_ref") or "").strip()
+    subject = (payload.get("subject") or "Account Inquiry").strip()[:200]
+    category = _normalize_category(payload.get("category"))
+    priority = _normalize_priority(payload.get("priority"), category)
+    message = (payload.get("message") or "").strip()[:4000]
+    transaction_ref = (payload.get("transaction_ref") or "").strip()[:100] or None
 
     if not message:
         raise HTTPException(status_code=400, detail="Please provide a message describing your request.")
-
-    full_message = message
-    if category and category != "general":
-        full_message = f"[{category.upper()}] {full_message}"
-    if transaction_ref:
-        full_message = f"{full_message} (Ref: {transaction_ref})"
 
     ticket_num = f"TKT-{uuid.uuid4().hex[:8].upper()}"
     db_ticket = DBSupportTicket(
         ticket_number=ticket_num,
         user_id=current_user.id,
         subject=subject,
-        message=full_message,
+        message=message,
+        category=category,
+        transaction_ref=transaction_ref,
+        contact_name=current_user.full_name,
+        contact_email=current_user.email,
+        source="portal",
         status="open",
         priority=priority,
     )
@@ -2834,8 +2843,8 @@ async def create_support_ticket(
     try:
         db_session.add(DBNotification(
             user_id=current_user.id,
-            title="Support Ticket Opened",
-            message=f"Ticket {ticket_num} ('{subject}') has been submitted to our support team.",
+            title="Support Ticket Opened" if category != "complaint" else "Formal Complaint Logged",
+            message=f"Ticket {ticket_num} ('{subject}') has been submitted to Finanza Customer Care.",
             notification_type="alert",
             is_read=False,
         ))
@@ -2843,15 +2852,28 @@ async def create_support_ticket(
         pass
     await db_session.commit()
     await db_session.refresh(db_ticket)
+    try:
+        await AuditService.log_action(
+            db_session,
+            action="create_support_ticket",
+            entity_type="support_ticket",
+            entity_id=db_ticket.id,
+            user_id=current_user.id,
+            new_value={"ticket_number": ticket_num, "category": category, "priority": priority},
+            reason="Portal support/complaint ticket logged",
+        )
+    except Exception:
+        pass
 
     ticket = {
         "id": db_ticket.ticket_number,
         "db_id": db_ticket.id,
         "subject": db_ticket.subject,
-        "category": category,
+        "category": db_ticket.category,
         "priority": db_ticket.priority,
         "message": db_ticket.message,
-        "transaction_ref": transaction_ref,
+        "transaction_ref": db_ticket.transaction_ref,
+        "admin_response": None,
         "status": db_ticket.status,
         "created_at": db_ticket.created_at.isoformat() if db_ticket.created_at else datetime.utcnow().isoformat(),
     }

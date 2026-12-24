@@ -1,39 +1,210 @@
-"""Support Ticket API endpoints."""
+"""Support Ticket & Customer Complaint API endpoints (public + user + admin)."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime
+import hashlib
+import hmac
+import re
+import secrets
 from typing import List, Optional
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from deps import get_current_user, SessionDep, get_current_admin_user
-from models import User
-from rbac import require_permission
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from sqlalchemy import select
+
+from audit_service import AuditService
 from crud import (
     create_support_ticket,
+    get_all_support_tickets,
     get_support_ticket,
     get_user_support_tickets,
-    get_all_support_tickets,
     update_support_ticket,
-    delete_support_ticket,
 )
-from schemas import (
-    SupportTicket,
-    SupportTicketCreate,
-)
+from deps import SessionDep, get_current_admin_user, get_current_user, get_optional_current_user
+from models import Notification as DBNotification, SupportTicket as DBSupportTicket, User
+from rbac import require_permission
+from schemas import SupportTicket, SupportTicketCreate
+
+ALLOWED_CATEGORIES = frozenset({
+    "general",
+    "complaint",
+    "transaction_dispute",
+    "fraud_security",
+    "wire_transfers",
+    "cards",
+    "kyc_compliance",
+    "account_access",
+})
+ALLOWED_PRIORITIES = frozenset({"low", "normal", "high", "urgent"})
+ALLOWED_STATUSES = frozenset({"open", "in_progress", "escalated", "resolved", "closed"})
+_EMAIL_RX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 router = APIRouter(
     prefix="/api/v1/support",
     tags=["support"],
 )
 
+
+def _normalize_category(raw: Optional[str]) -> str:
+    val = (raw or "general").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "dispute": "transaction_dispute",
+        "chargeback": "transaction_dispute",
+        "fraud": "fraud_security",
+        "security": "fraud_security",
+        "formal_complaint": "complaint",
+        "wire": "wire_transfers",
+        "kyc": "kyc_compliance",
+        "access": "account_access",
+    }
+    val = aliases.get(val, val)
+    if val not in ALLOWED_CATEGORIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid category '{raw}'. Allowed: {', '.join(sorted(ALLOWED_CATEGORIES))}",
+        )
+    return val
+
+
+def _normalize_priority(raw: Optional[str], category: str) -> str:
+    val = (raw or "normal").strip().lower()
+    if val not in ALLOWED_PRIORITIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid priority '{raw}'. Allowed: {', '.join(sorted(ALLOWED_PRIORITIES))}",
+        )
+    if category in ("complaint", "fraud_security") and val == "normal":
+        return "high"
+    return val
+
+
+def _hash_guest_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@router.post("/public", status_code=status.HTTP_201_CREATED)
+async def submit_public_ticket_or_complaint(
+    payload: dict = Body(...),
+    db_session: SessionDep = None,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+):
+    """
+    Publicly accessible Customer Care & Formal Complaint submission endpoint.
+    Returns a Ticket Reference (TKT-XXXXXXXX) and single-ticket tracking token.
+    """
+    name = (payload.get("name") or payload.get("contact_name") or (current_user.full_name if current_user else "") or "").strip()
+    email = (payload.get("email") or payload.get("contact_email") or (current_user.email if current_user else "") or "").strip().lower()
+    phone = (payload.get("phone") or payload.get("contact_phone") or "").strip()[:40] or None
+    subject = (payload.get("subject") or "").strip()
+    message = (payload.get("message") or "").strip()
+    transaction_ref = (payload.get("transaction_ref") or "").strip()[:100] or None
+
+    if not name or len(name) < 2:
+        raise HTTPException(status_code=400, detail="Your name is required.")
+    if not email or not _EMAIL_RX.match(email):
+        raise HTTPException(status_code=400, detail="A valid email address is required.")
+    if not subject or len(subject) < 3:
+        raise HTTPException(status_code=400, detail="Please enter a subject (at least 3 characters).")
+    if not message or len(message) < 10:
+        raise HTTPException(status_code=400, detail="Please enter your detailed inquiry or complaint (at least 10 characters).")
+
+    category = _normalize_category(payload.get("category"))
+    priority = _normalize_priority(payload.get("priority"), category)
+    tracking_token = secrets.token_urlsafe(18)
+
+    ticket_in = SupportTicketCreate(
+        subject=subject[:200],
+        message=message[:4000],
+        priority=priority,
+        category=category,
+        transaction_ref=transaction_ref,
+        contact_name=name[:150],
+        contact_email=email[:255],
+        contact_phone=phone,
+    )
+    created = await create_support_ticket(
+        db_session,
+        ticket_in,
+        user_id=current_user.id if current_user else None,
+        source="public_web" if not current_user else "portal",
+        guest_token_hash=_hash_guest_token(tracking_token),
+    )
+    try:
+        await AuditService.log_action(
+            db_session,
+            action="create_support_ticket",
+            entity_type="support_ticket",
+            entity_id=created.id,
+            user_id=current_user.id if current_user else None,
+            new_value={"ticket_number": created.ticket_number, "category": category, "priority": priority, "source": created.source},
+            reason=f"Customer {'complaint' if category == 'complaint' else 'inquiry'} submitted",
+        )
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "id": created.id,
+        "ticket_number": created.ticket_number,
+        "tracking_token": tracking_token,
+        "category": created.category,
+        "priority": created.priority,
+        "status": created.status,
+        "created_at": created.created_at.isoformat() if created.created_at else datetime.utcnow().isoformat(),
+        "message": f"Your request ({created.ticket_number}) has been logged with Finanza Customer Care.",
+    }
+
+
+@router.get("/track")
+async def track_public_ticket(
+    ticket_number: str = Query(..., min_length=4),
+    token: str = Query(..., min_length=8),
+    db_session: SessionDep = None,
+):
+    """Securely track a public ticket or complaint using ticket_number + issued tracking_token."""
+    clean_num = ticket_number.strip().upper()
+    res = await db_session.execute(
+        select(DBSupportTicket).where(DBSupportTicket.ticket_number == clean_num)
+    )
+    ticket = res.scalar_one_or_none()
+    expected_hash = _hash_guest_token(token.strip())
+    if not ticket or not ticket.guest_token_hash or not hmac.compare_digest(ticket.guest_token_hash, expected_hash):
+        raise HTTPException(status_code=404, detail="Ticket not found or invalid tracking token.")
+    return {
+        "success": True,
+        "ticket_number": ticket.ticket_number,
+        "subject": ticket.subject,
+        "category": ticket.category,
+        "priority": ticket.priority,
+        "status": ticket.status,
+        "admin_response": ticket.admin_response,
+        "created_at": ticket.created_at.isoformat() if ticket.created_at else None,
+        "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else None,
+        "resolved_at": ticket.resolved_at.isoformat() if ticket.resolved_at else None,
+    }
+
+
 @router.post("", response_model=SupportTicket)
 async def submit_ticket(
     ticket: SupportTicketCreate,
     db_session: SessionDep,
-    current_user: Optional[User] = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    """Submit a support ticket (can be anonymous or authenticated)."""
-    user_id = current_user.id if current_user else None
-    return await create_support_ticket(db_session, ticket, user_id)
+    """Submit an authenticated support ticket or complaint."""
+    clean_cat = _normalize_category(ticket.category)
+    clean_prio = _normalize_priority(ticket.priority, clean_cat)
+    clean_in = SupportTicketCreate(
+        subject=(ticket.subject or "").strip()[:200],
+        message=(ticket.message or "").strip()[:4000],
+        priority=clean_prio,
+        category=clean_cat,
+        transaction_ref=(ticket.transaction_ref or "").strip()[:100] or None,
+        contact_name=(ticket.contact_name or current_user.full_name or "").strip()[:150] or None,
+        contact_email=(ticket.contact_email or current_user.email or "").strip()[:255] or None,
+        contact_phone=(ticket.contact_phone or "").strip()[:40] or None,
+    )
+    if not clean_in.subject or not clean_in.message:
+        raise HTTPException(status_code=400, detail="Subject and message are required.")
+    return await create_support_ticket(db_session, clean_in, current_user.id, source="portal")
+
 
 @router.get("/my-tickets", response_model=List[SupportTicket])
 async def my_tickets(
@@ -42,40 +213,117 @@ async def my_tickets(
     db_session: SessionDep = None,
     current_user: User = Depends(get_current_user),
 ):
-    """Get current user's support tickets."""
+    """Get current user's support tickets and complaints."""
     return await get_user_support_tickets(db_session, current_user.id, skip, limit)
 
-@router.get("/{ticket_id}", response_model=SupportTicket)
-async def get_ticket(
-    ticket_id: int,
-    db_session: SessionDep,
-    current_user: Optional[User] = Depends(get_current_user),
-):
-    """Get a specific support ticket."""
-    ticket = await get_support_ticket(db_session, ticket_id)
-    if not ticket:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
-    
-    # Users can only view their own tickets, admins can view all
-    if current_user and not current_user.is_admin:
-        if ticket.user_id != current_user.id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-    
-    return ticket
-
-# Admin endpoints
 
 @router.get("/admin/all", response_model=List[SupportTicket])
 async def admin_all_tickets(
     skip: int = 0,
     limit: int = 100,
     status_filter: Optional[str] = None,
+    category_filter: Optional[str] = None,
+    priority_filter: Optional[str] = None,
     db_session: SessionDep = None,
     current_user: User = Depends(get_current_admin_user),
     _perm=Depends(require_permission("support:manage")),
 ):
-    """Get all support tickets (admin only)."""
-    return await get_all_support_tickets(db_session, skip, limit, status_filter)
+    """Get all support tickets & complaints (admin/support staff only)."""
+    query = select(DBSupportTicket)
+    if status_filter:
+        query = query.where(DBSupportTicket.status == status_filter.strip().lower())
+    if category_filter:
+        query = query.where(DBSupportTicket.category == category_filter.strip().lower())
+    if priority_filter:
+        query = query.where(DBSupportTicket.priority == priority_filter.strip().lower())
+    res = await db_session.execute(
+        query.order_by(DBSupportTicket.created_at.desc()).offset(skip).limit(min(limit, 500))
+    )
+    return res.scalars().all()
+
+
+@router.get("/{ticket_id}", response_model=SupportTicket)
+async def get_ticket(
+    ticket_id: int,
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
+    """Get a specific support ticket (strict owner or admin only)."""
+    ticket = await get_support_ticket(db_session, ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    if not getattr(current_user, "is_admin", False) and ticket.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    return ticket
+
+
+@router.post("/{ticket_id}/reply", response_model=SupportTicket)
+async def reply_to_ticket(
+    ticket_id: int,
+    payload: dict = Body(...),
+    db_session: SessionDep = None,
+    current_user: User = Depends(get_current_user),
+):
+    """Append a customer follow-up or official support/compliance response."""
+    ticket = await get_support_ticket(db_session, ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    is_admin = bool(getattr(current_user, "is_admin", False))
+    if not is_admin and ticket.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    reply_text = (payload.get("message") or payload.get("admin_response") or "").strip()
+    if not reply_text:
+        raise HTTPException(status_code=400, detail="Reply message cannot be empty.")
+
+    stamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    if is_admin:
+        prev = (ticket.admin_response or "").strip()
+        entry = f"[{stamp} — Support Desk]: {reply_text}"
+        ticket.admin_response = f"{prev}\n\n{entry}" if prev else entry
+        ticket.assigned_to = current_user.id
+        new_status = (payload.get("status") or "").strip().lower()
+        if new_status in ALLOWED_STATUSES:
+            ticket.status = new_status
+            if new_status in ("resolved", "closed") and not ticket.resolved_at:
+                ticket.resolved_at = datetime.utcnow()
+        elif ticket.status == "open":
+            ticket.status = "in_progress"
+        if ticket.user_id:
+            db_session.add(DBNotification(
+                user_id=ticket.user_id,
+                title=f"Support Reply ({ticket.ticket_number})",
+                message=f"Finanza Support updated your ticket '{ticket.subject}': {reply_text[:180]}",
+                notification_type="alert",
+                is_read=False,
+            ))
+    else:
+        entry = f"\n\n[Customer Follow-up {stamp}]: {reply_text[:2000]}"
+        ticket.message = f"{ticket.message or ''}{entry}"
+        if ticket.status == "resolved":
+            ticket.status = "open"
+
+    ticket.updated_at = datetime.utcnow()
+    db_session.add(ticket)
+    await db_session.commit()
+    await db_session.refresh(ticket)
+    try:
+        await AuditService.log_action(
+            db_session,
+            action="reply_support_ticket",
+            entity_type="support_ticket",
+            entity_id=ticket.id,
+            user_id=current_user.id,
+            new_value={"status": ticket.status, "by_admin": is_admin},
+            reason="Support/complaint correspondence updated",
+        )
+    except Exception:
+        pass
+    return ticket
+
 
 @router.put("/{ticket_id}", response_model=SupportTicket)
 async def update_ticket(
@@ -85,27 +333,54 @@ async def update_ticket(
     current_user: User = Depends(get_current_admin_user),
     _perm=Depends(require_permission("support:manage")),
 ):
-    """Update a support ticket (admin only)."""
+    """Update a support ticket or complaint status, priority, or response (admin only)."""
     ticket = await get_support_ticket(db_session, ticket_id)
     if not ticket:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
-    
-    # Only allow certain fields to be updated
-    allowed_fields = ["status", "priority"]
-    filtered_data = {k: v for k, v in ticket_data.items() if k in allowed_fields}
-    
-    return await update_support_ticket(db_session, ticket_id, filtered_data)
 
-@router.delete("/{ticket_id}", status_code=status.HTTP_204_NO_CONTENT)
+    filtered_data = {}
+    if "status" in ticket_data and ticket_data["status"]:
+        st = str(ticket_data["status"]).strip().lower()
+        if st not in ALLOWED_STATUSES:
+            raise HTTPException(status_code=400, detail=f"Invalid status '{st}'.")
+        filtered_data["status"] = st
+        if st in ("resolved", "closed"):
+            filtered_data["resolved_at"] = datetime.utcnow()
+    if "priority" in ticket_data and ticket_data["priority"]:
+        pr = str(ticket_data["priority"]).strip().lower()
+        if pr not in ALLOWED_PRIORITIES:
+            raise HTTPException(status_code=400, detail=f"Invalid priority '{pr}'.")
+        filtered_data["priority"] = pr
+    if "admin_response" in ticket_data and ticket_data["admin_response"] is not None:
+        filtered_data["admin_response"] = str(ticket_data["admin_response"]).strip()[:4000]
+    filtered_data["assigned_to"] = current_user.id
+    filtered_data["updated_at"] = datetime.utcnow()
+
+    updated = await update_support_ticket(db_session, ticket_id, filtered_data)
+    if updated and updated.user_id and ("status" in filtered_data or "admin_response" in filtered_data):
+        try:
+            db_session.add(DBNotification(
+                user_id=updated.user_id,
+                title=f"Ticket {updated.ticket_number} Updated",
+                message=f"Status is now '{updated.status}'. {(updated.admin_response or '')[:140]}",
+                notification_type="alert",
+                is_read=False,
+            ))
+            await db_session.commit()
+        except Exception:
+            pass
+    return updated
+
+
+@router.delete("/{ticket_id}", status_code=status.HTTP_403_FORBIDDEN)
 async def delete_ticket(
     ticket_id: int,
     db_session: SessionDep,
     current_user: User = Depends(get_current_admin_user),
     _perm=Depends(require_permission("support:manage")),
 ):
-    """Delete a support ticket (admin only)."""
-    ticket = await get_support_ticket(db_session, ticket_id)
-    if not ticket:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
-    
-    await delete_support_ticket(db_session, ticket_id)
+    """Support and complaint records cannot be permanently deleted (regulatory audit retention)."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Customer support and complaint records are immutable for regulatory audit retention; update status to 'closed' instead.",
+    )

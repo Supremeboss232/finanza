@@ -4,7 +4,7 @@ Phase 4: Real-time fraud detection, device fingerprinting, rules engine, sanctio
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Body
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession as Session
 from sqlalchemy import select, func
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any

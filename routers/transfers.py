@@ -529,6 +529,8 @@ async def pay_bill(
     """Create a locked, KYC-gated, ledger-backed bill payment."""
     if not getattr(current_user, "is_active", True) or getattr(current_user, "is_frozen", False) or getattr(current_user, "is_suspended", False):
         raise HTTPException(status_code=403, detail="Account is restricted from outbound payments")
+    if not getattr(current_user, "is_admin", False) and not bool(getattr(current_user, "is_verified", False)):
+        raise HTTPException(status_code=403, detail="Email verification is required before paying bills")
     if not getattr(current_user, "is_admin", False) and (getattr(current_user, "kyc_status", "") or "").lower() != "approved":
         raise HTTPException(status_code=403, detail="KYC approval is required before paying bills")
 

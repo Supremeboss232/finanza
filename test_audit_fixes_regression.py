@@ -25,8 +25,9 @@ PUBLIC_ALLOWLIST = [
     r"^/api/v1/config(/allow-signups|/maintenance-mode)?$",
     r"^/api/v1/system/status$",
     r"^/api/v1/auth/(login|forgot-password|resend-verification-code|reset-password|"
-    r"check-email|heartbeat|logout|login-audit|signup|register|csrf-token|refresh|"
+    r"check-email|heartbeat|logout|login-audit|signup|register(/challenge)?|csrf-token|refresh|"
     r"biometric/login/options|biometric/login/verify)$",
+    r"^/api/v1/support/(public|track)$",
     r"^/auth/(login|register|logout|token|signup)$",
     r"^/(logout|user/logout)$",
     r"^/api/v1/audit/(login|page-access|dashboard-session)$",
@@ -618,3 +619,321 @@ def test_transfer_pin_and_biometric_only_step_up(monkeypatch):
             json=high_tr,
         ).status_code == 200
         assert bio_uid > 0
+
+
+def test_customer_care_complaints_and_signup_workflow(monkeypatch):
+    from fastapi.testclient import TestClient
+    import main
+    import routers.auth_v1_api as auth_v1
+    from deps import SyncSessionLocal
+    from models import Account, User
+    from otp_service import otp_service as _otp_svc
+    from rate_limiter_service import get_rate_limiter
+
+    async def _noop_email(*args, **kwargs):
+        return {"success": True}
+
+    monkeypatch.setattr(auth_v1, "send_email", _noop_email, raising=False)
+    get_rate_limiter().requests.clear()
+
+    with TestClient(main.app) as client:
+        # 1. Legal pages & registration challenge are live
+        assert client.get("/terms").status_code == 200
+        assert client.get("/privacy").status_code == 200
+        chal = client.get("/api/v1/auth/register/challenge")
+        assert chal.status_code == 200 and chal.json()["challenge_token"]
+        chal_tok = chal.json()["challenge_token"]
+
+        # 2. Sanctioned jurisdiction, weak Transfer PIN, and declined privacy blocked
+        assert client.post("/api/v1/auth/register", json={
+            "full_name": "Sanctioned Test",
+            "email": "iran_blocked@example.com",
+            "password": "StrongPassword!123",
+            "confirm_password": "StrongPassword!123",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+            "country": "IR",
+        }).status_code == 403
+        assert client.post("/api/v1/auth/register", json={
+            "full_name": "Weak Pin User",
+            "email": "weak_pin@example.com",
+            "password": "StrongPassword!123",
+            "confirm_password": "StrongPassword!123",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+            "country": "US",
+            "transfer_pin": "1234",
+        }).status_code == 400
+        assert client.post("/api/v1/auth/register", json={
+            "full_name": "No Privacy",
+            "email": "no_priv@example.com",
+            "password": "StrongPassword!123",
+            "confirm_password": "StrongPassword!123",
+            "terms_accepted": True,
+            "privacy_accepted": False,
+        }).status_code == 400
+
+        # 3. Full UK global signup sets account_number on BOTH User & Account, region=GB, GBP, & Transfer PIN
+        reg = client.post("/api/v1/auth/register", json={
+            "full_name": "José UK Client",
+            "email": "uk_signup@example.com",
+            "password": "StrongPassword!123",
+            "confirm_password": "StrongPassword!123",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+            "data_processing_accepted": True,
+            "country": "GB",
+            "account_type": "Savings",
+            "phone": "+44 20 7946 0958",
+            "transfer_pin": "7391",
+            "challenge_token": chal_tok,
+        })
+        assert reg.status_code == 201, reg.text
+        rj = reg.json()
+        assert rj["region"] == "GB"
+        assert rj["currency"] == "GBP"
+        assert rj["account_type"] == "Savings"
+        assert rj["has_transfer_pin"] is True
+        assert rj["account_number"].startswith("AC-")
+
+        # Challenge token cannot be replayed
+        assert client.post("/api/v1/auth/register", json={
+            "full_name": "Replay Bot",
+            "email": "replay_bot@example.com",
+            "password": "StrongPassword!123",
+            "confirm_password": "StrongPassword!123",
+            "terms_accepted": True,
+            "challenge_token": chal_tok,
+        }).status_code == 400
+
+        with SyncSessionLocal() as db:
+            uk_u = db.query(User).filter(User.email == "uk_signup@example.com").first()
+            uk_acc = db.query(Account).filter(Account.owner_id == uk_u.id).first()
+            assert uk_u.account_number == uk_acc.account_number
+            assert uk_acc.currency == "GBP"
+            assert uk_u.region == "GB"
+            # Grant KYC only in DB while leaving is_verified=False to test email-verification gate
+            uk_u.kyc_status = "approved"
+            db.commit()
+            uk_acc_id = uk_acc.id
+
+        # Unverified login returns 200 with redirect_url -> /verify-email
+        unv_login = client.post("/api/v1/auth/login", data={"username": "uk_signup@example.com", "password": "StrongPassword!123"})
+        assert unv_login.status_code == 200
+        assert unv_login.json()["is_verified"] is False
+        assert "/verify-email" in unv_login.json()["redirect_url"]
+        unv_hdr = {"Authorization": f"Bearer {unv_login.json()['access_token']}"}
+
+        # Unverified email cannot initiate money-movement endpoints (403)
+        assert client.post("/api/user/transfers", headers=unv_hdr, json={"recipient_account": "999999", "amount": 10}).status_code == 403
+        assert client.post("/api/bills", headers=unv_hdr, json={"biller": "Utility", "amount": 10}).status_code == 403
+        assert client.post("/api/v1/fx/transfer", headers=unv_hdr, json={"from_account_id": uk_acc_id, "to_account_id": uk_acc_id, "from_currency": "USD", "to_currency": "EUR", "amount": 10}).status_code == 403
+
+        # Resend verification code enforces 429 cooldown (not swallowed!)
+        _otp_svc._delete("finanza:otp_cd:uk_signup@example.com")
+        assert client.post("/api/v1/auth/resend-verification-code", json={"email": "uk_signup@example.com"}).status_code == 200
+        assert client.post("/api/v1/auth/resend-verification-code", json={"email": "uk_signup@example.com"}).status_code == 429
+
+        # Verify email via OTP
+        raw_otp = _otp_svc._get("finanza:otp:uk_signup@example.com").split(":", 1)[0]
+        assert client.post("/api/v1/auth/verify-email", json={"email": "uk_signup@example.com", "code": raw_otp}).status_code == 200
+
+        # 4. Public Customer Care & Formal Complaint workflow + IDOR & retention checks
+        # Clear cookies on client so guest submission truly simulates an unauthenticated visitor
+        client.cookies.clear()
+        pub = client.post("/api/v1/support/public", json={
+            "name": "Guest Complainant",
+            "email": "guest_care@example.com",
+            "category": "complaint",
+            "priority": "normal",
+            "subject": "Delayed wire settlement inquiry",
+            "message": "My incoming international wire has not settled after 48 hours.",
+        })
+        assert pub.status_code == 201, pub.text
+        pj = pub.json()
+        assert pj["category"] == "complaint"
+        assert pj["priority"] == "high"  # complaint auto-escalates from normal -> high
+        tkt_id = pj["id"]
+        tkt_num = pj["ticket_number"]
+        track_tok = pj["tracking_token"]
+
+        # Public tracking requires exact tracking token (no IDOR)
+        assert client.get(f"/api/v1/support/track?ticket_number={tkt_num}&token=wrongtoken123").status_code == 404
+        trk_ok = client.get(f"/api/v1/support/track?ticket_number={tkt_num}&token={track_tok}")
+        assert trk_ok.status_code == 200 and trk_ok.json()["status"] == "open"
+        assert client.get(f"/api/v1/support/{tkt_id}").status_code == 401
+        assert client.get(f"/api/v1/support/{tkt_id}", headers=unv_hdr).status_code == 403
+
+        # Portal authenticated complaint submission + reply
+        portal_tkt = client.post("/api/user/support-tickets", headers=unv_hdr, json={
+            "subject": "Formal Fee Dispute",
+            "category": "complaint",
+            "priority": "normal",
+            "transaction_ref": "TRF-TEST999",
+            "message": "Unexpected FX fee was applied on conversion.",
+        })
+        assert portal_tkt.status_code == 200, portal_tkt.text
+        pt = portal_tkt.json()["ticket"]
+        assert pt["category"] == "complaint"
+        assert pt["priority"] == "high"
+        assert pt["transaction_ref"] == "TRF-TEST999"
+
+        listed = client.get("/api/user/support-tickets", headers=unv_hdr).json()
+        assert any(x["id"] == pt["id"] and x["category"] == "complaint" for x in listed)
+
+        reply = client.post(f"/api/v1/support/{pt['db_id']}/reply", headers=unv_hdr, json={"message": "Uploading receipt ref TRF-TEST999."})
+        assert reply.status_code == 200 and "Uploading receipt" in reply.json()["message"]
+
+        # Admin triage, response, immutable retention check
+        adm_pw = os.environ.get("ADMIN_PASSWORD", "TestAdminPass123!")
+        adm_tok = client.post("/api/v1/auth/login", data={"username": "admin@admin.com", "password": adm_pw}).json()["access_token"]
+        adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+        adm_all = client.get("/api/v1/support/admin/all?category_filter=complaint", headers=adm_hdr)
+        assert adm_all.status_code == 200 and len(adm_all.json()) >= 2
+
+        upd = client.put(f"/api/v1/support/{tkt_id}", headers=adm_hdr, json={"status": "resolved", "admin_response": "Wire settled; tracking complete."})
+        assert upd.status_code == 200 and upd.json()["status"] == "resolved"
+        trk_after = client.get(f"/api/v1/support/track?ticket_number={tkt_num}&token={track_tok}").json()
+        assert trk_after["status"] == "resolved" and "Wire settled" in trk_after["admin_response"]
+
+        # Hard DELETE forbidden on complaint/support records
+        assert client.delete(f"/api/v1/support/{tkt_id}", headers=adm_hdr).status_code == 403
+    get_rate_limiter().requests.clear()
+
+
+def test_admin_multi_account_and_cards_and_fund_approvals(monkeypatch):
+    from fastapi.testclient import TestClient
+    import main
+    import routers.auth_v1_api as auth_v1
+    from card_processing_service import CardProcessingService
+    from deps import SyncSessionLocal
+    from models import Account, User
+    from rate_limiter_service import get_rate_limiter
+
+    async def _noop_email(*args, **kwargs):
+        return {"success": True}
+
+    monkeypatch.setattr(auth_v1, "send_email", _noop_email, raising=False)
+    get_rate_limiter().requests.clear()
+
+    with TestClient(main.app) as client:
+        for em in ("multi_acct@example.com", "other_card@example.com"):
+            r = client.post("/api/v1/auth/register", json={
+                "full_name": em.split("@")[0],
+                "email": em,
+                "password": "StrongPassword!123",
+                "confirm_password": "StrongPassword!123",
+                "terms_accepted": True,
+                "privacy_accepted": True,
+            })
+            assert r.status_code == 201, r.text
+
+        with SyncSessionLocal() as db:
+            u = db.query(User).filter(User.email == "multi_acct@example.com").first()
+            o = db.query(User).filter(User.email == "other_card@example.com").first()
+            u.is_verified = True
+            u.kyc_status = "approved"
+            o.is_verified = True
+            o.kyc_status = "approved"
+            acc1 = db.query(Account).filter(Account.owner_id == u.id).first()
+            acc1.balance = 100.0
+            db.commit()
+            uid = u.id
+            acc1_id = acc1.id
+
+        u_tok = client.post("/api/v1/auth/login", data={"username": "multi_acct@example.com", "password": "StrongPassword!123"}).json()["access_token"]
+        o_tok = client.post("/api/v1/auth/login", data={"username": "other_card@example.com", "password": "StrongPassword!123"}).json()["access_token"]
+        adm_pw = os.environ.get("ADMIN_PASSWORD", "TestAdminPass123!")
+        adm_tok = client.post("/api/v1/auth/login", data={"username": "admin@admin.com", "password": adm_pw}).json()["access_token"]
+        u_hdr = {"Authorization": f"Bearer {u_tok}"}
+        o_hdr = {"Authorization": f"Bearer {o_tok}"}
+        adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+
+        # 1. Admin opens additional Business (EUR) and $0 Savings accounts for user
+        biz_res = client.post(
+            f"/api/admin/users/{uid}/accounts",
+            headers=adm_hdr,
+            json={"account_type": "business", "currency": "EUR", "initial_deposit": 200.0},
+        )
+        assert biz_res.status_code == 201, biz_res.text
+        biz_acc = biz_res.json()["account"]
+        assert biz_acc["account_type"] == "business" and biz_acc["currency"] == "EUR" and biz_acc["balance"] == 200.0
+        biz_id = biz_acc["id"]
+
+        sav_res = client.post(
+            f"/api/admin/users/{uid}/accounts",
+            headers=adm_hdr,
+            json={"account_type": "savings", "currency": "USD", "initial_deposit": 0.0},
+        )
+        assert sav_res.status_code == 201
+        sav_id = sav_res.json()["account"]["id"]
+
+        # Admin lists ALL accounts globally and per-user
+        all_accts = client.get(f"/api/admin/accounts?user_id={uid}", headers=adm_hdr)
+        assert all_accts.status_code == 200 and len(all_accts.json()["accounts"]) == 3
+        u_accts = client.get(f"/api/admin/users/{uid}/accounts", headers=adm_hdr)
+        assert u_accts.status_code == 200 and abs(u_accts.json()["total_balance"] - 300.0) < 0.01
+
+        # 2. Admin freezes/unfreezes ONLY business sub-account (primary checking stays active)
+        assert client.post(f"/api/admin/accounts/{biz_id}/freeze", headers=adm_hdr, json={"reason": "KYB review"}).status_code == 200
+        with SyncSessionLocal() as db:
+            assert db.query(Account).filter(Account.id == acc1_id).first().status == "active"
+            assert db.query(Account).filter(Account.id == biz_id).first().status == "frozen"
+        assert client.post(f"/api/admin/accounts/{biz_id}/unfreeze", headers=adm_hdr).status_code == 200
+
+        # 3. Manual balance adjust targeting biz_id updates ONLY biz_id (does NOT overwrite acc1 or corrupt with combined total)
+        adj = client.post(
+            "/api/admin/intervention/balance/adjust",
+            headers=adm_hdr,
+            json={"user_id": uid, "account_id": biz_id, "amount": 50.0, "reason_code": "REFUND", "description": "Targeted business credit"},
+        )
+        assert adj.status_code == 200, adj.text
+        assert adj.json()["account_id"] == biz_id
+        assert adj.json()["account_balance"] == 250.0
+        with SyncSessionLocal() as db:
+            assert float(db.query(Account).filter(Account.id == acc1_id).first().balance) == 100.0
+            assert float(db.query(Account).filter(Account.id == biz_id).first().balance) == 250.0
+
+        # 4. Fund >$500 targeting biz_id queues in SQL ApprovalRequest and credits biz_id upon approval
+        q_fund = client.post(
+            "/api/v1/fund/transfer",
+            headers=adm_hdr,
+            json={"user_id": uid, "account_id": biz_id, "account_type": "business", "amount": 600.0, "notes": "Treasury wire credit"},
+        )
+        assert q_fund.status_code == 202, q_fund.text
+        app_id = q_fund.json()["approval_id"]
+        pend = client.get("/api/v1/fund/approvals/pending", headers=adm_hdr).json()["approvals"]
+        assert any(p["id"] == app_id for p in pend)
+        app_ok = client.post(f"/api/v1/fund/approvals/{app_id}/approve", headers=adm_hdr)
+        assert app_ok.status_code == 200 and abs(app_ok.json()["new_balance"] - 850.0) < 0.01
+
+        # 5. Closing funded account rejected (400); closing $0 savings sub-account succeeds (200)
+        assert client.post(f"/api/admin/accounts/{biz_id}/close", headers=adm_hdr, json={"reason": "test"}).status_code == 400
+        assert client.post(f"/api/admin/accounts/{sav_id}/close", headers=adm_hdr, json={"reason": "unused"}).status_code == 200
+
+        # 6. Admin cards UI/API: user requests card -> admin sees in /cards/admin/all -> admin approves & updates limits
+        req_card = client.post("/api/v1/cards/request?card_type=credit&billing_address=123+Main+St", headers=u_hdr)
+        assert req_card.status_code == 200, req_card.text
+        cid = req_card.json()["card_id"]
+        all_cards = client.get(f"/api/v1/cards/admin/all?user_id={uid}", headers=adm_hdr)
+        assert all_cards.status_code == 200 and any(c["id"] == cid and c["status"] == "requested" for c in all_cards.json()["cards"])
+
+        assert client.post(f"/api/v1/cards/approve/{cid}", headers=adm_hdr).status_code == 200
+        upd_c = client.put(
+            f"/api/admin/users/{uid}/cards/{cid}",
+            headers=adm_hdr,
+            json={"status": "active", "credit_limit": 15000.0, "transaction_limit": 4500.0},
+        )
+        assert upd_c.status_code == 200, upd_c.text
+
+        # Card validation endpoint checks Luhn & blocks other users from validating another customer's card
+        adm_pan = CardProcessingService.generate_card_number("453201")
+        created_c = client.post(
+            f"/api/admin/users/{uid}/cards",
+            headers=adm_hdr,
+            json={"card_type": "debit", "card_number": adm_pan, "card_holder_name": "MULTI ACCT", "expiry_date": "12/29", "status": "active"},
+        )
+        assert created_c.status_code == 201, created_c.text
+        assert client.post("/cards/validate", headers=o_hdr, json={"card_number": adm_pan, "amount": 10}).status_code == 403
+        assert client.post("/cards/validate", headers=u_hdr, json={"card_number": adm_pan, "amount": 10}).status_code == 200
+    get_rate_limiter().requests.clear()

@@ -4,7 +4,7 @@ Endpoints for performance monitoring, infrastructure telemetry, and active alert
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Body
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession as Session
 from sqlalchemy import select, func
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timedelta

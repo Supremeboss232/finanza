@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <title>24/7 Concierge & Support - Finanza Bank</title>
+    <title>24/7 Concierge &amp; Complaints - Finanza Bank</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -13,99 +13,107 @@
     <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
     <script src="/static/js/pwa-init.js" defer></script>
 </head>
-<body data-page-title="24/7 Private Concierge & Support" data-page-subtitle="Priority client desk, wire inquiries & transaction dispute resolution">
+<body data-page-title="24/7 Private Concierge &amp; Complaints" data-page-subtitle="Priority client desk, formal complaint escalation &amp; transaction disputes">
 
 <div id="bank-page-content" style="display:none;">
     <div class="row g-4">
-        <!-- Submit Support / Dispute Ticket -->
-        <div class="col-lg-6">
+        <!-- Submit Support / Formal Complaint / Dispute Ticket -->
+        <div class="col-lg-5">
             <div class="fb-card">
                 <div class="fb-card-header">
-                    <h2 class="fb-card-title"><i class="fas fa-headset text-primary"></i> Open Priority Support / Dispute Ticket</h2>
+                    <h2 class="fb-card-title"><i class="fas fa-headset text-primary"></i> Open Support Ticket or Complaint</h2>
                     <span class="fb-badge fb-badge-success">24/7 Private Desk</span>
                 </div>
                 <div class="fb-card-body">
                     <form id="supportTicketForm">
                         <div class="row g-3 mb-3">
-                            <div class="col-md-7">
+                            <div class="col-12">
                                 <label class="form-label">Subject</label>
-                                <input type="text" class="form-control" id="tktSubject" placeholder="e.g., Wire Trace Request / Card Inquiry" required>
+                                <input type="text" class="form-control" id="tktSubject" placeholder="e.g., Formal Service Complaint / Wire Trace Request" required maxlength="200">
                             </div>
-                            <div class="col-md-5">
-                                <label class="form-label">Department</label>
-                                <select class="form-select" id="tktCategory">
-                                    <option value="wire_transfers">Wires & Settlement Desk</option>
-                                    <option value="transaction_dispute">Transaction Dispute / Chargeback</option>
-                                    <option value="cards">Cards & Spending Limits</option>
-                                    <option value="kyc_compliance">KYC & Compliance Desk</option>
-                                    <option value="general">Private Client Concierge</option>
-                                </select>
-                            </div>
-                        </div>
-                        <div class="row g-3 mb-3">
                             <div class="col-md-6">
-                                <label class="form-label">Related Transaction Reference (Optional)</label>
-                                <input type="text" class="form-control font-mono" id="tktRef" placeholder="TRF-XXXXXXXX">
+                                <label class="form-label">Category / Desk</label>
+                                <select class="form-select" id="tktCategory">
+                                    <option value="general">Private Client Concierge</option>
+                                    <option value="complaint">Formal Customer Complaint (Escalated)</option>
+                                    <option value="transaction_dispute">Transaction Dispute / Reg E Claim</option>
+                                    <option value="fraud_security">Fraud / Unauthorized Activity</option>
+                                    <option value="wire_transfers">Wires &amp; Settlement Desk</option>
+                                    <option value="cards">Cards &amp; Spending Limits</option>
+                                    <option value="kyc_compliance">KYC &amp; Compliance Desk</option>
+                                    <option value="account_access">Account Access &amp; Verification</option>
+                                </select>
                             </div>
                             <div class="col-md-6">
                                 <label class="form-label">Urgency</label>
                                 <select class="form-select" id="tktPriority">
                                     <option value="normal">Standard Priority</option>
-                                    <option value="high">High — Time-Sensitive Wire/Settlement</option>
+                                    <option value="high">High — Complaint / Time-Sensitive</option>
                                     <option value="urgent">Urgent — Card/Security Incident</option>
                                 </select>
                             </div>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">Detailed Message</label>
-                            <textarea class="form-control" id="tktMessage" rows="4" placeholder="Describe how our private banking specialists can assist you..." required></textarea>
+                            <label class="form-label">Related Transaction Reference (Optional)</label>
+                            <input type="text" class="form-control font-mono" id="tktRef" placeholder="TRF-XXXXXXXX" maxlength="100">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Detailed Message / Complaint Narrative</label>
+                            <textarea class="form-control" id="tktMessage" rows="4" placeholder="Describe the issue, complaint, or dispute details clearly..." required maxlength="4000"></textarea>
                         </div>
                         <button type="submit" class="btn btn-primary w-100 py-2" id="tktSubmitBtn">
-                            <i class="fas fa-paper-plane me-2"></i> Dispatch Priority Ticket
+                            <i class="fas fa-paper-plane me-2"></i> Submit Support / Complaint Ticket
                         </button>
                     </form>
                 </div>
             </div>
         </div>
 
-        <!-- Ticket History & Direct Hotlines -->
-        <div class="col-lg-6">
+        <!-- Ticket History, Filter & Direct Hotlines -->
+        <div class="col-lg-7">
             <div class="fb-card mb-4">
                 <div class="fb-card-header">
                     <h3 class="fb-card-title"><i class="fas fa-phone-volume text-primary"></i> Direct Institutional Desks</h3>
                 </div>
                 <div class="fb-card-body small">
                     <div class="d-flex justify-content-between py-2 border-bottom">
-                        <span class="text-muted">24/7 Lost / Stolen Card Emergency Line</span>
+                        <span class="text-muted">24/7 Lost / Stolen Card &amp; Fraud Emergency Line</span>
                         <span class="fw-bold font-mono">+1 (800) 555-0199</span>
                     </div>
                     <div class="d-flex justify-content-between py-2 border-bottom">
-                        <span class="text-muted">International SWIFT & Treasury Wire Desk</span>
-                        <span class="fw-bold font-mono">treasury@finanzabank.com</span>
+                        <span class="text-muted">Customer Care &amp; Formal Complaints Ombudsman</span>
+                        <span class="fw-bold font-mono">contact@finanza.com</span>
                     </div>
                     <div class="d-flex justify-content-between pt-2">
-                        <span class="text-muted">Compliance & KYC Verification Officer</span>
-                        <span class="fw-bold font-mono">compliance@finanzabank.com</span>
+                        <span class="text-muted">Compliance &amp; KYC Verification Officer</span>
+                        <span class="fw-bold font-mono">compliance@finanza.com</span>
                     </div>
                 </div>
             </div>
 
             <div class="fb-card">
-                <div class="fb-card-header">
-                    <h3 class="fb-card-title"><i class="fas fa-ticket text-primary"></i> Your Support Tickets</h3>
+                <div class="fb-card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <h3 class="fb-card-title mb-0"><i class="fas fa-ticket text-primary"></i> Your Support &amp; Complaint History</h3>
+                    <div class="btn-group btn-group-sm" role="group">
+                        <button type="button" class="btn btn-outline-primary active" onclick="setTicketFilter('all', this)">All</button>
+                        <button type="button" class="btn btn-outline-primary" onclick="setTicketFilter('open', this)">Active</button>
+                        <button type="button" class="btn btn-outline-primary" onclick="setTicketFilter('complaint', this)">Complaints</button>
+                        <button type="button" class="btn btn-outline-primary" onclick="setTicketFilter('resolved', this)">Resolved</button>
+                    </div>
                 </div>
                 <div class="table-responsive">
                     <table class="fb-table">
                         <thead>
                             <tr>
                                 <th>Ticket ID</th>
-                                <th>Subject & Category</th>
+                                <th>Subject &amp; Category</th>
                                 <th>Date</th>
                                 <th>Status</th>
+                                <th>Action</th>
                             </tr>
                         </thead>
                         <tbody id="supportTicketsBody">
-                            <tr><td colspan="4" class="text-center py-4 text-muted">Loading tickets...</td></tr>
+                            <tr><td colspan="5" class="text-center py-4 text-muted">Loading tickets...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -114,28 +122,112 @@
     </div>
 </div>
 
+<!-- Ticket Detail & Follow-Up Reply Modal -->
+<div class="modal fade" id="ticketDetailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold" id="detailModalTitle">Ticket Details</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="d-flex flex-wrap gap-2 mb-3 small" id="detailMetaBadges"></div>
+                <div class="mb-3">
+                    <div class="small text-muted fw-semibold mb-1">Your Submission</div>
+                    <div class="p-3 bg-light rounded border small" id="detailMessageBody" style="white-space:pre-wrap;"></div>
+                </div>
+                <div class="mb-3" id="detailAdminRespWrap">
+                    <div class="small text-muted fw-semibold mb-1">Customer Care / Compliance Response</div>
+                    <div class="p-3 bg-white rounded border border-primary-subtle small" id="detailAdminResponse" style="white-space:pre-wrap;"></div>
+                </div>
+                <form id="ticketReplyForm">
+                    <input type="hidden" id="replyTicketDbId">
+                    <label class="form-label small fw-semibold" for="replyMessageInput">Add Follow-Up Note</label>
+                    <textarea class="form-control mb-2" id="replyMessageInput" rows="3" placeholder="Provide additional details or respond to Customer Care..." required></textarea>
+                    <button type="submit" class="btn btn-primary btn-sm" id="replySubmitBtn">
+                        <i class="fas fa-reply me-1"></i> Send Follow-Up
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script src="/static/js/user-shell.js"></script>
 <script>
+let allTickets = [];
+let currentFilter = 'all';
+
+function esc(val) {
+    return String(val == null ? '' : val).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function setTicketFilter(filter, btn) {
+    currentFilter = filter;
+    btn.closest('.btn-group').querySelectorAll('button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderTickets();
+}
+
+function renderTickets() {
+    const tbody = document.getElementById('supportTicketsBody');
+    const filtered = allTickets.filter(t => {
+        if (currentFilter === 'all') return true;
+        if (currentFilter === 'open') return ['open', 'in_progress', 'escalated'].includes((t.status || '').toLowerCase());
+        if (currentFilter === 'resolved') return ['resolved', 'closed'].includes((t.status || '').toLowerCase());
+        if (currentFilter === 'complaint') return ['complaint', 'transaction_dispute', 'fraud_security'].includes((t.category || '').toLowerCase());
+        return true;
+    });
+    if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="text-center py-4 text-muted small">No tickets match this filter.</td></tr>';
+        return;
+    }
+    tbody.innerHTML = filtered.map((t, idx) => {
+        const st = String(t.status || 'open').toLowerCase();
+        const badgeCls = (st === 'resolved' || st === 'closed') ? 'fb-badge-success' : (st === 'escalated' ? 'fb-badge-danger' : 'fb-badge-info');
+        const hasResp = Boolean(t.admin_response);
+        const origIdx = allTickets.indexOf(t);
+        return `
+            <tr>
+                <td><code class="bank-code fw-bold text-primary">${esc(t.id)}</code></td>
+                <td>
+                    <div class="fw-semibold">${esc(t.subject)}</div>
+                    <small class="text-muted text-capitalize">${esc(String(t.category || 'general').replace(/_/g, ' '))}${hasResp ? ' &bull; <span class="text-success fw-semibold">Response posted</span>' : ''}</small>
+                </td>
+                <td class="small">${FinanzaShell.fmtDate(t.created_at)}</td>
+                <td><span class="fb-badge ${badgeCls} text-uppercase">${esc(t.status || 'OPEN')}</span></td>
+                <td>
+                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="openTicketDetail(${origIdx})">View / Reply</button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+}
+
+function openTicketDetail(idx) {
+    const t = allTickets[idx];
+    if (!t) return;
+    document.getElementById('detailModalTitle').textContent = `${t.id} — ${t.subject}`;
+    document.getElementById('detailMetaBadges').innerHTML = `
+        <span class="badge bg-secondary text-uppercase">${esc(t.status)}</span>
+        <span class="badge bg-info text-dark text-capitalize">${esc(String(t.category || 'general').replace(/_/g, ' '))}</span>
+        <span class="badge bg-warning text-dark text-uppercase">${esc(t.priority || 'normal')}</span>
+        ${t.transaction_ref ? `<span class="badge bg-light text-dark border font-mono">Ref: ${esc(t.transaction_ref)}</span>` : ''}
+    `;
+    document.getElementById('detailMessageBody').textContent = t.message || '';
+    document.getElementById('detailAdminResponse').textContent = t.admin_response || 'Awaiting Customer Care response.';
+    document.getElementById('replyTicketDbId').value = t.db_id || '';
+    document.getElementById('ticketReplyForm').style.display = t.db_id ? 'block' : 'none';
+    document.getElementById('replyMessageInput').value = '';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('ticketDetailModal')).show();
+}
+
 async function loadSupportPage() {
     try {
         const list = await FinanzaShell.api('/api/user/support-tickets');
-        const tbody = document.getElementById('supportTicketsBody');
-        if (!Array.isArray(list) || !list.length) {
-            tbody.innerHTML = `<tr><td colspan="4" class="text-center py-4 text-muted small">No support tickets submitted yet.</td></tr>`;
-            return;
-        }
-        tbody.innerHTML = list.map(t => `
-            <tr>
-                <td><code class="bank-code fw-bold text-primary">${t.id}</code></td>
-                <td>
-                    <div class="fw-semibold">${t.subject}</div>
-                    <small class="text-muted text-capitalize">${String(t.category || 'general').replace(/_/g, ' ')}</small>
-                </td>
-                <td class="small">${FinanzaShell.fmtDate(t.created_at)}</td>
-                <td><span class="fb-badge fb-badge-info text-uppercase">${t.status || 'OPEN'}</span></td>
-            </tr>
-        `).join('');
+        allTickets = Array.isArray(list) ? list : [];
+        renderTickets();
     } catch (err) {
         console.error('[Support] Error:', err);
     }
@@ -158,7 +250,7 @@ document.getElementById('supportTicketForm').addEventListener('submit', async (e
                 message: document.getElementById('tktMessage').value
             }
         });
-        FinanzaShell.toast(res.message, 'success');
+        FinanzaShell.toast(res.message || 'Ticket submitted.', 'success');
         e.target.reset();
         await loadSupportPage();
     } catch (err) {
@@ -166,6 +258,27 @@ document.getElementById('supportTicketForm').addEventListener('submit', async (e
     } finally {
         btn.disabled = false;
         btn.innerHTML = orig;
+    }
+});
+
+document.getElementById('ticketReplyForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const dbId = document.getElementById('replyTicketDbId').value;
+    if (!dbId) return;
+    const btn = document.getElementById('replySubmitBtn');
+    btn.disabled = true;
+    try {
+        await FinanzaShell.api(`/api/v1/support/${dbId}/reply`, {
+            method: 'POST',
+            body: { message: document.getElementById('replyMessageInput').value.trim() }
+        });
+        FinanzaShell.toast('Follow-up sent to Customer Care.', 'success');
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('ticketDetailModal')).hide();
+        await loadSupportPage();
+    } catch (err) {
+        FinanzaShell.toast(err.message || 'Could not send reply.', 'error');
+    } finally {
+        btn.disabled = false;
     }
 });
 

@@ -40,6 +40,13 @@ class UserRegisterRequest(BaseModel):
     terms_accepted: bool = False
     privacy_accepted: Optional[bool] = None
     data_processing_accepted: Optional[bool] = None
+    country: Optional[str] = "US"
+    phone: Optional[str] = None
+    account_type: Optional[str] = "Checking"
+    preferred_currency: Optional[str] = None
+    transfer_pin: Optional[str] = None
+    challenge_token: Optional[str] = None
+    turnstile_token: Optional[str] = None
     role: str = "user"  # Ignored server-side; always STANDARD
 
 class ForgotPasswordRequest(BaseModel):
@@ -344,8 +351,11 @@ async def login_v1(
         log.info("Access token issued for user_id=%s", user_id)
         print(f"[LOGIN] [OK] Admin: {is_admin}, Role: {admin_role}")
 
-        # Determine correct redirect URL based on role
-        redirect_url = "/user/admin/dashboard" if is_admin else "/user/dashboard"
+        # Determine correct redirect URL based on role and email verification status
+        is_verified_flag = True if is_admin else bool(getattr(user, "is_verified", False))
+        redirect_url = "/user/admin/dashboard" if is_admin else (
+            "/user/dashboard" if is_verified_flag else f"/verify-email?email={user_email}"
+        )
 
         print(f"[LOGIN] Redirect URL: {redirect_url}")
 
@@ -356,6 +366,7 @@ async def login_v1(
             "user_id": user_id,
             "email": user_email,
             "full_name": user_full_name,
+            "is_verified": is_verified_flag,
             "is_admin": is_admin,
             "admin_role": admin_role,
             "permissions": permissions,
@@ -560,6 +571,20 @@ async def forgot_password_v1(payload: ForgotPasswordRequest, db_session: Session
             "message": "If this email is registered, a password reset link has been sent"
         }
 
+@auth_v1_router.get("/register/challenge")
+async def get_registration_challenge():
+    """Issue a short-lived anti-bot registration challenge token (and Turnstile site key if configured)."""
+    import os
+    from otp_service import otp_service
+    nonce = secrets.token_urlsafe(24)
+    otp_service._set(f"finanza:regchal:{nonce}", "1", 600)
+    return {
+        "success": True,
+        "challenge_token": nonce,
+        "turnstile_site_key": os.getenv("TURNSTILE_SITE_KEY", ""),
+    }
+
+
 @auth_v1_router.post("/register", status_code=status.HTTP_201_CREATED, response_model=dict)
 async def register_user_v1(
     request: UserRegisterRequest,
@@ -567,15 +592,15 @@ async def register_user_v1(
     http_request: Request,
 ):
     """
-    Register a new user account.
-    
-    Requirements:
-    - Email must be unique
-    - Password must be 8+ characters (complexity handled by frontend)
-    - Returns email verification redirect
-    - Default role: 'user' (only admins can be created by superadmin)
+    Register a new customer account with jurisdiction screening, strong password policy,
+    consent verification, optional initial Transfer PIN setup, and email OTP verification.
     """
-    
+    import os
+    from jurisdiction_policy import resolve_jurisdiction_profile
+    from otp_service import otp_service
+    from security_validators import is_disposable_email, validate_banking_password, extract_client_ip
+    import transfer_auth as _ta
+
     # Enforce Admin Settings allow_signups flag
     try:
         from admin_settings_service import AdminSettingsService
@@ -589,20 +614,50 @@ async def register_user_v1(
     except Exception:
         pass
 
+    # Verify anti-bot registration challenge when provided
+    if request.challenge_token is not None:
+        chal_key = f"finanza:regchal:{request.challenge_token.strip()}"
+        if not request.challenge_token.strip() or not otp_service._get(chal_key):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Security challenge expired. Please refresh and try again."
+            )
+        otp_service._delete(chal_key)
+
+    # Verify Cloudflare Turnstile if configured on server
+    turnstile_secret = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+    if turnstile_secret:
+        if not request.turnstile_token:
+            raise HTTPException(status_code=400, detail="Human verification challenge is required.")
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as _ts_sess:
+                async with _ts_sess.post(
+                    "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                    data={"secret": turnstile_secret, "response": request.turnstile_token, "remoteip": extract_client_ip(http_request)},
+                    timeout=8,
+                ) as _ts_resp:
+                    _ts_data = await _ts_resp.json()
+                    if not _ts_data.get("success"):
+                        raise HTTPException(status_code=400, detail="Human verification failed. Please retry.")
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=503, detail="Unable to complete bot verification check.")
+
     # Validate input
     if not request.full_name or not request.full_name.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Full name is required"
         )
-    
+
     if not request.email or not request.email.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email is required"
         )
-    
-    from security_validators import is_disposable_email, validate_banking_password, extract_client_ip
+
     clean_email = request.email.lower().strip()
     clean_name = request.full_name.strip()
 
@@ -625,11 +680,33 @@ async def register_user_v1(
             detail=pwd_msg
         )
 
-    if not request.terms_accepted:
+    if not request.terms_accepted or request.privacy_accepted is False or request.data_processing_accepted is False:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="You must accept Terms of Service and Privacy Policy"
+            detail="You must accept Terms of Service, Privacy Policy, and Data Processing consent"
         )
+
+    # Enforce country/jurisdiction screening at signup
+    j_profile = resolve_jurisdiction_profile(request.country)
+    if not j_profile.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=j_profile.block_reason or "Registrations are not permitted from this jurisdiction."
+        )
+
+    clean_acct_type = (request.account_type or "Checking").strip().title()
+    if clean_acct_type not in {"Checking", "Savings", "Business"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Account type must be Checking, Savings, or Business."
+        )
+
+    chosen_currency = (request.preferred_currency or j_profile.default_currency or "USD").strip().upper()[:3]
+
+    # Validate optional initial Transfer PIN upfront before DB write
+    clean_pin = (request.transfer_pin or "").strip()
+    if clean_pin:
+        _ta.validate_transfer_pin_strength(clean_pin)
     
     # Check if email already exists
     try:
@@ -665,9 +742,26 @@ async def register_user_v1(
         new_user = await create_user(
             db=db_session,
             user=user_data,
-            is_active=True,   # Active immediately for seamless login
-            is_verified=False
+            is_active=True,
+            is_verified=False,
+            region=j_profile.country_code,
+            account_type=clean_acct_type,
+            currency=chosen_currency,
+            routing_number="021000021" if j_profile.country_code == "US" else None,
         )
+
+        if clean_pin:
+            await _ta.set_transfer_pin(db_session, new_user.id, clean_pin)
+
+        if request.phone and request.phone.strip():
+            try:
+                from crud import get_or_create_user_settings
+                us_row = await get_or_create_user_settings(db_session, new_user.id)
+                us_row.phone_number = request.phone.strip()[:40]
+                db_session.add(us_row)
+                await db_session.commit()
+            except Exception:
+                pass
         
         # Ensure admin_role is set
         if not hasattr(new_user, 'admin_role') or not new_user.admin_role:
@@ -713,8 +807,13 @@ async def register_user_v1(
             details={
                 "ip_address": extract_client_ip(http_request),
                 "user_agent": (http_request.headers.get("user-agent") or "")[:160],
+                "country": j_profile.country_code,
+                "account_type": clean_acct_type,
+                "currency": chosen_currency,
+                "has_transfer_pin": bool(clean_pin),
                 "terms_accepted": True,
-                "privacy_accepted": bool(request.privacy_accepted),
+                "privacy_accepted": True if request.privacy_accepted is None else bool(request.privacy_accepted),
+                "data_processing_accepted": True if request.data_processing_accepted is None else bool(request.data_processing_accepted),
             },
         )
 
@@ -729,8 +828,13 @@ async def register_user_v1(
             "email": new_user.email,
             "user_id": new_user.id,
             "full_name": new_user.full_name,
+            "account_number": new_user.account_number,
+            "account_type": clean_acct_type,
+            "region": j_profile.country_code,
+            "currency": chosen_currency,
+            "has_transfer_pin": bool(clean_pin),
             "is_verified": False,
-            "kyc_status": getattr(new_user, "kyc_status", "pending"),
+            "kyc_status": getattr(new_user, "kyc_status", "not_started"),
             "verification_email_sent": otp_sent,
             "access_token": access_token,
             "token_type": "bearer",
@@ -743,9 +847,10 @@ async def register_user_v1(
         response.set_cookie(
             key="access_token",
             value=access_token,
-            httponly=True,  # Allow JS to read for localStorage backup
+            httponly=True,
+            secure=str(getattr(settings, "ENVIRONMENT", "development")).lower() == "production",
             max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-            samesite="Lax",
+            samesite="lax",
             path="/",
         )
         
@@ -907,6 +1012,8 @@ async def resend_verification_code(
             "message": "Verification code sent to your email"
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         log.error(f"Error resending verification code: {e}", exc_info=True)
         return {

@@ -518,6 +518,30 @@ async def auto_migrate_columns():
 
         ],
 
+        "support_tickets": [
+
+            ("category",         "VARCHAR(64) DEFAULT 'general'"),
+
+            ("transaction_ref",  "VARCHAR(100)"),
+
+            ("contact_name",     "VARCHAR(150)"),
+
+            ("contact_email",    "VARCHAR(255)"),
+
+            ("contact_phone",    "VARCHAR(50)"),
+
+            ("source",           "VARCHAR(32) DEFAULT 'portal'"),
+
+            ("guest_token_hash", "VARCHAR(128)"),
+
+            ("admin_response",   "TEXT"),
+
+            ("assigned_to",      "INTEGER"),
+
+            ("updated_at",       "TIMESTAMP WITH TIME ZONE"),
+
+        ],
+
     }
 
     try:
@@ -1604,7 +1628,11 @@ async def user_jail_middleware(request: Request, call_next):
 
         "/api", "/auth", "/css", "/js", "/lib", "/img", "/static", "/admin_static",
 
-        "/docs", "/openapi.json", "/signin", "/signup", "/forgot-password", "/reset-password", "/signin.html", "/signup.html", "/logout"
+        "/docs", "/openapi.json", "/signin", "/signup", "/forgot-password", "/reset-password",
+
+        "/signin.html", "/signup.html", "/logout", "/verify-email", "/mfa-verify",
+
+        "/terms", "/privacy", "/contact", "/webhooks", "/cards", "/health", "/manifest.json", "/sw.js"
 
     ]
 

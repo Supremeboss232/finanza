@@ -321,6 +321,11 @@ class SupportTicketBase(BaseModel):
     subject: str
     message: str
     priority: str = "normal"
+    category: str = "general"
+    transaction_ref: Optional[str] = None
+    contact_name: Optional[str] = None
+    contact_email: Optional[str] = None
+    contact_phone: Optional[str] = None
 
 class SupportTicketCreate(SupportTicketBase):
     pass
@@ -329,8 +334,11 @@ class SupportTicket(SupportTicketBase):
     id: int
     ticket_number: str
     user_id: Optional[int] = None
+    source: str = "portal"
+    admin_response: Optional[str] = None
     status: str = "open"
     created_at: datetime
+    updated_at: Optional[datetime] = None
     resolved_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)

@@ -105,9 +105,7 @@
             <nav aria-label="breadcrumb animated slideInDown">
                 <ol class="breadcrumb mb-0">
                     <li class="breadcrumb-item"><a href="/">Home</a></li>
-                    <li class="breadcrumb-item"><a href="/">Home</a></li>
-                    <li class="breadcrumb-item"><a href="#">Pages</a></li>
-                    <li class="breadcrumb-item active" aria-current="page">Contact</li>
+                    <li class="breadcrumb-item active" aria-current="page">Contact &amp; Complaints</li>
                 </ol>
             </nav>
         </div>
@@ -115,52 +113,113 @@
     <!-- Page Header End -->
 
 
-    <!-- Contact Start -->
+    <!-- Contact & Complaint Logging Start -->
     <div class="container-xxl py-5">
         <div class="container">
             <div class="row g-5">
-                <div class="col-lg-6 wow fadeIn" data-wow-delay="0.1s">
-                    <p class="d-inline-block border rounded text-primary fw-semi-bold py-1 px-3">Contact</p>
-                    <h1 class="display-5 mb-4">If You Have Any Query, Please Contact Us</h1>
-                    <p class="mb-4">We'd love to hear from you! Whether you have a question about our services, want to request a consultation, or just want to say hello, please don't hesitate to get in touch. Our team is always ready to help.</p>
-                    
-                    <form action="/contact.html" method="POST">
+                <div class="col-lg-7 wow fadeIn" data-wow-delay="0.1s">
+                    <p class="d-inline-block border rounded text-primary fw-semi-bold py-1 px-3">Customer Care &amp; Complaints</p>
+                    <h1 class="display-5 mb-3">Contact Customer Care or Log a Complaint</h1>
+                    <p class="mb-4 text-muted">Submit a general inquiry, wire/account question, transaction dispute, or formal customer complaint. You will receive an immutable Ticket Reference (<code>TKT-...</code>) and private tracking token immediately.</p>
+
+                    <div id="publicSupportAlert" class="alert d-none" role="alert"></div>
+                    <div id="publicTicketReceipt" class="alert alert-success d-none" role="status"></div>
+
+                    <form id="publicSupportForm">
                         <div class="row g-3">
                             <div class="col-md-6">
                                 <div class="form-floating">
-                                    <input type="text" class="form-control" id="name" name="name" placeholder="Your Name">
-                                    <label for="name">Your Name</label>
+                                    <input type="text" class="form-control" id="name" name="name" placeholder="Your Full Name" required minlength="2" maxlength="150">
+                                    <label for="name">Your Full Name *</label>
                                 </div>
                             </div>
                             <div class="col-md-6">
                                 <div class="form-floating">
-                                    <input type="email" class="form-control" id="email" name="email" placeholder="Your Email">
-                                    <label for="email">Your Email</label>
+                                    <input type="email" class="form-control" id="email" name="email" placeholder="Your Email" required maxlength="255">
+                                    <label for="email">Your Email Address *</label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-floating">
+                                    <select class="form-select" id="category" name="category" required>
+                                        <option value="general">General Banking Inquiry</option>
+                                        <option value="complaint">Formal Customer Complaint</option>
+                                        <option value="transaction_dispute">Transaction Dispute / Billing Error</option>
+                                        <option value="fraud_security">Fraud / Unauthorized Activity</option>
+                                        <option value="account_access">Account Access &amp; Verification</option>
+                                        <option value="wire_transfers">Wires &amp; Settlement Inquiry</option>
+                                    </select>
+                                    <label for="category">Inquiry / Complaint Type *</label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-floating">
+                                    <select class="form-select" id="priority" name="priority" required>
+                                        <option value="normal">Standard Priority</option>
+                                        <option value="high">High Priority (Time-Sensitive / Formal Complaint)</option>
+                                        <option value="urgent">Urgent Security / Fraud Incident</option>
+                                    </select>
+                                    <label for="priority">Urgency</label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-floating">
+                                    <input type="tel" class="form-control" id="phone" name="phone" placeholder="Phone (Optional)" maxlength="40">
+                                    <label for="phone">Phone Number (Optional)</label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-floating">
+                                    <input type="text" class="form-control" id="transaction_ref" name="transaction_ref" placeholder="TRF-XXXX (Optional)" maxlength="100">
+                                    <label for="transaction_ref">Transaction / Account Ref (Optional)</label>
                                 </div>
                             </div>
                             <div class="col-12">
                                 <div class="form-floating">
-                                    <input type="text" class="form-control" id="subject" name="subject" placeholder="Subject">
-                                    <label for="subject">Subject</label>
+                                    <input type="text" class="form-control" id="subject" name="subject" placeholder="Subject" required minlength="3" maxlength="200">
+                                    <label for="subject">Subject *</label>
                                 </div>
                             </div>
                             <div class="col-12">
                                 <div class="form-floating">
-                                    <textarea class="form-control" placeholder="Leave a message here" id="message" name="message" style="height: 100px"></textarea>
-                                    <label for="message">Message</label>
+                                    <textarea class="form-control" placeholder="Describe your inquiry or complaint in detail" id="message" name="message" style="height: 130px" required minlength="10" maxlength="4000"></textarea>
+                                    <label for="message">Detailed Message / Complaint *</label>
                                 </div>
                             </div>
                             <div class="col-12">
-                                <button class="btn btn-primary py-3 px-5" type="submit">Send Message</button>
+                                <button class="btn btn-primary py-3 px-5" type="submit" id="publicSupportBtn">Submit to Customer Care</button>
                             </div>
                         </div>
                     </form>
                 </div>
-                <div class="col-lg-6 wow fadeIn" data-wow-delay="0.5s" style="min-height: 450px;">
-                    <div class="position-relative rounded overflow-hidden h-100">
-                        <iframe class="position-relative w-100 h-100"
+                <div class="col-lg-5 wow fadeIn" data-wow-delay="0.5s">
+                    <div class="bg-light rounded p-4 mb-4 border">
+                        <h5 class="fw-bold mb-2"><i class="fa fa-search text-primary me-2"></i>Track an Existing Inquiry or Complaint</h5>
+                        <p class="small text-muted mb-3">Enter the Ticket Reference and Tracking Token issued when you submitted your request.</p>
+                        <form id="trackTicketForm">
+                            <div class="mb-2">
+                                <input type="text" class="form-control" id="trackTicketNum" placeholder="Ticket Ref (e.g. TKT-A1B2C3D4)" required>
+                            </div>
+                            <div class="mb-3">
+                                <input type="text" class="form-control" id="trackToken" placeholder="Private Tracking Token" required>
+                            </div>
+                            <button type="submit" class="btn btn-outline-primary w-100">Check Ticket Status</button>
+                        </form>
+                        <div id="trackTicketResult" class="mt-3 d-none"></div>
+                    </div>
+
+                    <div class="bg-light rounded p-4 border mb-4">
+                        <h5 class="fw-bold mb-3"><i class="fa fa-headset text-primary me-2"></i>Direct Customer Care &amp; Escalation</h5>
+                        <p class="small mb-2"><strong>General &amp; Card Care:</strong> +1 (212) 555-1234</p>
+                        <p class="small mb-2"><strong>24/7 Lost Card / Fraud Line:</strong> +1 (800) 555-0199</p>
+                        <p class="small mb-2"><strong>Customer Care &amp; Disputes:</strong> contact@finanza.com</p>
+                        <p class="small mb-0 text-muted">Registered customers can also sign in to <a href="/user/contact">24/7 Portal Concierge</a> to attach disputes directly to transactions and message specialists.</p>
+                    </div>
+
+                    <div class="position-relative rounded overflow-hidden" style="min-height: 240px;">
+                        <iframe class="position-relative w-100"
                         src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3001156.4288297426!2d-78.01371936852176!3d42.72876761954724!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x4ccc4bf0f123a5a9%3A0xddcfc6c1de189567!2sNew%20York%2C%20USA!5e0!3m2!1sen!2sbd!4v1603794290143!5m2!1sen!2sbd"
-                        frameborder="0" style="min-height: 450px; border:0;" allowfullscreen="" aria-hidden="false"
+                        frameborder="0" style="min-height: 240px; border:0;" allowfullscreen="" aria-hidden="false"
                         tabindex="0"></iframe>
                     </div>
                 </div>
@@ -196,21 +255,16 @@
                 </div>
                 <div class="col-lg-3 col-md-6">
                     <h4 class="text-white mb-4">Quick Links</h4>
-                    <a class="btn btn-link" href="/about">About Us</a> 
-                    <a class="btn btn-link" href="/contact">Contact Us</a> 
-                    <a class="btn btn-link" href="/service">Our Services</a> 
-                    <a class="btn btn-link" href="/about">Terms & Condition</a> 
-                    <a class="btn btn-link" href="/contact">Support</a> 
-                    <a class="btn btn-link" href="/about">Terms & Condition</a> 
-                    <a class="btn btn-link" href="/contact">Support</a> 
+                    <a class="btn btn-link" href="/about">About Us</a>
+                    <a class="btn btn-link" href="/contact">Contact &amp; Complaints</a>
+                    <a class="btn btn-link" href="/service">Our Services</a>
+                    <a class="btn btn-link" href="/terms">Terms of Service</a>
+                    <a class="btn btn-link" href="/privacy">Privacy Policy</a>
                 </div>
                 <div class="col-lg-3 col-md-6">
-                    <h4 class="text-white mb-4">Newsletter</h4>
-                    <p>Stay updated with our latest news and insights. Subscribe to our newsletter.</p>
-                    <div class="position-relative w-100">
-                        <input class="form-control bg-white border-0 w-100 py-3 ps-4 pe-5" type="text" placeholder="Your email">
-                        <button type="button" class="btn btn-primary py-2 position-absolute top-0 end-0 mt-2 me-2">SignUp</button>
-                    </div>
+                    <h4 class="text-white mb-4">Customer Updates</h4>
+                    <p>Need banking assistance or want to open an account? Start online in minutes.</p>
+                    <a href="/signup" class="btn btn-primary py-2 px-4">Open Account</a>
                 </div>
             </div>
         </div>
@@ -251,6 +305,94 @@
     <!-- Template Javascript -->
     <script src="/static/js/main.js"></script>
     <script src="/static/js/public-shell.js"></script>
+    <script>
+        (function () {
+            function esc(val) {
+                return String(val == null ? '' : val).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            }
+
+            const form = document.getElementById('publicSupportForm');
+            const alertBox = document.getElementById('publicSupportAlert');
+            const receiptBox = document.getElementById('publicTicketReceipt');
+
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                alertBox.classList.add('d-none');
+                receiptBox.classList.add('d-none');
+                const btn = document.getElementById('publicSupportBtn');
+                btn.disabled = true;
+                btn.textContent = 'Submitting...';
+                try {
+                    const res = await fetch('/api/v1/support/public', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            name: document.getElementById('name').value.trim(),
+                            email: document.getElementById('email').value.trim(),
+                            phone: document.getElementById('phone').value.trim(),
+                            category: document.getElementById('category').value,
+                            priority: document.getElementById('priority').value,
+                            transaction_ref: document.getElementById('transaction_ref').value.trim(),
+                            subject: document.getElementById('subject').value.trim(),
+                            message: document.getElementById('message').value.trim()
+                        })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        alertBox.className = 'alert alert-danger';
+                        alertBox.textContent = data.detail || 'Unable to log your request.';
+                        alertBox.classList.remove('d-none');
+                        return;
+                    }
+                    receiptBox.className = 'alert alert-success';
+                    receiptBox.innerHTML = `
+                        <strong>Logged with Finanza Customer Care!</strong><br>
+                        Ticket Reference: <code>${esc(data.ticket_number)}</code><br>
+                        Tracking Token (save this): <code>${esc(data.tracking_token)}</code><br>
+                        <small class="text-muted">Priority: ${esc(data.priority)} &bull; Status: ${esc(data.status)}</small>
+                    `;
+                    receiptBox.classList.remove('d-none');
+                    document.getElementById('trackTicketNum').value = data.ticket_number || '';
+                    document.getElementById('trackToken').value = data.tracking_token || '';
+                    form.reset();
+                } catch (_) {
+                    alertBox.className = 'alert alert-danger';
+                    alertBox.textContent = 'Network error. Please try again.';
+                    alertBox.classList.remove('d-none');
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = 'Submit to Customer Care';
+                }
+            });
+
+            document.getElementById('trackTicketForm').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const out = document.getElementById('trackTicketResult');
+                const num = document.getElementById('trackTicketNum').value.trim();
+                const tok = document.getElementById('trackToken').value.trim();
+                out.classList.remove('d-none');
+                out.innerHTML = '<div class="small text-muted">Checking status...</div>';
+                try {
+                    const res = await fetch(`/api/v1/support/track?ticket_number=${encodeURIComponent(num)}&token=${encodeURIComponent(tok)}`);
+                    const d = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        out.innerHTML = `<div class="alert alert-warning small mb-0">${esc(d.detail || 'Ticket not found.')}</div>`;
+                        return;
+                    }
+                    out.innerHTML = `
+                        <div class="alert alert-info small mb-0">
+                            <div><strong>${esc(d.ticket_number)}</strong> &mdash; <span class="text-uppercase fw-bold">${esc(d.status)}</span></div>
+                            <div class="mt-1"><strong>Subject:</strong> ${esc(d.subject)}</div>
+                            <div><strong>Category:</strong> ${esc(String(d.category || '').replace(/_/g, ' '))} &bull; <strong>Priority:</strong> ${esc(d.priority)}</div>
+                            ${d.admin_response ? `<hr class="my-2"><div><strong>Customer Care Response:</strong><div class="mt-1" style="white-space:pre-wrap;">${esc(d.admin_response)}</div></div>` : '<div class="text-muted mt-1">Awaiting review by Customer Care specialist.</div>'}
+                        </div>
+                    `;
+                } catch (_) {
+                    out.innerHTML = '<div class="alert alert-danger small mb-0">Unable to check status right now.</div>';
+                }
+            });
+        })();
+    </script>
 </body>
 
 </html>

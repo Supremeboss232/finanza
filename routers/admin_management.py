@@ -4,7 +4,7 @@ Provides admin access to user management data: holds, frozen accounts, credit sc
 """
 
 from fastapi import APIRouter, Query, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession as Session
 from sqlalchemy import select, and_, desc
 from typing import List, Optional
 from datetime import datetime

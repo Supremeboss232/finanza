@@ -36,21 +36,39 @@ async def get_users(db: AsyncSession, skip: int = 0, limit: int = 100):
     result = await db.execute(select(models.User).offset(skip).limit(limit))
     return result.scalars().all()
 
-async def create_user(db: AsyncSession, user: schemas.UserCreate, *, is_active: bool = False, is_verified: bool = False, account_number: Optional[str] = None):
+async def create_user(
+    db: AsyncSession,
+    user: schemas.UserCreate,
+    *,
+    is_active: bool = False,
+    is_verified: bool = False,
+    account_number: Optional[str] = None,
+    region: Optional[str] = None,
+    account_type: str = "Checking",
+    currency: str = "USD",
+    routing_number: Optional[str] = None,
+):
     """Create a new user. By default new users are inactive and unverified.
     Admin callers may pass is_active=True and/or is_verified=True.
     
-    CRITICAL: Creates primary account immediately on user registration.
-    This enforces the non-negotiable rule: Every user MUST have a primary account.
+    CRITICAL: Creates primary account immediately on user registration with the
+    exact same immutable account_number bound to both User and Account.
     """
     hashed_password = get_password_hash(user.password)
+    primary_acct_num = account_number or _generate_account_number()
+    clean_acct_type = (account_type or "Checking").strip().title()
+    clean_currency = (currency or "USD").strip().upper()[:3]
     db_user = models.User(
         email=user.email,
         hashed_password=hashed_password,
         full_name=user.full_name,
-        account_number=account_number,
+        account_number=primary_acct_num,
+        account_type=clean_acct_type,
+        region=region,
+        routing_number=routing_number,
         is_active=is_active,
         is_verified=is_verified,
+        kyc_status="approved" if is_verified else "not_started",
     )
     db.add(db_user)
     await db.commit()
@@ -66,10 +84,10 @@ async def create_user(db: AsyncSession, user: schemas.UserCreate, *, is_active: 
     from datetime import datetime
     primary_account = models.Account(
         owner_id=db_user.id,
-        account_number=account_number or _generate_account_number(),
-        account_type="checking",  # Primary account type
+        account_number=primary_acct_num,
+        account_type=clean_acct_type.lower(),  # Primary account type
         balance=0.0,  # Balance MUST be 0.0, NEVER NULL
-        currency="USD",
+        currency=clean_currency,
         created_at=datetime.utcnow(),
         updated_at=datetime.utcnow()
     )
@@ -341,15 +359,16 @@ async def approve_kyc_submission(db: AsyncSession, submission_id: int, approver_
         user.is_verified = True
         user.is_active = True
         user.kyc_status = "approved"  # Update KYC status to approved
+        account_result = await db.execute(
+            select(models.Account).where(models.Account.owner_id == user.id).order_by(models.Account.id.asc())
+        )
+        user_accounts = account_result.scalars().all()
         if not user.account_number:
-            user.account_number = _generate_account_number()
+            user.account_number = user_accounts[0].account_number if user_accounts else _generate_account_number()
         db.add(user)
 
         # Unlock the user's account for transaction use once KYC is approved.
-        account_result = await db.execute(
-            select(models.Account).where(models.Account.owner_id == user.id)
-        )
-        for account in account_result.scalars().all():
+        for account in user_accounts:
             account.status = "active"
             account.kyc_level = "full"
             db.add(account)
@@ -765,9 +784,22 @@ async def delete_notification(db: AsyncSession, notification_id: int):
 
 # ===== SUPPORT TICKETS =====
 
-async def create_support_ticket(db: AsyncSession, ticket: schemas.SupportTicketCreate, user_id: int = None):
+async def create_support_ticket(
+    db: AsyncSession,
+    ticket: schemas.SupportTicketCreate,
+    user_id: int = None,
+    *,
+    source: str = "portal",
+    guest_token_hash: Optional[str] = None,
+):
     ticket_number = f"TKT-{secrets.token_hex(4).upper()}"
-    db_ticket = models.SupportTicket(**ticket.model_dump(), user_id=user_id, ticket_number=ticket_number)
+    db_ticket = models.SupportTicket(
+        **ticket.model_dump(),
+        user_id=user_id,
+        ticket_number=ticket_number,
+        source=source,
+        guest_token_hash=guest_token_hash,
+    )
     db.add(db_ticket)
     await db.commit()
     await db.refresh(db_ticket)

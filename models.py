@@ -60,7 +60,7 @@ class User(Base):
     budgets = relationship("Budget", back_populates="owner")
     goals = relationship("Goal", back_populates="owner")
     notifications = relationship("Notification", back_populates="recipient")
-    support_tickets = relationship("SupportTicket", back_populates="submitter")
+    support_tickets = relationship("SupportTicket", back_populates="submitter", foreign_keys="[SupportTicket.user_id]")
     user_settings = relationship("UserSettings", uselist=False, back_populates="user")
     projects = relationship("Project", back_populates="owner")
     mobile_deposits = relationship("MobileDeposit", foreign_keys="MobileDeposit.user_id", back_populates="user")
@@ -345,13 +345,23 @@ class SupportTicket(Base):
     ticket_number = Column(String, unique=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     subject = Column(String)
-    message = Column(String)
-    status = Column(String, default="open")  # e.g., "open", "in_progress", "resolved", "closed"
+    message = Column(Text)
+    category = Column(String, default="general", nullable=False)  # general, complaint, transaction_dispute, fraud_security, wire_transfers, cards, kyc_compliance, account_access
+    transaction_ref = Column(String, nullable=True)
+    contact_name = Column(String, nullable=True)
+    contact_email = Column(String, nullable=True)
+    contact_phone = Column(String, nullable=True)
+    source = Column(String, default="portal", nullable=False)  # portal, public_web
+    guest_token_hash = Column(String, nullable=True)
+    admin_response = Column(Text, nullable=True)
+    assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
+    status = Column(String, default="open")  # e.g., "open", "in_progress", "escalated", "resolved", "closed"
     priority = Column(String, default="normal")  # e.g., "low", "normal", "high", "urgent"
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
     resolved_at = Column(DateTime(timezone=True), nullable=True)
-    
-    submitter = relationship("User")
+
+    submitter = relationship("User", back_populates="support_tickets", foreign_keys=[user_id])
 
 class UserSettings(Base):
     __tablename__ = "user_settings"

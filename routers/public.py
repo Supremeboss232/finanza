@@ -169,3 +169,13 @@ async def public_verify_email():
 @public_router.get("/mfa_verify.html", response_class=FileResponse)
 async def public_mfa_verify():
     return get_html_response("mfa_verify.html")
+
+@public_router.get("/terms", response_class=FileResponse)
+@public_router.get("/terms.html", response_class=FileResponse)
+async def public_terms():
+    return get_html_response("terms.html")
+
+@public_router.get("/privacy", response_class=FileResponse)
+@public_router.get("/privacy.html", response_class=FileResponse)
+async def public_privacy():
+    return get_html_response("privacy.html")

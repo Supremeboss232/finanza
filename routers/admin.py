@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Body
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Body
 from typing import List, Optional
 from sqlalchemy import func, select, distinct
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -945,6 +945,323 @@ async def admin_reject_kyc(
 
 
 # ============================================================================
+# ============================================================================
+# USER MULTI-ACCOUNT / SUB-ACCOUNT MANAGEMENT (Admin)
+# ============================================================================
+
+@admin_router.get("/accounts")
+async def admin_list_all_accounts(
+    db_session: SessionDep,
+    user_id: Optional[int] = None,
+    account_type: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    currency: Optional[str] = None,
+    limit: int = Query(200, ge=1, le=500),
+):
+    """List all customer accounts across Checking, Savings, Business, Investment & Multi-Currency."""
+    query = select(DBAccount, DBUser).join(DBUser, DBUser.id == DBAccount.owner_id).where(
+        DBAccount.is_system_account == False
+    )
+    if user_id is not None:
+        query = query.where(DBAccount.owner_id == user_id)
+    if account_type:
+        query = query.where(DBAccount.account_type == account_type.strip().lower())
+    if status_filter:
+        query = query.where(DBAccount.status == status_filter.strip().lower())
+    if currency:
+        query = query.where(DBAccount.currency == currency.strip().upper())
+    res = await db_session.execute(query.order_by(DBAccount.owner_id.asc(), DBAccount.id.asc()).limit(limit))
+    rows = res.all()
+    accounts_out = [
+        {
+            "id": acc.id,
+            "account_number": acc.account_number,
+            "account_type": acc.account_type or "checking",
+            "balance": float(acc.balance or 0),
+            "currency": acc.currency or "USD",
+            "status": acc.status or "active",
+            "kyc_level": getattr(acc, "kyc_level", "basic"),
+            "owner_id": acc.owner_id,
+            "owner_email": u.email,
+            "owner_name": u.full_name,
+            "is_primary": (u.account_number == acc.account_number),
+            "created_at": acc.created_at.isoformat() if acc.created_at else None,
+        }
+        for acc, u in rows
+    ]
+    return {"success": True, "accounts": accounts_out, "total": len(accounts_out)}
+
+
+@admin_router.get("/users/{user_id}/accounts")
+async def admin_get_user_accounts(
+    user_id: int,
+    db_session: SessionDep,
+):
+    """Get all depository, business, investment, and currency sub-accounts for a specific user."""
+    from models import MultiCurrencyAccount, CurrencySubAccount
+    user_res = await db_session.execute(select(DBUser).where(DBUser.id == user_id))
+    user = user_res.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    acc_res = await db_session.execute(
+        select(DBAccount).where(DBAccount.owner_id == user_id).order_by(DBAccount.id.asc())
+    )
+    accounts = acc_res.scalars().all()
+    acc_ids = [a.id for a in accounts]
+
+    mc_map = {}
+    sub_map = {}
+    if acc_ids:
+        mc_res = await db_session.execute(
+            select(MultiCurrencyAccount).where(MultiCurrencyAccount.account_id.in_(acc_ids))
+        )
+        for mc in mc_res.scalars().all():
+            mc_map[mc.account_id] = {
+                "base_currency": mc.base_currency,
+                "secondary_currencies": mc.secondary_currencies,
+                "is_active": mc.is_active,
+            }
+        cs_res = await db_session.execute(
+            select(CurrencySubAccount).where(CurrencySubAccount.account_id.in_(acc_ids))
+        )
+        for cs in cs_res.scalars().all():
+            sub_map.setdefault(cs.account_id, []).append({
+                "id": cs.id,
+                "currency": cs.currency,
+                "balance": float(cs.balance or 0),
+            })
+
+    out = [
+        {
+            "id": a.id,
+            "account_number": a.account_number,
+            "account_type": a.account_type or "checking",
+            "balance": float(a.balance or 0),
+            "currency": a.currency or "USD",
+            "status": a.status or "active",
+            "kyc_level": getattr(a, "kyc_level", "basic"),
+            "is_primary": (user.account_number == a.account_number) or (len(accounts) > 0 and a.id == accounts[0].id),
+            "multi_currency": mc_map.get(a.id),
+            "currency_sub_accounts": sub_map.get(a.id, []),
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+        }
+        for a in accounts
+    ]
+    return {
+        "success": True,
+        "user_id": user_id,
+        "user_email": user.email,
+        "accounts": out,
+        "total_balance": sum(a["balance"] for a in out if a["status"] != "closed"),
+    }
+
+
+@admin_router.post("/users/{user_id}/accounts", status_code=status.HTTP_201_CREATED)
+async def admin_create_user_account(
+    user_id: int,
+    payload: dict = Body(...),
+    db_session: SessionDep = None,
+    current_admin: DBUser = Depends(get_current_admin_user),
+):
+    """Admin opens an additional Checking, Savings, Business, Investment, or Money Market account for a user."""
+    import secrets
+    import math
+    from decimal import Decimal
+    from models import AuditLog as DBAuditLog, Ledger as DBLedger, Notification as DBNotification
+
+    user_res = await db_session.execute(select(DBUser).where(DBUser.id == user_id))
+    user = user_res.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    acct_type = (payload.get("account_type") or "savings").strip().lower()
+    allowed_types = {"checking", "savings", "business", "investment", "money_market"}
+    if acct_type not in allowed_types:
+        raise HTTPException(status_code=400, detail=f"Invalid account_type '{acct_type}'. Allowed: {', '.join(sorted(allowed_types))}")
+
+    currency = (payload.get("currency") or "USD").strip().upper()[:3] or "USD"
+    try:
+        init_dep = float(payload.get("initial_deposit") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid initial_deposit")
+    if not math.isfinite(init_dep) or init_dep < 0 or init_dep > 1000000:
+        raise HTTPException(status_code=400, detail="initial_deposit must be between 0 and 1,000,000")
+
+    init_dec = Decimal(str(round(init_dep, 2)))
+    new_num = f"AC-{secrets.token_hex(3).upper()}-{int(__import__('time').time())}"
+    new_acc = DBAccount(
+        owner_id=user_id,
+        account_number=new_num,
+        account_type=acct_type,
+        balance=init_dec,
+        currency=currency,
+        status="active",
+        kyc_level="full" if (user.kyc_status or "").lower() == "approved" else "basic",
+        created_at=datetime.utcnow(),
+        updated_at=datetime.utcnow(),
+    )
+    db_session.add(new_acc)
+    await db_session.flush()
+
+    if init_dec > 0:
+        ref_no = f"ADM-OPEN-{new_acc.id}-{secrets.token_hex(3).upper()}"
+        txn = DBTransaction(
+            user_id=user_id,
+            account_id=new_acc.id,
+            amount=float(init_dec),
+            transaction_type="deposit",
+            direction="credit",
+            description=f"Admin opened {acct_type} account ({currency}) with opening credit",
+            reference_number=ref_no,
+            status="completed",
+        )
+        db_session.add(txn)
+        await db_session.flush()
+        db_session.add(DBLedger(
+            user_id=user_id,
+            entry_type="credit",
+            amount=init_dec,
+            transaction_id=txn.id,
+            source_user_id=current_admin.id,
+            destination_user_id=user_id,
+            description=txn.description,
+            reference_number=ref_no,
+            status="posted",
+        ))
+
+    db_session.add(DBAuditLog(
+        admin_id=current_admin.id,
+        user_id=user_id,
+        account_id=new_acc.id,
+        action_type="ADMIN_OPEN_ACCOUNT",
+        details=json.dumps({"account_number": new_num, "account_type": acct_type, "currency": currency, "initial_deposit": float(init_dec)}),
+        status="success",
+    ))
+    db_session.add(DBNotification(
+        user_id=user_id,
+        title=f"New {acct_type.replace('_', ' ').title()} Account Opened",
+        message=f"Account {new_num} ({currency}) was opened for your profile.",
+        notification_type="account",
+        is_read=False,
+    ))
+    await db_session.commit()
+    await db_session.refresh(new_acc)
+    return {
+        "success": True,
+        "account": {
+            "id": new_acc.id,
+            "account_number": new_acc.account_number,
+            "account_type": new_acc.account_type,
+            "balance": float(new_acc.balance or 0),
+            "currency": new_acc.currency,
+            "status": new_acc.status,
+        },
+    }
+
+
+@admin_router.post("/accounts/{account_id}/freeze")
+async def admin_freeze_specific_account(
+    account_id: int,
+    payload: dict = Body(default={}),
+    db_session: SessionDep = None,
+    current_admin: DBUser = Depends(get_current_admin_user),
+):
+    """Freeze a specific customer account (without locking unrelated sub-accounts)."""
+    from models import AuditLog as DBAuditLog, Notification as DBNotification
+    acc = await db_session.get(DBAccount, account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    reason = (payload.get("reason") or "Administrative freeze").strip()
+    acc.status = "frozen"
+    acc.updated_at = datetime.utcnow()
+    db_session.add(acc)
+    db_session.add(DBAuditLog(
+        admin_id=current_admin.id,
+        user_id=acc.owner_id,
+        account_id=acc.id,
+        action_type="ACCOUNT_FROZEN",
+        reason=reason,
+        details=f"Account {acc.account_number} ({acc.account_type}) frozen by admin",
+        status="success",
+    ))
+    db_session.add(DBNotification(
+        user_id=acc.owner_id,
+        title="Account Frozen",
+        message=f"Your {acc.account_type} account ({acc.account_number}) was frozen: {reason}",
+        notification_type="alert",
+        is_read=False,
+    ))
+    await db_session.commit()
+    return {"success": True, "account_id": acc.id, "status": acc.status}
+
+
+@admin_router.post("/accounts/{account_id}/unfreeze")
+async def admin_unfreeze_specific_account(
+    account_id: int,
+    db_session: SessionDep = None,
+    current_admin: DBUser = Depends(get_current_admin_user),
+):
+    """Unfreeze a specific customer account."""
+    from models import AuditLog as DBAuditLog, Notification as DBNotification
+    acc = await db_session.get(DBAccount, account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if (acc.status or "").lower() == "closed":
+        raise HTTPException(status_code=400, detail="Closed accounts cannot be unfrozen")
+    acc.status = "active"
+    acc.updated_at = datetime.utcnow()
+    db_session.add(acc)
+    db_session.add(DBAuditLog(
+        admin_id=current_admin.id,
+        user_id=acc.owner_id,
+        account_id=acc.id,
+        action_type="ACCOUNT_UNFROZEN",
+        details=f"Account {acc.account_number} ({acc.account_type}) unfrozen by admin",
+        status="success",
+    ))
+    db_session.add(DBNotification(
+        user_id=acc.owner_id,
+        title="Account Restored",
+        message=f"Your {acc.account_type} account ({acc.account_number}) is now active.",
+        notification_type="account",
+        is_read=False,
+    ))
+    await db_session.commit()
+    return {"success": True, "account_id": acc.id, "status": acc.status}
+
+
+@admin_router.post("/accounts/{account_id}/close")
+async def admin_close_specific_account(
+    account_id: int,
+    payload: dict = Body(default={}),
+    db_session: SessionDep = None,
+    current_admin: DBUser = Depends(get_current_admin_user),
+):
+    """Close a specific customer sub-account (requires zero balance)."""
+    from models import AuditLog as DBAuditLog
+    acc = await db_session.get(DBAccount, account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if float(acc.balance or 0) != 0.0:
+        raise HTTPException(status_code=400, detail="Account balance must be $0.00 before closing.")
+    acc.status = "closed"
+    acc.updated_at = datetime.utcnow()
+    db_session.add(acc)
+    db_session.add(DBAuditLog(
+        admin_id=current_admin.id,
+        user_id=acc.owner_id,
+        account_id=acc.id,
+        action_type="ACCOUNT_CLOSED",
+        reason=(payload.get("reason") or "Closed by administrator").strip(),
+        details=f"Account {acc.account_number} closed",
+        status="success",
+    ))
+    await db_session.commit()
+    return {"success": True, "account_id": acc.id, "status": acc.status}
+
+
+# ============================================================================
 # USER CARDS MANAGEMENT (Admin)
 # ============================================================================
 
@@ -964,14 +1281,32 @@ async def admin_get_user_cards(
 async def admin_create_user_card(
     user_id: int,
     card: PydanticCardCreate,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(get_current_admin_user),
 ):
-    """Create a new card for a user (admin)."""
+    """Create a new card for a user (admin) with audit trail and user notification."""
+    from models import AuditLog as DBAuditLog, Notification as DBNotification
     db_user = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
-    if not db_user.scalar_one_or_none():
+    target_user = db_user.scalar_one_or_none()
+    if not target_user:
         raise HTTPException(status_code=404, detail="User not found")
     
     created_card = await create_user_card(db_session, card, user_id)
+    db_session.add(DBAuditLog(
+        admin_id=current_admin.id,
+        user_id=user_id,
+        action_type="ADMIN_CARD_CREATED",
+        details=json.dumps({"card_id": created_card.id, "card_type": created_card.card_type}),
+        status="success",
+    ))
+    db_session.add(DBNotification(
+        user_id=user_id,
+        title="New Card Issued",
+        message=f"A {(created_card.card_type or 'payment').title()} card ending in {str(created_card.card_number or '')[-4:]} was issued to your account.",
+        notification_type="card",
+        is_read=False,
+    ))
+    await db_session.commit()
     try:
         await manager.broadcast(json.dumps({
             "event": "card:admin_created",
@@ -988,18 +1323,53 @@ async def admin_update_user_card(
     user_id: int,
     card_id: int,
     payload: dict,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(get_current_admin_user),
 ):
-    """Update a user's card (admin)."""
+    """Update a user's card (status, type, expiry, credit_limit, transaction_limit)."""
+    from decimal import Decimal
+    import math
+    from models import AuditLog as DBAuditLog, Notification as DBNotification
+
     db_card = await get_card(db_session, card_id)
     if not db_card or db_card.user_id != user_id:
         raise HTTPException(status_code=404, detail="Card not found")
     
-    allowed = {"card_type", "status", "expiry_date"}
-    for k, v in payload.items():
-        if k in allowed:
-            setattr(db_card, k, v)
-    
+    allowed_statuses = {"requested", "issued", "active", "frozen", "blocked", "closed"}
+    if "status" in payload and payload["status"] is not None:
+        st = str(payload["status"]).strip().lower()
+        if st not in allowed_statuses:
+            raise HTTPException(status_code=400, detail=f"Invalid card status '{st}'.")
+        db_card.status = st
+    if "card_type" in payload and payload["card_type"] is not None:
+        db_card.card_type = str(payload["card_type"]).strip().lower()
+    if "expiry_date" in payload and payload["expiry_date"] is not None:
+        db_card.expiry_date = str(payload["expiry_date"]).strip()[:10]
+    for limit_field in ("credit_limit", "transaction_limit", "balance"):
+        if limit_field in payload and payload[limit_field] is not None and hasattr(db_card, limit_field):
+            try:
+                val = float(payload[limit_field])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail=f"Invalid numeric value for {limit_field}")
+            if not math.isfinite(val) or val < 0 or val > 1000000:
+                raise HTTPException(status_code=400, detail=f"{limit_field} must be between 0 and 1,000,000")
+            setattr(db_card, limit_field, Decimal(str(round(val, 2))))
+
+    db_session.add(DBAuditLog(
+        admin_id=current_admin.id,
+        user_id=user_id,
+        action_type="ADMIN_CARD_UPDATED",
+        details=json.dumps({"card_id": card_id, "changes": {k: payload[k] for k in ("status", "credit_limit", "transaction_limit", "card_type") if k in payload}}),
+        status="success",
+    ))
+    if "status" in payload:
+        db_session.add(DBNotification(
+            user_id=user_id,
+            title="Card Status Updated",
+            message=f"Card ending in {str(db_card.card_number or '')[-4:]} status is now '{db_card.status}'.",
+            notification_type="card",
+            is_read=False,
+        ))
     await db_session.commit()
     await db_session.refresh(db_card)
     try:

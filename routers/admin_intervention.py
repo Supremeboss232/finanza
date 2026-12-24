@@ -52,6 +52,8 @@ class ManualBalanceAdjustmentRequest(BaseModel):
     amount: float
     reason_code: str  # MANUAL_CORRECTION, DISPUTE_SETTLEMENT, SYSTEM_ERROR, PROMOTION, REFUND
     description: str
+    account_id: Optional[int] = None
+    account_type: Optional[str] = None
     created_by: Optional[int] = 1  # Admin user ID
     approval_request_id: Optional[str] = None
 
@@ -173,16 +175,39 @@ async def manual_balance_adjustment(
             if str(app_req.requested_by) == admin_actor and _ai_settings.APPROVAL_SELF_APPROVAL_PREVENTED:
                 raise HTTPException(status_code=403, detail="Requester cannot execute their own high-value adjustment without independent sign-off.")
 
-        # Get or create user's primary account
-        acc_res = await db_session.execute(
-            select(DBAccount).where(DBAccount.owner_id == request.user_id, DBAccount.status != "closed").order_by(DBAccount.id.asc())
-        )
-        account = acc_res.scalars().first()
+        # Resolve specific target account (account_id > account_type > primary account)
+        account = None
+        if request.account_id is not None:
+            acc_res = await db_session.execute(
+                select(DBAccount).where(
+                    DBAccount.id == request.account_id,
+                    DBAccount.owner_id == request.user_id,
+                )
+            )
+            account = acc_res.scalar_one_or_none()
+            if not account:
+                raise HTTPException(status_code=404, detail="Target account not found for this user.")
+            if (account.status or "").lower() == "closed":
+                raise HTTPException(status_code=400, detail="Cannot adjust a closed account.")
+        elif request.account_type:
+            acc_res = await db_session.execute(
+                select(DBAccount).where(
+                    DBAccount.owner_id == request.user_id,
+                    DBAccount.account_type == request.account_type.strip().lower(),
+                    DBAccount.status != "closed",
+                ).order_by(DBAccount.id.asc())
+            )
+            account = acc_res.scalars().first()
+        if not account:
+            acc_res = await db_session.execute(
+                select(DBAccount).where(DBAccount.owner_id == request.user_id, DBAccount.status != "closed").order_by(DBAccount.id.asc())
+            )
+            account = acc_res.scalars().first()
         if not account:
             account = DBAccount(
                 owner_id=request.user_id,
                 account_number=user.account_number or f"ACC{request.user_id}_{int(time.time())}",
-                account_type="checking",
+                account_type=(request.account_type or "checking").strip().lower(),
                 balance=0.0,
                 currency="USD",
                 status="active"
@@ -191,12 +216,15 @@ async def manual_balance_adjustment(
             await db_session.flush()
 
         is_credit = request.amount > 0
-        abs_amount = round(abs(float(request.amount)), 2)
+        abs_dec = Decimal(str(abs(float(request.amount)))).quantize(Decimal("0.01"))
+        abs_amount = float(abs_dec)
+        current_acct_bal = Decimal(str(account.balance or 0)).quantize(Decimal("0.01"))
 
-        if not is_credit:
-            current_bal = await BalanceServiceLedger.get_user_balance(db_session, request.user_id)
-            if current_bal < abs_amount and float(account.balance or 0) < abs_amount:
-                raise HTTPException(status_code=400, detail=f"Insufficient balance (${current_bal:.2f}) for debit of ${abs_amount:.2f}")
+        if not is_credit and current_acct_bal < abs_dec:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient balance (${float(current_acct_bal):,.2f}) on account {account.account_number} for debit of ${abs_amount:,.2f}",
+            )
 
         ref_no = f"INTV_{request.user_id}_{int(time.time() * 1000)}"
         desc_text = f"[{request.reason_code}] {request.description}"
@@ -227,11 +255,18 @@ async def manual_balance_adjustment(
         )
         db_session.add(ledger_entry)
 
-        # Update account cached balance from ledger
+        # Update specific target account balance atomically without overwriting with other accounts' balances
         await db_session.flush()
-        new_balance = await BalanceServiceLedger.get_user_balance(db_session, request.user_id)
-        account.balance = Decimal(str(round(float(new_balance), 2)))
+        signed_delta = abs_dec if is_credit else -abs_dec
+        account.balance = (current_acct_bal + signed_delta).quantize(Decimal("0.01"))
         db_session.add(account)
+        total_bal_res = await db_session.execute(
+            select(func.coalesce(func.sum(DBAccount.balance), 0)).where(
+                DBAccount.owner_id == request.user_id,
+                DBAccount.status != "closed",
+            )
+        )
+        new_balance = float(total_bal_res.scalar() or account.balance)
 
         # Log in AuditLog
         admin_id_val = current_admin.id if current_admin else (request.created_by or 1)
@@ -241,7 +276,7 @@ async def manual_balance_adjustment(
             account_id=account.id,
             action_type="BALANCE_ADJUSTMENT",
             reason=request.reason_code,
-            details=f"Adjusted balance by ${request.amount:+.2f} ({request.reason_code}): {request.description}",
+            details=f"Adjusted {account.account_type} account {account.account_number} by ${request.amount:+.2f} ({request.reason_code}): {request.description}",
             status="success"
         ))
 
@@ -251,7 +286,7 @@ async def manual_balance_adjustment(
             db_session.add(DBNotification(
                 user_id=request.user_id,
                 title=f"Account Balance {adj_dir.title()}",
-                message=f"An administrator {adj_dir} ${abs(request.amount):,.2f} ({request.reason_code}). {request.description} New balance: ${float(new_balance):,.2f}.",
+                message=f"An administrator {adj_dir} ${abs(request.amount):,.2f} on your {account.account_type} account ({account.account_number}) ({request.reason_code}). {request.description} Account balance: ${float(account.balance):,.2f}.",
                 notification_type="transaction",
                 is_read=False,
             ))
@@ -264,8 +299,13 @@ async def manual_balance_adjustment(
             "success": True,
             "message": "Balance adjusted successfully",
             "user_id": request.user_id,
+            "account_id": account.id,
+            "account_number": account.account_number,
+            "account_type": account.account_type,
+            "account_balance": float(account.balance),
             "adjustment_amount": request.amount,
-            "new_balance": float(new_balance),
+            "new_balance": float(account.balance),
+            "total_user_balance": float(new_balance),
             "reason_code": request.reason_code,
             "ledger_entry_id": ledger_entry.id,
             "created_at": ledger_entry.created_at.isoformat() if ledger_entry.created_at else None

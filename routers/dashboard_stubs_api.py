@@ -5,7 +5,7 @@ These are minimal implementations designed for frontend compatibility
 """
 
 from fastapi import APIRouter, Query, Depends, Body, HTTPException, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession as Session
 from typing import List, Dict, Any, Optional
 from decimal import Decimal
 from datetime import datetime, timedelta

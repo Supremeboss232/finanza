@@ -223,13 +223,19 @@ class CardProcessingService:
                         "error": "Insufficient available credit",
                         "decline_reason": "insufficient_credit",
                     }
-            else:  # Debit card
-                # Verify account funds
+            else:  # Debit / Savings / Prepaid card
+                # Verify an active linked non-closed account has sufficient funds
                 result = await db.execute(
-                    select(Account).where(Account.owner_id == card.user_id).limit(1)
+                    select(Account)
+                    .where(
+                        Account.owner_id == card.user_id,
+                        Account.status == "active",
+                    )
+                    .order_by(Account.id.asc())
                 )
-                account = result.scalar_one_or_none()
-                if not account or account.balance < amount:
+                accounts = result.scalars().all()
+                matching = [a for a in accounts if float(a.balance or 0) >= float(amount)]
+                if not matching:
                     return {
                         "success": False,
                         "error": "Insufficient funds",

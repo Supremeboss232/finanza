@@ -167,10 +167,16 @@
                                 </div>
                                 <div class="col-md-6">
                                     <div class="mb-3">
-                                        <label for="fundAccount" class="form-label">Account Type</label>
-                                        <select class="form-control" id="fundAccount" required>
+                                        <label for="fundAccountId" class="form-label">Target Account (All User Accounts)</label>
+                                        <select class="form-control mb-2" id="fundAccountId" onchange="syncAccountTypeFromSelect('fund')">
+                                            <option value="">Auto-select by Account Type</option>
+                                        </select>
+                                        <label for="fundAccount" class="form-label small text-muted">Fallback Account Type</label>
+                                        <select class="form-control form-control-sm" id="fundAccount" required>
                                             <option value="checking">Checking</option>
                                             <option value="savings">Savings</option>
+                                            <option value="business">Business</option>
+                                            <option value="investment">Investment</option>
                                             <option value="money_market">Money Market</option>
                                         </select>
                                     </div>
@@ -225,10 +231,15 @@
                                 </div>
                                 <div class="col-md-4">
                                     <div class="mb-3">
-                                        <label for="adjustAccount" class="form-label">Account Type</label>
-                                        <select class="form-control" id="adjustAccount" required>
+                                        <label for="adjustAccountId" class="form-label">Target Account</label>
+                                        <select class="form-control mb-2" id="adjustAccountId" onchange="syncAccountTypeFromSelect('adjust')">
+                                            <option value="">Auto-select by Account Type</option>
+                                        </select>
+                                        <select class="form-control form-control-sm" id="adjustAccount" required>
                                             <option value="checking">Checking</option>
                                             <option value="savings">Savings</option>
+                                            <option value="business">Business</option>
+                                            <option value="investment">Investment</option>
                                             <option value="money_market">Money Market</option>
                                         </select>
                                     </div>
@@ -466,6 +477,42 @@
             }
         }
 
+        async function loadUserTargetAccounts(type, userId) {
+            const selId = type === 'fund' ? 'fundAccountId' : 'adjustAccountId';
+            const sel = document.getElementById(selId);
+            if (!sel) return;
+            sel.innerHTML = '<option value="">Loading accounts...</option>';
+            try {
+                const resp = await fetch(`${CONFIG.API_BASE}/users/${userId}/accounts`, {
+                    headers: { 'Authorization': `Bearer ${state.token}` }
+                });
+                const data = await resp.json();
+                const accts = (data.accounts || []).filter(a => a.status !== 'closed');
+                if (!accts.length) {
+                    sel.innerHTML = '<option value="">Primary / Auto-create by type</option>';
+                    return;
+                }
+                sel.innerHTML = '<option value="">Auto-select by Account Type</option>' + accts.map(a =>
+                    `<option value="${a.id}" data-type="${escapeHtml(a.account_type)}">${escapeHtml(a.account_number)} (${escapeHtml((a.account_type || 'checking').toUpperCase())} &bull; ${escapeHtml(a.currency || 'USD')} $${Number(a.balance || 0).toFixed(2)} &bull; ${escapeHtml(a.status)})</option>`
+                ).join('');
+                sel.value = String(accts[0].id);
+                syncAccountTypeFromSelect(type);
+            } catch (_) {
+                sel.innerHTML = '<option value="">Auto-select by Account Type</option>';
+            }
+        }
+
+        function syncAccountTypeFromSelect(type) {
+            const sel = document.getElementById(type === 'fund' ? 'fundAccountId' : 'adjustAccountId');
+            const typeSel = document.getElementById(type === 'fund' ? 'fundAccount' : 'adjustAccount');
+            if (!sel || !typeSel) return;
+            const opt = sel.options[sel.selectedIndex];
+            const t = opt && opt.getAttribute('data-type');
+            if (t && Array.from(typeSel.options).some(o => o.value === t)) {
+                typeSel.value = t;
+            }
+        }
+
         function selectUser(type, userId, email, balance, fullName) {
             if (type === 'fund') {
                 state.selectedFundUser = { id: userId, email, balance, fullName };
@@ -475,6 +522,7 @@
                 document.getElementById('fundUserBalance').textContent = `$${balance.toFixed(2)}`;
                 document.getElementById('fundUserInfo').style.display = 'block';
                 document.getElementById('fundUserResults').classList.remove('show');
+                loadUserTargetAccounts('fund', userId);
             } else {
                 state.selectedAdjustUser = { id: userId, email, balance, fullName };
                 document.getElementById('adjustUserSearch').value = `${fullName} (${email})`;
@@ -483,6 +531,7 @@
                 document.getElementById('adjustUserBalance').textContent = `$${balance.toFixed(2)}`;
                 document.getElementById('adjustUserInfo').style.display = 'block';
                 document.getElementById('adjustUserResults').classList.remove('show');
+                loadUserTargetAccounts('adjust', userId);
             }
         }
 
@@ -578,9 +627,11 @@
             const txnRef = generateTransactionReference();
 
             try {
+                const rawAcctId = document.getElementById('fundAccountId').value;
                 const requestBody = {
                     user_id: parseInt(validation.userId),
                     amount: validation.amount,
+                    account_id: rawAcctId ? parseInt(rawAcctId) : null,
                     account_type: document.getElementById('fundAccount').value || 'checking',
                     fund_source: 'admin_fund',
                     notes: validation.description,
@@ -633,10 +684,12 @@
             const txnRef = generateTransactionReference();
 
             try {
+                const rawAdjAcctId = document.getElementById('adjustAccountId').value;
                 const requestBody = {
                     user_id: parseInt(validation.userId),
                     amount: validation.amount,
                     operation_type: validation.type,
+                    account_id: rawAdjAcctId ? parseInt(rawAdjAcctId) : null,
                     account_type: document.getElementById('adjustAccount').value || 'checking',
                     reason: validation.reason,
                     priority: document.getElementById('adjustPriority').value,

@@ -213,6 +213,8 @@ async def schedule_payment(
     db=Depends(get_db),
 ):
     """Schedule a bill payment with strict ownership, finite positive amount, and balance verification."""
+    if not getattr(current_user, "is_admin", False) and not bool(getattr(current_user, "is_verified", False)):
+        raise HTTPException(status_code=403, detail="Email verification is required before scheduling bill payments")
     try:
         data = payload or {}
         raw_acc_id = account_id if account_id is not None else data.get("account_id")

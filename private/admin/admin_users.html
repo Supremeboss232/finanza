@@ -240,7 +240,13 @@
                             <input type="hidden" id="balanceUserId">
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">Current Balance</label>
+                            <label class="form-label" for="balanceAccountId">Target Account</label>
+                            <select id="balanceAccountId" class="form-control" onchange="updateSelectedBalanceDisplay()">
+                                <option value="">Primary / Default Account</option>
+                            </select>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Current Selected Account Balance</label>
                             <input type="text" id="currentBalance" class="form-control" readonly>
                         </div>
                         <div class="mb-3">
@@ -1359,21 +1365,30 @@
 
         async function openUserDetailModal(userId) {
             try {
-                // Load user details
-                const r = await api.fetch(`/api/admin/users/${userId}`);
+                const [r, auditR, acctsR, cardsR, depsR, invsR, loansR] = await Promise.all([
+                    api.fetch(`/api/admin/users/${userId}`),
+                    api.fetch(`/api/admin/users/${userId}/audit-history`),
+                    api.fetch(`/api/admin/users/${userId}/accounts`),
+                    api.fetch(`/api/admin/users/${userId}/cards`),
+                    api.fetch(`/api/admin/users/${userId}/deposits`),
+                    api.fetch(`/api/admin/users/${userId}/investments`),
+                    api.fetch(`/api/admin/users/${userId}/loans`),
+                ]);
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                
                 const user = await r.json();
 
-                // Load audit history for this user
-                const auditR = await api.fetch(`/api/admin/users/${userId}/audit-history`);
                 let auditHistory = [];
                 if (auditR.ok) {
                     const auditData = await auditR.json();
                     auditHistory = auditData.history || [];
                 }
+                const acctsData = acctsR.ok ? await acctsR.json() : { accounts: [] };
+                const userAccounts = acctsData.accounts || user.accounts || [];
+                const userCards = cardsR.ok ? await cardsR.json() : [];
+                const userDeposits = depsR.ok ? await depsR.json() : [];
+                const userInvestments = invsR.ok ? await invsR.json() : [];
+                const userLoans = loansR.ok ? await loansR.json() : [];
 
-                // Create modal content
                 const auditHTML = auditHistory.length > 0 
                     ? auditHistory.map(ah => `
                         <div class="feed-item">
@@ -1384,36 +1399,107 @@
                     `).join('')
                     : '<p class="text-muted">No audit history</p>';
 
-                // Show detailed modal
                 const modal = document.getElementById('userDetailModal');
                 if (!modal) {
                     createUserDetailModal();
                 }
 
-                const safeEmail = (user.email || '').replace(/'/g, "\'");
+                const safeEmail = (user.email || '').replace(/'/g, "\\'");
                 const cachedUser = (window.loadedUsersCache || []).find(item => item.id === userId) || {};
-                const balVal = user.balance !== undefined ? user.balance : (cachedUser.balance || 0);
+                const balVal = acctsData.total_balance !== undefined ? acctsData.total_balance : (user.balance !== undefined ? user.balance : (cachedUser.balance || 0));
                 const isFrozen = Boolean(user.is_frozen || cachedUser.is_frozen);
+
+                const accountsRowsHtml = userAccounts.length ? userAccounts.map(acc => {
+                    const st = (acc.status || 'active').toLowerCase();
+                    const isF = st === 'frozen';
+                    const isC = st === 'closed';
+                    const subCur = (acc.currency_sub_accounts || []).map(cs => `${cs.currency}: ${Number(cs.balance || 0).toFixed(2)}`).join(', ');
+                    return `
+                        <div class="p-2 border rounded mb-2 bg-light small">
+                            <div class="d-flex justify-content-between align-items-center">
+                                <div>
+                                    <code>${acc.account_number}</code>
+                                    <span class="badge bg-primary text-uppercase ms-1">${acc.account_type || 'checking'}</span>
+                                    <span class="badge bg-${isC ? 'secondary' : (isF ? 'danger' : 'success')} text-uppercase ms-1">${st}</span>
+                                </div>
+                                <strong class="tabular-nums">${acc.currency || 'USD'} ${Number(acc.balance || 0).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}</strong>
+                            </div>
+                            ${subCur ? `<div class="text-muted mt-1">FX Sub-balances: ${subCur}</div>` : ''}
+                            ${!isC ? `
+                            <div class="d-flex gap-1 mt-2">
+                                <button class="btn btn-xs btn-outline-primary py-0 px-2" onclick="hideModal('userDetailModal'); openBalanceModal(${userId}, '${safeEmail}', ${acc.id});">Adjust Balance</button>
+                                <button class="btn btn-xs btn-outline-${isF ? 'success' : 'warning'} py-0 px-2" onclick="adminToggleSpecificAccount(${userId}, ${acc.id}, '${isF ? 'unfreeze' : 'freeze'}')">${isF ? 'Unfreeze' : 'Freeze'}</button>
+                                ${!acc.is_primary && Number(acc.balance || 0) === 0 ? `<button class="btn btn-xs btn-outline-danger py-0 px-2" onclick="adminToggleSpecificAccount(${userId}, ${acc.id}, 'close')">Close</button>` : ''}
+                            </div>` : ''}
+                        </div>
+                    `;
+                }).join('') : '<p class="text-muted small">No accounts on file.</p>';
+
+                const cardsHtml = Array.isArray(userCards) && userCards.length ? userCards.map(c => `
+                    <div class="p-2 border rounded mb-2 bg-light small d-flex justify-content-between align-items-center">
+                        <div>
+                            <strong>${(c.card_type || 'debit').toUpperCase()}</strong> &bull; <code>**** ${String(c.card_number || '').slice(-4)}</code>
+                            <span class="badge bg-${c.status === 'active' ? 'success' : (c.status === 'frozen' ? 'danger' : 'warning text-dark')} ms-1">${c.status}</span>
+                        </div>
+                        <div class="d-flex gap-1 align-items-center">
+                            <span class="text-muted me-2">Limit: $${Number(c.credit_limit || c.transaction_limit || 0).toLocaleString()}</span>
+                            <a href="/user/admin/cards" class="btn btn-xs btn-outline-primary py-0 px-2">Manage</a>
+                        </div>
+                    </div>
+                `).join('') : '<p class="text-muted small mb-0">No cards issued. <a href="/user/admin/cards">Open Card Manager</a></p>';
+
+                const productsHtml = `
+                    <div class="small">
+                        <strong>Deposits (${userDeposits.length}):</strong> ${userDeposits.map(d => `#${d.id} $${Number(d.amount || 0).toFixed(2)} (${d.status})`).join(' | ') || 'None'}<br>
+                        <strong>Investments (${userInvestments.length}):</strong> ${userInvestments.map(i => `#${i.id} ${i.investment_type || ''} $${Number(i.amount || 0).toFixed(2)} (${i.status})`).join(' | ') || 'None'}<br>
+                        <strong>Loans (${userLoans.length}):</strong> ${userLoans.map(l => `#${l.id} $${Number(l.amount || 0).toFixed(2)} (${l.status})`).join(' | ') || 'None'}
+                    </div>
+                `;
+
                 document.getElementById('userDetailInfo').innerHTML = `
                     <p class="mb-2"><strong>User ID:</strong> #${user.id || userId}</p>
                     <p class="mb-2"><strong>Email:</strong> ${user.email}</p>
                     <p class="mb-2"><strong>Name:</strong> ${user.full_name || '-'}</p>
-                    <p class="mb-2"><strong>Account #:</strong> <code>${user.account_number || cachedUser.account_number || 'N/A'}</code></p>
-                    <p class="mb-2"><strong>Balance:</strong> <strong>$${parseFloat(balVal || 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong></p>
+                    <p class="mb-2"><strong>Primary Account #:</strong> <code>${user.account_number || cachedUser.account_number || 'N/A'}</code></p>
+                    <p class="mb-2"><strong>Combined Balance:</strong> <strong>$${parseFloat(balVal || 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong> (${userAccounts.length} account${userAccounts.length === 1 ? '' : 's'})</p>
                     <p class="mb-2"><strong>Access Status:</strong> <span class="status-badge status-${user.is_active ? 'active' : 'inactive'}">${user.is_active ? 'Active' : 'Inactive'}</span></p>
                     <p class="mb-2"><strong>Freeze Status:</strong> <span class="badge ${isFrozen ? 'bg-danger' : 'bg-success'}">${isFrozen ? 'Frozen' : 'Normal'}</span></p>
                     <p class="mb-2"><strong>KYC Status:</strong> <span class="kyc-badge kyc-${(user.kyc_status||'pending').toLowerCase()}">${(user.kyc_status || 'PENDING').toUpperCase()}</span></p>
                     <p class="mb-3"><strong>Registered:</strong> ${user.created_at ? new Date(user.created_at).toLocaleString() : 'N/A'}</p>
-                    <div class="d-flex flex-wrap gap-2 pt-2 border-top">
+                    <div class="d-flex flex-wrap gap-2 pt-2 border-top mb-3">
                         <button class="btn btn-sm btn-outline-primary" onclick="hideModal('userDetailModal'); openEditUserModal(${userId});"><i class="fas fa-edit"></i> Edit</button>
                         <button class="btn btn-sm btn-outline-dark" onclick="hideModal('userDetailModal'); openResetPasswordModal(${userId}, '${safeEmail}');"><i class="fas fa-key"></i> Reset Password</button>
                         <button class="btn btn-sm btn-primary" onclick="hideModal('userDetailModal'); openBalanceModal(${userId}, '${safeEmail}');"><i class="fas fa-money-bill"></i> Balance</button>
                     </div>
+                    <h6 class="fw-bold border-top pt-2">Open Sub-Account for User</h6>
+                    <div class="input-group input-group-sm mb-2">
+                        <select id="adminNewAcctType" class="form-select">
+                            <option value="savings">Savings</option>
+                            <option value="checking">Checking</option>
+                            <option value="business">Business</option>
+                            <option value="investment">Investment</option>
+                            <option value="money_market">Money Market</option>
+                        </select>
+                        <select id="adminNewAcctCurrency" class="form-select" style="max-width:88px;">
+                            <option value="USD">USD</option>
+                            <option value="EUR">EUR</option>
+                            <option value="GBP">GBP</option>
+                            <option value="CAD">CAD</option>
+                            <option value="CHF">CHF</option>
+                        </select>
+                        <button type="button" class="btn btn-success" onclick="adminCreateSubAccount(${userId})">+ Open</button>
+                    </div>
                 `;
 
                 document.getElementById('userAuditHistory').innerHTML = `
-                    <h6>Audit History</h6>
-                    <div class="activity-feed" style="max-height: 300px;">
+                    <h6 class="fw-bold">All Customer Accounts (${userAccounts.length})</h6>
+                    <div class="mb-3">${accountsRowsHtml}</div>
+                    <h6 class="fw-bold">Cards (${Array.isArray(userCards) ? userCards.length : 0})</h6>
+                    <div class="mb-3">${cardsHtml}</div>
+                    <h6 class="fw-bold">Deposits, Investments &amp; Loans</h6>
+                    <div class="mb-3 p-2 bg-light border rounded">${productsHtml}</div>
+                    <h6 class="fw-bold">Audit History</h6>
+                    <div class="activity-feed" style="max-height: 220px;">
                         ${auditHTML}
                     </div>
                 `;
@@ -1422,6 +1508,37 @@
                 openModal('userDetailModal');
             } catch (e) {
                 api.showToast('Failed to load user details: ' + e.message, 'danger');
+            }
+        }
+
+        async function adminCreateSubAccount(userId) {
+            const account_type = document.getElementById('adminNewAcctType').value;
+            const currency = document.getElementById('adminNewAcctCurrency').value;
+            try {
+                const r = await api.fetch(`/api/admin/users/${userId}/accounts`, {
+                    method: 'POST',
+                    body: { account_type, currency, initial_deposit: 0 }
+                });
+                const d = await r.json();
+                if (!r.ok) throw new Error(d.detail || 'Could not create account');
+                api.showToast(`Opened ${account_type} (${currency}) account ${d.account.account_number}`, 'success');
+                openUserDetailModal(userId);
+                loadAllData();
+            } catch (e) {
+                api.showToast(e.message, 'danger');
+            }
+        }
+
+        async function adminToggleSpecificAccount(userId, accountId, action) {
+            try {
+                const r = await api.fetch(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', body: {} });
+                const d = await r.json();
+                if (!r.ok) throw new Error(d.detail || `Failed to ${action} account`);
+                api.showToast(`Account ${action} successful`, 'success');
+                openUserDetailModal(userId);
+                loadAllData();
+            } catch (e) {
+                api.showToast(e.message, 'danger');
             }
         }
 
@@ -1454,16 +1571,41 @@
         // INTERVENTION FUNCTIONS - PRODUCTION READY
         // ============================================================
 
-        async function openBalanceModal(userId, userEmail) {
+        let modalAccountsCache = [];
+        function updateSelectedBalanceDisplay() {
+            const sel = document.getElementById('balanceAccountId');
+            const idVal = sel ? sel.value : '';
+            const match = modalAccountsCache.find(a => String(a.id) === String(idVal));
+            if (match) {
+                document.getElementById('currentBalance').value = `${match.currency || 'USD'} $${parseFloat(match.balance || 0).toFixed(2)}`;
+            }
+        }
+
+        async function openBalanceModal(userId, userEmail, preferredAccountId = null) {
             document.getElementById('balanceUserId').value = userId;
             document.getElementById('balanceUser').value = userEmail;
+            const sel = document.getElementById('balanceAccountId');
+            sel.innerHTML = '<option value="">Loading accounts...</option>';
             try {
-                const r = await api.fetch(`/api/admin/users/${userId}/balance`);
-                if (r.ok) {
-                    const d = await r.json();
-                    document.getElementById('currentBalance').value = '$' + parseFloat(d.balance || 0).toFixed(2);
+                const ar = await api.fetch(`/api/admin/users/${userId}/accounts`);
+                if (ar.ok) {
+                    const ad = await ar.json();
+                    modalAccountsCache = (ad.accounts || []).filter(a => a.status !== 'closed');
+                    if (modalAccountsCache.length) {
+                        sel.innerHTML = modalAccountsCache.map(a =>
+                            `<option value="${a.id}">${a.account_number} (${(a.account_type || 'checking').toUpperCase()} - ${a.currency || 'USD'} $${Number(a.balance || 0).toFixed(2)})</option>`
+                        ).join('');
+                        if (preferredAccountId) sel.value = String(preferredAccountId);
+                        updateSelectedBalanceDisplay();
+                    } else {
+                        sel.innerHTML = '<option value="">Default Account</option>';
+                        document.getElementById('currentBalance').value = '$' + parseFloat(ad.total_balance || 0).toFixed(2);
+                    }
                 } else {
-                    document.getElementById('currentBalance').value = 'Unable to load';
+                    const r = await api.fetch(`/api/admin/users/${userId}/balance`);
+                    const d = r.ok ? await r.json() : {};
+                    sel.innerHTML = '<option value="">Default Account</option>';
+                    document.getElementById('currentBalance').value = '$' + parseFloat(d.balance || 0).toFixed(2);
                 }
             } catch (e) {
                 document.getElementById('currentBalance').value = 'Error';
@@ -1475,6 +1617,7 @@
             event.preventDefault();
             const userId = parseInt(document.getElementById('balanceUserId').value);
             const amount = parseFloat(document.getElementById('adjustmentAmount').value);
+            const rawAcctId = document.getElementById('balanceAccountId').value;
 
             if (!api.adminInfo?.user_id) {
                 api.showToast('Admin info not available', 'danger');
@@ -1484,6 +1627,7 @@
             const data = {
                 user_id: userId,
                 amount: amount,
+                account_id: rawAcctId ? parseInt(rawAcctId) : null,
                 reason_code: document.getElementById('reasonCode').value,
                 description: document.getElementById('adjustmentDescription').value,
                 created_by: api.adminInfo.user_id  // Use actual admin ID from JWT

@@ -3,33 +3,21 @@
 
 <head>
     <meta charset="utf-8">
-    <title>Sign Up - Finanza</title>
+    <title>Sign Up - Finanza Bank</title>
     <meta content="width=device-width, initial-scale=1.0" name="viewport">
     <meta content="digital banking, treasury, transfers, cards, corporate banking, Finanza Bank" name="keywords">
     <meta content="Finanza Digital Bank — Personal and corporate banking, multi-currency treasury, cards, loans, and global settlement." name="description">
 
-    <!-- Favicon -->
-    <link href="/static/img/favicon.ico" rel="icon"> 
-
-    <!-- Google Web Fonts -->
+    <link href="/static/img/favicon.ico" rel="icon">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Jost:wght@500;600;700&family=Open+Sans:wght@400;500&display=swap" rel="stylesheet">  
-
-    <!-- Icon Font Stylesheet -->
+    <link href="https://fonts.googleapis.com/css2?family=Jost:wght@500;600;700&family=Open+Sans:wght@400;500&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.10.0/css/all.min.css" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.4.1/font/bootstrap-icons.css" rel="stylesheet"> 
-
-    <!-- Libraries Stylesheet -->
-    <link href="/static/lib/animate/animate.min.css" rel="stylesheet"> 
-    <link href="/static/lib/owlcarousel/assets/owl.carousel.min.css" rel="stylesheet"> 
-
-    <!-- Customized Bootstrap Stylesheet -->
-    <link href="/static/css/bootstrap.min.css" rel="stylesheet"> 
-
-    <!-- Template Stylesheet -->
-    <link href="/static/css/style.css" rel="stylesheet"> 
-
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.4.1/font/bootstrap-icons.css" rel="stylesheet">
+    <link href="/static/lib/animate/animate.min.css" rel="stylesheet">
+    <link href="/static/lib/owlcarousel/assets/owl.carousel.min.css" rel="stylesheet">
+    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
+    <link href="/static/css/style.css" rel="stylesheet">
     <script src="/static/js/toast-utils.js"></script>
     <link href="/static/css/public-modern.css" rel="stylesheet">
     <link rel="manifest" href="/manifest.json">
@@ -40,12 +28,9 @@
 </head>
 
 <body>
-    <!-- Spinner Start -->
     <div id="spinner" class="show bg-white position-fixed translate-middle w-100 vh-100 top-50 start-50 d-flex align-items-center justify-content-center">
         <div class="spinner-border text-primary" role="status" style="width: 3rem; height: 3rem;"></div>
     </div>
-    <!-- Spinner End -->
-
 
     <!-- Navbar Start -->
     <div class="container-fluid fixed-top px-0 wow fadeIn" data-wow-delay="0.1s">
@@ -98,12 +83,10 @@
             </div>
         </nav>
     </div>
-    <!-- Navbar End -->
 
-    <!-- Page Header Start -->
     <div class="container-fluid page-header mb-5 wow fadeIn" data-wow-delay="0.1s">
         <div class="container">
-            <h1 class="display-4 pb-3 animated slideInDown">Sign Up</h1>
+            <h1 class="display-4 pb-3 animated slideInDown">Open Your Account</h1>
             <nav aria-label="breadcrumb animated slideInDown">
                 <ol class="breadcrumb mb-0">
                     <li class="breadcrumb-item"><a class="text-white" href="/">Home</a></li>
@@ -113,182 +96,179 @@
             </nav>
         </div>
     </div>
-    <!-- Page Header End -->
 
-    <!-- Content Start -->
     <div class="container-xxl py-5">
         <div class="container">
             <div class="row g-5 justify-content-center">
-                <div class="col-lg-6">
-                    <div class="bg-light rounded p-4">
-                        <!-- Registration Closed Alert -->
+                <div class="col-lg-7">
+                    <div class="bg-light rounded p-4 p-md-5 shadow-sm">
                         <div id="registration-closed-alert" class="alert alert-warning d-none" role="alert">
-                            <i class="fas fa-info-circle"></i> <strong>Registrations Closed:</strong> New account creation is currently disabled. Please check back later.
+                            <i class="fas fa-info-circle"></i> <strong>Registrations Closed:</strong> New account creation is currently disabled by administrator. Please check back later.
                         </div>
 
-                        <!-- Alert placeholder -->
                         <div id="alert-placeholder"></div>
-                        
-                        <h4 class="mb-4 text-center">Create Your Finanza Account</h4>
+
+                        <h4 class="mb-2 text-center">Create Your Finanza Account</h4>
                         <p class="text-center text-muted small mb-4">
-                            <i class="fas fa-lock"></i> Your information is protected with industry-standard encryption
+                            <i class="fas fa-lock"></i> Argon2 + AES-256-GCM encrypted &bull; Step 1 of 3: Account Setup &rarr; Email OTP &rarr; KYC Verification
                         </p>
 
-                        <form id="signUpForm">
-                            <h5 class="mb-3">Authentication</h5>
-                            
-                            <!-- Full Name Field with Real-time Validation -->
+                        <form id="signUpForm" novalidate>
+                            <h5 class="mb-3">1. Identity &amp; Jurisdiction</h5>
+
                             <div class="mb-3">
                                 <label for="full_name" class="form-label">
-                                    Full Name 
-                                    <span id="full-name-check" class="ms-2"></span>
+                                    Legal Full Name <span id="full-name-check" class="ms-2"></span>
                                 </label>
-                                <input 
-                                    type="text" 
-                                    class="form-control" 
-                                    id="full_name" 
-                                    name="full_name" 
-                                    placeholder="Enter your full name" 
-                                    required
-                                    autocomplete="name"
-                                    minlength="2"
-                                    maxlength="100">
-                                <small class="form-text text-muted d-block mt-2" id="full-name-help">
-                                    Enter your legal full name (2-100 characters)
-                                </small>
+                                <input type="text" class="form-control" id="full_name" name="full_name"
+                                       placeholder="Enter your legal full name" required autocomplete="name"
+                                       minlength="2" maxlength="100">
+                                <small class="form-text text-muted d-block mt-1">Must match your government ID for KYC approval.</small>
                                 <small class="form-text text-danger d-none" id="full-name-error"></small>
                             </div>
 
-                            <!-- Email Field with Real-time Validation -->
-                            <div class="mb-3">
-                                <label for="email" class="form-label">
-                                    Email Address 
-                                    <span id="email-check" class="ms-2"></span>
-                                </label>
-                                <input 
-                                    type="email" 
-                                    class="form-control" 
-                                    id="email" 
-                                    name="email" 
-                                    placeholder="Enter your email address" 
-                                    required
-                                    autocomplete="email"
-                                    maxlength="255">
-                                <small class="form-text text-muted d-block mt-2" id="email-help">
-                                    We'll send a verification link to this email
-                                </small>
-                                <small class="form-text text-danger d-none" id="email-error"></small>
+                            <div class="row g-3 mb-3">
+                                <div class="col-md-6">
+                                    <label for="email" class="form-label">
+                                        Email Address <span id="email-check" class="ms-2"></span>
+                                    </label>
+                                    <input type="email" class="form-control" id="email" name="email"
+                                           placeholder="you@example.com" required autocomplete="email" maxlength="255">
+                                    <small class="form-text text-muted d-block mt-1">6-digit verification code sent on signup.</small>
+                                    <small class="form-text text-danger d-none" id="email-error"></small>
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="phone" class="form-label">Mobile / Security Phone</label>
+                                    <input type="tel" class="form-control" id="phone" name="phone"
+                                           placeholder="+1 (555) 234-5678" autocomplete="tel" maxlength="32">
+                                    <small class="form-text text-muted d-block mt-1">Used for urgent security &amp; fraud alerts.</small>
+                                </div>
                             </div>
 
-                            <!-- Password Field with Real-time Validation -->
+                            <div class="row g-3 mb-3">
+                                <div class="col-md-6">
+                                    <label for="country" class="form-label">Country / Jurisdiction <span class="text-danger">*</span></label>
+                                    <select class="form-select" id="country" name="country" required>
+                                        <option value="US" data-currency="USD" selected>United States (USD &bull; ACH/Fedwire/FedNow)</option>
+                                        <option value="GB" data-currency="GBP">United Kingdom (GBP &bull; Faster Payments/Wire)</option>
+                                        <option value="CA" data-currency="CAD">Canada (CAD &bull; EFT/Wire)</option>
+                                        <option value="DE" data-currency="EUR">Germany (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="FR" data-currency="EUR">France (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="NL" data-currency="EUR">Netherlands (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="ES" data-currency="EUR">Spain (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="IT" data-currency="EUR">Italy (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="IE" data-currency="EUR">Ireland (EUR &bull; SEPA/PSD2 SCA)</option>
+                                        <option value="CH" data-currency="CHF">Switzerland (CHF &bull; SIC/FINMA)</option>
+                                        <option value="SG" data-currency="SGD">Singapore (SGD &bull; FAST/MAS)</option>
+                                        <option value="AU" data-currency="AUD">Australia (AUD &bull; NPP/AUSTRAC)</option>
+                                        <option value="JP" data-currency="JPY">Japan (JPY &bull; Zengin/FSA)</option>
+                                        <option value="BR" data-currency="BRL">Brazil (BRL &bull; PIX/BCB)</option>
+                                        <option value="NG" data-currency="NGN">Nigeria (NGN &bull; NIP/CBN)</option>
+                                    </select>
+                                    <small class="form-text text-muted d-block mt-1" id="jurisdiction-note">Limits, payment rails &amp; SCA thresholds apply to this region.</small>
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="account_type" class="form-label">Primary Account Type <span class="text-danger">*</span></label>
+                                    <select class="form-select" id="account_type" name="account_type" required>
+                                        <option value="Checking" selected>Personal Checking (Everyday Banking)</option>
+                                        <option value="Savings">High-Yield Savings Account</option>
+                                        <option value="Business">Business &amp; Commercial Treasury</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <hr class="my-4">
+                            <h5 class="mb-3">2. Security Credentials</h5>
+
                             <div class="mb-3">
                                 <label for="password" class="form-label">
-                                    Password 
-                                    <span id="pwd-strength" class="badge ms-2"></span>
+                                    Password <span id="pwd-strength" class="badge ms-2"></span>
                                 </label>
                                 <div class="input-group">
-                                    <input 
-                                        type="password" 
-                                        class="form-control" 
-                                        id="password" 
-                                        name="password" 
-                                        placeholder="Create a strong password" 
-                                        required
-                                        autocomplete="new-password"
-                                        minlength="8"
-                                        maxlength="128">
+                                    <input type="password" class="form-control" id="password" name="password"
+                                           placeholder="Create a strong password" required autocomplete="new-password"
+                                           minlength="8" maxlength="72">
                                     <button class="btn btn-outline-secondary" type="button" id="pwd-toggle">
                                         <i class="fas fa-eye"></i>
                                     </button>
                                 </div>
-                                <div class="mt-2" id="pwd-requirements">
-                                    <small class="form-text d-block">
-                                        <span id="pwd-uppercase" class="text-danger"><i class="fas fa-times"></i> Uppercase (A-Z)</span>
-                                    </small>
-                                    <small class="form-text d-block">
-                                        <span id="pwd-number" class="text-danger"><i class="fas fa-times"></i> Number (0-9)</span>
-                                    </small>
-                                    <small class="form-text d-block">
-                                        <span id="pwd-special" class="text-danger"><i class="fas fa-times"></i> Special (!@#$%^&*)</span>
-                                    </small>
-                                    <small class="form-text d-block">
-                                        <span id="pwd-length" class="text-danger"><i class="fas fa-times"></i> 8+ characters</span>
-                                    </small>
+                                <div class="mt-2 row g-1" id="pwd-requirements">
+                                    <small class="col-6 form-text"><span id="pwd-uppercase" class="text-danger"><i class="fas fa-times"></i> Uppercase (A-Z)</span></small>
+                                    <small class="col-6 form-text"><span id="pwd-lowercase" class="text-danger"><i class="fas fa-times"></i> Lowercase (a-z)</span></small>
+                                    <small class="col-6 form-text"><span id="pwd-number" class="text-danger"><i class="fas fa-times"></i> Number (0-9)</span></small>
+                                    <small class="col-6 form-text"><span id="pwd-special" class="text-danger"><i class="fas fa-times"></i> Special (!@#$%^&amp;*)</span></small>
+                                    <small class="col-6 form-text"><span id="pwd-length" class="text-danger"><i class="fas fa-times"></i> 8&ndash;72 characters</span></small>
+                                    <small class="col-6 form-text"><span id="pwd-nopii" class="text-danger"><i class="fas fa-times"></i> No name/email/common words</span></small>
                                 </div>
-                                <small class="form-text text-danger d-none mt-2" id="pwd-error"></small>
+                                <small class="form-text text-danger d-none mt-1" id="pwd-error"></small>
                             </div>
 
-                            <!-- Confirm Password Field -->
                             <div class="mb-3">
                                 <label for="confirm-password" class="form-label">
-                                    Confirm Password 
-                                    <span id="confirm-pwd-check" class="ms-2"></span>
+                                    Confirm Password <span id="confirm-pwd-check" class="ms-2"></span>
                                 </label>
-                                <input 
-                                    type="password" 
-                                    class="form-control" 
-                                    id="confirm-password" 
-                                    name="confirm_password" 
-                                    placeholder="Confirm your password" 
-                                    required
-                                    autocomplete="new-password"
-                                    minlength="8"
-                                    maxlength="128">
+                                <input type="password" class="form-control" id="confirm-password" name="confirm_password"
+                                       placeholder="Re-enter your password" required autocomplete="new-password"
+                                       minlength="8" maxlength="72">
                                 <small class="form-text text-danger d-none" id="confirm-pwd-error"></small>
                             </div>
 
+                            <div class="p-3 bg-white rounded border mb-3">
+                                <div class="d-flex justify-content-between align-items-center mb-2">
+                                    <label class="form-label fw-semibold mb-0">
+                                        <i class="fas fa-shield-alt text-primary me-1"></i> Transfer Security PIN (4&ndash;6 Digits)
+                                    </label>
+                                    <span class="badge bg-primary-subtle text-primary">Recommended</span>
+                                </div>
+                                <p class="small text-muted mb-2">Require a dedicated Transfer PIN before any money leaves your account. (You can also add FaceID/Fingerprint passkeys after signing in.)</p>
+                                <div class="row g-2">
+                                    <div class="col-md-6">
+                                        <input type="password" class="form-control font-monospace" id="transfer_pin" name="transfer_pin"
+                                               maxlength="6" inputmode="numeric" pattern="[0-9]{4,6}" placeholder="4-6 digit PIN (e.g. 4829)" autocomplete="off">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <input type="password" class="form-control font-monospace" id="confirm_transfer_pin"
+                                               maxlength="6" inputmode="numeric" pattern="[0-9]{4,6}" placeholder="Confirm Transfer PIN" autocomplete="off">
+                                    </div>
+                                </div>
+                                <small class="form-text text-danger d-none mt-1" id="transfer-pin-error"></small>
+                            </div>
+
                             <hr class="my-4">
-
-                            <!-- Legal & Compliance Section -->
-                            <h5 class="mb-3">Legal & Compliance</h5>
+                            <h5 class="mb-3">3. Legal &amp; Compliance</h5>
 
                             <div class="mb-3 form-check">
-                                <input 
-                                    type="checkbox" 
-                                    class="form-check-input" 
-                                    id="terms-check" 
-                                    name="terms_accepted" 
-                                    required>
+                                <input type="checkbox" class="form-check-input" id="terms-check" name="terms_accepted" required>
                                 <label class="form-check-label" for="terms-check">
-                                    I have read and agree to the <a href="/terms" target="_blank">Terms of Service</a> 
+                                    I have read and agree to the <a href="/terms" target="_blank">Terms of Service</a>
                                     and <a href="/privacy" target="_blank">Privacy Policy</a>
-                                    <span id="terms-check-error" class="text-danger d-none ms-2">✗ Required</span>
+                                    <span id="terms-check-error" class="text-danger d-none ms-2">&#10007; Required</span>
                                 </label>
                             </div>
 
                             <div class="mb-3 form-check">
-                                <input 
-                                    type="checkbox" 
-                                    class="form-check-input" 
-                                    id="data-check" 
-                                    name="data_processing_accepted" 
-                                    required>
+                                <input type="checkbox" class="form-check-input" id="data-check" name="data_processing_accepted" required>
                                 <label class="form-check-label" for="data-check">
-                                    I consent to Finanza processing my personal data for account management 
-                                    and AML/KYC compliance
-                                    <span id="data-check-error" class="text-danger d-none ms-2">✗ Required</span>
+                                    I consent to Finanza processing my personal data for account management and AML/KYC/OFAC compliance
+                                    <span id="data-check-error" class="text-danger d-none ms-2">&#10007; Required</span>
                                 </label>
                             </div>
+
+                            <div id="turnstile-container" class="mb-3 d-flex justify-content-center d-none"></div>
 
                             <p class="text-muted small text-center mb-3">
                                 <i class="fas fa-shield-alt me-1 text-primary"></i>
-                                Protected by automated rate limiting, email verification, and AML/KYC screening.
+                                Protected by server challenge verification, rate limiting, email OTP, and CIP/KYC screening.
                             </p>
 
-                            <!-- Submit Button -->
-                            <button 
-                                type="submit" 
-                                class="btn btn-primary w-100 py-3" 
-                                id="signUpBtn" 
-                                disabled>
+                            <button type="submit" class="btn btn-primary w-100 py-3" id="signUpBtn" disabled>
                                 <i class="fas fa-check-circle me-2"></i>
-                                <span id="btn-text">Create Account</span>
+                                <span id="btn-text">Create Account &amp; Send Verification Code</span>
                                 <span id="btn-spinner" class="spinner-border spinner-border-sm ms-2 d-none" role="status" aria-hidden="true"></span>
                             </button>
 
-                            <!-- Form Footer -->
                             <p class="text-center mt-3 text-muted small">
-                                Already have an account? <a href="/signin">Sign In</a> | 
+                                Already have an account? <a href="/signin">Sign In</a> |
                                 <a href="/" class="ms-2">Back to Home</a>
                             </p>
                         </form>
@@ -297,32 +277,24 @@
             </div>
         </div>
     </div>
-    <!-- Content End -->
 
-   
-
-    <!-- Copyright Start -->
     <div class="container-fluid copyright py-4">
         <div class="container">
             <div class="row">
                 <div class="col-md-6 text-center text-md-start mb-3 mb-md-0">
-                    &copy; <a class="border-bottom" href="#">Finanza</a>, All Right Reserved.
+                    &copy; <a class="border-bottom" href="/">Finanza</a>, All Rights Reserved.
                 </div>
-                <div class="col-md-6 text-center text-md-end">
-                    <!--/*** This template is free as long as you keep the footer author’s credit link/attribution link/backlink. If you'd like to use the template without the footer author’s credit link/attribution link/backlink, you can purchase the Credit Removal License from "https://htmlcodex.com/credit-removal". Thank you for your support. ***/-->
-
+                <div class="col-md-6 text-center text-md-end small">
+                    <a href="/terms" class="text-white-50 me-3">Terms of Service</a>
+                    <a href="/privacy" class="text-white-50 me-3">Privacy Policy</a>
+                    <a href="/contact" class="text-white-50">Customer Care</a>
                 </div>
             </div>
         </div>
     </div>
-    <!-- Copyright End -->
 
-
-    <!-- Back to Top -->
     <a href="#" class="btn btn-lg btn-primary btn-lg-square rounded-circle back-to-top"><i class="bi bi-arrow-up"></i></a>
 
-
-    <!-- JavaScript Libraries -->
     <script src="https://code.jquery.com/jquery-3.4.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="/static/lib/wow/wow.min.js"></script>
@@ -330,529 +302,323 @@
     <script src="/static/lib/waypoints/waypoints.min.js"></script>
     <script src="/static/lib/owlcarousel/owl.carousel.min.js"></script>
     <script src="/static/lib/counterup/counterup.min.js"></script>
-
-    <!-- Template Javascript -->
     <script src="/static/js/main.js"></script>
 
     <script>
-        // ==================== UTILITY FUNCTIONS ====================
-        function getCookie(name) {
-            const nameEQ = name + "=";
-            const cookies = document.cookie.split(';');
-            for(let i = 0; i < cookies.length; i++) {
-                let cookie = cookies[i].trim();
-                if (cookie.startsWith(nameEQ)) return cookie.substring(nameEQ.length);
-            }
-            return null;
-        }
-        
-        function getCookieValue(name) {
-            const nameEQ = name + "=";
-            const cookies = document.cookie.split(';');
-            for(let i = 0; i < cookies.length; i++) {
-                let cookie = cookies[i].trim();
-                if (cookie.startsWith(nameEQ)) {
-                    const value = cookie.substring(nameEQ.length);
-                    return decodeURIComponent(value);
-                }
-            }
-            return null;
-        }
+        const CONFIG = { API_TIMEOUT: 45000, MAX_RETRIES: 3, RETRY_DELAY: 1000 };
+        const WEAK_PINS = new Set(['0000','1111','2222','3333','4444','5555','6666','7777','8888','9999','1234','4321','0123','3210','1122','1212','2024','2025','2026','12345','54321','01234','123456','654321','012345']);
+        const COMMON_PWDS = new Set(['password','password1','password123','password123!','p@ssword1','admin123','admin123!','finanza123','finanza2024','finanza2025','finanza2026','qwerty123','qwerty123!','welcome123','welcome1!','12345678','123456789','1234567890','letmein123!','changeme123!']);
+        let regChallengeToken = '';
+        let turnstileWidgetId = null;
+        let signupsEnabled = true;
 
-        // ==================== PRODUCTION SIGNUP HANDLER ====================
-        // CONSTANTS & CONFIGURATION
-        const CONFIG = {
-            API_TIMEOUT: 45000,         // 45 second timeout for cold starts and cloud latency
-            CSRF_HEADER: 'X-CSRF-Token',
-            MAX_RETRIES: 3,
-            RETRY_DELAY: 1000
-        };
-
-        // VALIDATION RULES (Production-Grade)
         const VALIDATION_RULES = {
             email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
-            fullName: /^[a-zA-Z\s'-]{2,100}$/,
+            fullName: /^[\p{L}\s'.-]{2,100}$/u,
             password: {
                 minLength: 8,
+                maxBytes: 72,
                 hasUppercase: /[A-Z]/,
+                hasLowercase: /[a-z]/,
                 hasNumber: /[0-9]/,
-                hasSpecial: /[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/
+                hasSpecial: /[^A-Za-z0-9]/
             }
         };
 
-        // RATE LIMITING STATE
-        let rateLimitState = {
-            attempts: 0,
-            lastAttemptTime: 0,
-            cooldownUntil: 0
-        };
-
-        // ==================== UTILITY FUNCTIONS ====================
-        function sanitizeInput(input) {
-            return input.trim().replace(/[<>"/]/g, '');
-        }
+        let rateLimitState = { attempts: 0, cooldownUntil: 0 };
 
         function setFieldError(fieldId, message) {
             const field = document.getElementById(fieldId);
             const errorEl = document.getElementById(`${fieldId}-error`);
             const checkEl = document.getElementById(`${fieldId}-check`);
-            
-            if (field) {
-                field.classList.add('is-invalid');
-                field.classList.remove('is-valid');
-            }
-            if (errorEl) {
-                errorEl.textContent = message;
-                errorEl.classList.remove('d-none');
-            }
-            if (checkEl) {
-                checkEl.innerHTML = '<i class="fas fa-times text-danger"></i>';
-            }
+            if (field) { field.classList.add('is-invalid'); field.classList.remove('is-valid'); }
+            if (errorEl) { errorEl.textContent = message; errorEl.classList.remove('d-none'); }
+            if (checkEl) { checkEl.innerHTML = '<i class="fas fa-times text-danger"></i>'; }
         }
 
         function clearFieldError(fieldId) {
             const field = document.getElementById(fieldId);
             const errorEl = document.getElementById(`${fieldId}-error`);
             const checkEl = document.getElementById(`${fieldId}-check`);
-            
-            if (field) {
-                field.classList.remove('is-invalid');
-            }
-            if (errorEl) {
-                errorEl.textContent = '';
-                errorEl.classList.add('d-none');
-            }
-            if (checkEl) {
+            if (field) field.classList.remove('is-invalid');
+            if (errorEl) { errorEl.textContent = ''; errorEl.classList.add('d-none'); }
+            if (checkEl && field && field.value.trim()) {
                 checkEl.innerHTML = '<i class="fas fa-check text-success"></i>';
+            } else if (checkEl) {
+                checkEl.innerHTML = '';
             }
         }
 
         function showAlert(message, type = 'info') {
             const alertPlaceholder = document.getElementById('alert-placeholder');
-            const wrapper = document.createElement('div');
-            wrapper.innerHTML = [
-                `<div class="alert alert-${type} alert-dismissible fade show" role="alert" style="animation: slideDown 0.3s ease-out;">`,
-                `   <div><i class="fas fa-${type === 'danger' ? 'exclamation-circle' : type === 'success' ? 'check-circle' : 'info-circle'} me-2"></i>${message}</div>`,
-                '   <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>',
-                '</div>'
-            ].join('');
+            const box = document.createElement('div');
+            box.className = `alert alert-${type} alert-dismissible fade show`;
+            box.setAttribute('role', 'alert');
+            const textSpan = document.createElement('span');
+            textSpan.textContent = message;
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'btn-close';
+            closeBtn.setAttribute('data-bs-dismiss', 'alert');
+            closeBtn.setAttribute('aria-label', 'Close');
+            box.appendChild(textSpan);
+            box.appendChild(closeBtn);
             alertPlaceholder.innerHTML = '';
-            alertPlaceholder.append(wrapper);
-            
-            // Auto-hide success alerts after 5 seconds
-            if (type === 'success') {
-                setTimeout(() => {
-                    const alert = alertPlaceholder.querySelector('.alert');
-                    if (alert) alert.remove();
-                }, 5000);
-            }
+            alertPlaceholder.appendChild(box);
         }
 
         function withTimeout(promise, ms) {
-            return Promise.race([
-                promise,
-                new Promise((_, reject) => 
-                    setTimeout(() => reject(new Error('Request timeout')), ms)
-                )
-            ]);
+            return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Request timeout')), ms))]);
         }
 
-        async function rateLimitCheck() {
-            const now = Date.now();
-            
-            // Reset counters if cooldown expired
-            if (now > rateLimitState.cooldownUntil) {
-                rateLimitState.attempts = 0;
-                rateLimitState.cooldownUntil = 0;
-                return { allowed: true };
-            }
-            
-            rateLimitState.attempts++;
-            
-            if (rateLimitState.attempts > CONFIG.MAX_RETRIES) {
-                const waitSeconds = Math.ceil((rateLimitState.cooldownUntil - now) / 1000);
-                return { 
-                    allowed: false, 
-                    message: `Too many attempts. Please wait ${waitSeconds} seconds.`,
-                    waitSeconds 
-                };
-            }
-            
-            return { allowed: true };
-        }
-
-        // ==================== PASSWORD VALIDATION ====================
         function validatePassword(password) {
+            const byteLen = new TextEncoder().encode(password || '').length;
+            const low = (password || '').toLowerCase();
+            const email = (document.getElementById('email').value || '').trim().toLowerCase();
+            const fullName = (document.getElementById('full_name').value || '').trim().toLowerCase();
+            let noPii = byteLen > 0 && !COMMON_PWDS.has(low);
+            if (noPii && email.includes('@')) {
+                const local = email.split('@')[0];
+                if (local.length >= 4 && low.includes(local)) noPii = false;
+            }
+            if (noPii && fullName) {
+                for (const part of fullName.split(/\s+/)) {
+                    if (part.length >= 4 && low.includes(part)) { noPii = false; break; }
+                }
+            }
             return {
-                length: password.length >= VALIDATION_RULES.password.minLength,
+                length: password.length >= VALIDATION_RULES.password.minLength && byteLen <= VALIDATION_RULES.password.maxBytes,
                 uppercase: VALIDATION_RULES.password.hasUppercase.test(password),
+                lowercase: VALIDATION_RULES.password.hasLowercase.test(password),
                 number: VALIDATION_RULES.password.hasNumber.test(password),
-                special: VALIDATION_RULES.password.hasSpecial.test(password)
+                special: VALIDATION_RULES.password.hasSpecial.test(password),
+                noPii: noPii
             };
         }
 
         function isPasswordValid(password) {
-            const validation = validatePassword(password);
-            return validation.length && validation.uppercase && validation.number && validation.special;
+            const v = validatePassword(password);
+            return v.length && v.uppercase && v.lowercase && v.number && v.special && v.noPii;
         }
 
         function updatePasswordValidationUI(password) {
-            const validation = validatePassword(password);
-            
-            const updateIndicator = (id, isValid) => {
+            const v = validatePassword(password);
+            const setInd = (id, ok) => {
                 const el = document.getElementById(id);
-                if (el) {
-                    if (isValid) {
-                        el.classList.remove('text-danger');
-                        el.classList.add('text-success');
-                        el.querySelector('i').className = 'fas fa-check';
-                    } else {
-                        el.classList.remove('text-success');
-                        el.classList.add('text-danger');
-                        el.querySelector('i').className = 'fas fa-times';
-                    }
-                }
+                if (!el) return;
+                el.classList.toggle('text-success', ok);
+                el.classList.toggle('text-danger', !ok);
+                const icon = el.querySelector('i');
+                if (icon) icon.className = ok ? 'fas fa-check' : 'fas fa-times';
             };
-            
-            updateIndicator('pwd-uppercase', validation.uppercase);
-            updateIndicator('pwd-number', validation.number);
-            updateIndicator('pwd-special', validation.special);
-            updateIndicator('pwd-length', validation.length);
-            
-            // Update password strength badge
-            const strength = Object.values(validation).filter(Boolean).length;
-            const strengthEl = document.getElementById('pwd-strength');
-            if (strengthEl) {
-                if (strength === 4) {
-                    strengthEl.textContent = 'Strong';
-                    strengthEl.className = 'badge ms-2 bg-success';
-                } else if (strength >= 3) {
-                    strengthEl.textContent = 'Good';
-                    strengthEl.className = 'badge ms-2 bg-info';
-                } else if (strength >= 2) {
-                    strengthEl.textContent = 'Fair';
-                    strengthEl.className = 'badge ms-2 bg-warning';
-                } else {
-                    strengthEl.textContent = 'Weak';
-                    strengthEl.className = 'badge ms-2 bg-danger';
-                }
+            setInd('pwd-uppercase', v.uppercase);
+            setInd('pwd-lowercase', v.lowercase);
+            setInd('pwd-number', v.number);
+            setInd('pwd-special', v.special);
+            setInd('pwd-length', v.length);
+            setInd('pwd-nopii', v.noPii);
+
+            const score = Object.values(v).filter(Boolean).length;
+            const badge = document.getElementById('pwd-strength');
+            if (badge) {
+                if (score === 6) { badge.textContent = 'Strong'; badge.className = 'badge ms-2 bg-success'; }
+                else if (score >= 4) { badge.textContent = 'Fair'; badge.className = 'badge ms-2 bg-info'; }
+                else if (password.length > 0) { badge.textContent = 'Weak'; badge.className = 'badge ms-2 bg-danger'; }
+                else { badge.textContent = ''; badge.className = 'badge ms-2'; }
             }
-            
             return isPasswordValid(password);
         }
 
-        // ==================== EMAIL VALIDATION ====================
-        function isEmailFormatValid(email) {
-            return VALIDATION_RULES.email.test(email);
-        }
-
-        async function validateEmailFormat() {
-            const emailField = document.getElementById('email');
-            const email = sanitizeInput(emailField.value);
-            
-            if (!email) {
-                clearFieldError('email');
-                return true;
-            }
-            
-            if (!isEmailFormatValid(email)) {
-                setFieldError('email', 'Please enter a valid email address (example: user@example.com)');
-                return false;
-            }
-            
-            try {
-                // Check if email already exists - real-time validation
-                const response = await withTimeout(
-                    fetch(`/api/v1/auth/check-email?email=${encodeURIComponent(email)}`),
-                    5000
-                );
-                
-                const checkData = await response.json().catch(() => ({}));
-                if (response.ok && checkData.available === false) {
-                    setFieldError('email', checkData.reason || 'Please use a valid non-disposable email address.');
-                    return false;
-                }
-                
-                clearFieldError('email');
-                return true;
-            } catch (error) {
-                // Don't block on error - let backend handle validation
-                clearFieldError('email');
-                return true;
-            }
-        }
-
-        // ==================== FULL NAME VALIDATION ====================
         function isFullNameValid(name) {
-            return VALIDATION_RULES.fullName.test(name);
+            const trimmed = (name || '').trim();
+            return trimmed.length >= 2 && VALIDATION_RULES.fullName.test(trimmed);
         }
 
         function validateFullName() {
-            const fullNameField = document.getElementById('full_name');
-            const name = sanitizeInput(fullNameField.value);
-            
-            if (!name) {
-                clearFieldError('full_name');
-                return true;
-            }
-            
-            if (!isFullNameValid(name)) {
-                setFieldError('full_name', 'Please enter your full name (2-100 characters, letters, spaces, hyphens, and apostrophes only)');
+            const val = document.getElementById('full_name').value;
+            if (!val.trim()) { clearFieldError('full_name'); return false; }
+            if (!isFullNameValid(val)) {
+                setFieldError('full_name', 'Enter your legal full name (2-100 letters, spaces, hyphens, or apostrophes).');
                 return false;
             }
-            
             clearFieldError('full_name');
             return true;
         }
 
-        // ==================== CONFIRM PASSWORD VALIDATION ====================
-        function validatePasswordMatch() {
-            const password = document.getElementById('password').value;
-            const confirmPassword = document.getElementById('confirm-password').value;
-            
-            if (!confirmPassword) {
-                clearFieldError('confirm-password');
-                return true;
-            }
-            
-            if (password !== confirmPassword) {
-                setFieldError('confirm-password', 'Passwords do not match');
+        async function validateEmailFormat() {
+            const email = (document.getElementById('email').value || '').trim();
+            if (!email) { clearFieldError('email'); return false; }
+            if (!VALIDATION_RULES.email.test(email)) {
+                setFieldError('email', 'Please enter a valid email address.');
                 return false;
             }
-            
+            try {
+                const resp = await withTimeout(fetch(`/api/v1/auth/check-email?email=${encodeURIComponent(email)}`), 5000);
+                const d = await resp.json().catch(() => ({}));
+                if (resp.ok && d.available === false) {
+                    setFieldError('email', d.reason || 'Please use a valid non-disposable email address.');
+                    return false;
+                }
+            } catch (_) {}
+            clearFieldError('email');
+            return true;
+        }
+
+        function validatePasswordMatch() {
+            const p = document.getElementById('password').value;
+            const c = document.getElementById('confirm-password').value;
+            if (!c) { clearFieldError('confirm-password'); return false; }
+            if (p !== c) { setFieldError('confirm-password', 'Passwords do not match.'); return false; }
             clearFieldError('confirm-password');
             return true;
         }
 
-        // ==================== CHECKBOX VALIDATION ====================
+        function validateTransferPinOptional() {
+            const pin = (document.getElementById('transfer_pin').value || '').trim();
+            const cpin = (document.getElementById('confirm_transfer_pin').value || '').trim();
+            const errEl = document.getElementById('transfer-pin-error');
+            errEl.classList.add('d-none');
+            errEl.textContent = '';
+            if (!pin && !cpin) return true;
+            if (!/^[0-9]{4,6}$/.test(pin)) {
+                errEl.textContent = 'Transfer PIN must be 4 to 6 numeric digits.';
+                errEl.classList.remove('d-none');
+                return false;
+            }
+            if (new Set(pin).size <= 1 || WEAK_PINS.has(pin)) {
+                errEl.textContent = 'Choose a stronger Transfer PIN (avoid repeated or sequential digits).';
+                errEl.classList.remove('d-none');
+                return false;
+            }
+            if (pin !== cpin) {
+                errEl.textContent = 'Transfer PIN confirmation does not match.';
+                errEl.classList.remove('d-none');
+                return false;
+            }
+            return true;
+        }
+
         function validateCheckboxes() {
             const termsCheck = document.getElementById('terms-check').checked;
             const dataCheck = document.getElementById('data-check').checked;
-            
-            const termsError = document.getElementById('terms-check-error');
-            const dataError = document.getElementById('data-check-error');
-            
-            if (!termsCheck && termsError) {
-                termsError.classList.remove('d-none');
-            } else if (termsError) {
-                termsError.classList.add('d-none');
-            }
-            
-            if (!dataCheck && dataError) {
-                dataError.classList.remove('d-none');
-            } else if (dataError) {
-                dataError.classList.add('d-none');
-            }
-            
+            document.getElementById('terms-check-error').classList.toggle('d-none', termsCheck);
+            document.getElementById('data-check-error').classList.toggle('d-none', dataCheck);
             return termsCheck && dataCheck;
         }
 
-        // ==================== OVERALL FORM VALIDATION ====================
         function updateButtonState() {
-            const fullName = document.getElementById('full_name').value.trim();
-            const email = document.getElementById('email').value.trim();
-            const password = document.getElementById('password').value;
-            const confirmPassword = document.getElementById('confirm-password').value;
-            const termsAccepted = document.getElementById('terms-check').checked;
-            const dataAccepted = document.getElementById('data-check').checked;
-            
-            const passwordsMatch = password === confirmPassword && password.length > 0;
-            const isValid = fullName && 
-                          email && 
-                          isPasswordValid(password) && 
-                          passwordsMatch && 
-                          termsAccepted && 
-                          dataAccepted;
-            
-            const signUpBtn = document.getElementById('signUpBtn');
-            signUpBtn.disabled = !isValid;
+            const ok = signupsEnabled &&
+                isFullNameValid(document.getElementById('full_name').value) &&
+                VALIDATION_RULES.email.test(document.getElementById('email').value.trim()) &&
+                isPasswordValid(document.getElementById('password').value) &&
+                document.getElementById('password').value === document.getElementById('confirm-password').value &&
+                validateTransferPinOptional() &&
+                document.getElementById('terms-check').checked &&
+                document.getElementById('data-check').checked;
+            document.getElementById('signUpBtn').disabled = !ok;
         }
 
-        // ==================== REAL-TIME FIELD VALIDATION ====================
-        document.getElementById('full_name').addEventListener('blur', validateFullName);
         document.getElementById('full_name').addEventListener('input', () => {
             validateFullName();
+            if (document.getElementById('password').value) updatePasswordValidationUI(document.getElementById('password').value);
             updateButtonState();
         });
-
         document.getElementById('email').addEventListener('blur', validateEmailFormat);
         document.getElementById('email').addEventListener('input', () => {
+            if (document.getElementById('password').value) updatePasswordValidationUI(document.getElementById('password').value);
             updateButtonState();
         });
-
         document.getElementById('password').addEventListener('input', () => {
             updatePasswordValidationUI(document.getElementById('password').value);
             validatePasswordMatch();
             updateButtonState();
         });
+        document.getElementById('confirm-password').addEventListener('input', () => { validatePasswordMatch(); updateButtonState(); });
+        document.getElementById('transfer_pin').addEventListener('input', () => { validateTransferPinOptional(); updateButtonState(); });
+        document.getElementById('confirm_transfer_pin').addEventListener('input', () => { validateTransferPinOptional(); updateButtonState(); });
+        document.getElementById('terms-check').addEventListener('change', () => { validateCheckboxes(); updateButtonState(); });
+        document.getElementById('data-check').addEventListener('change', () => { validateCheckboxes(); updateButtonState(); });
 
-        document.getElementById('confirm-password').addEventListener('input', () => {
-            validatePasswordMatch();
-            updateButtonState();
-        });
-
-        document.getElementById('terms-check').addEventListener('change', () => {
-            validateCheckboxes();
-            updateButtonState();
-        });
-
-        document.getElementById('data-check').addEventListener('change', () => {
-            validateCheckboxes();
-            updateButtonState();
-        });
-
-        // Password visibility toggle
-        document.getElementById('pwd-toggle').addEventListener('click', function() {
+        document.getElementById('pwd-toggle').addEventListener('click', function () {
             const pwdField = document.getElementById('password');
             const icon = this.querySelector('i');
-            
-            if (pwdField.type === 'password') {
-                pwdField.type = 'text';
-                icon.className = 'fas fa-eye-slash';
-            } else {
-                pwdField.type = 'password';
-                icon.className = 'fas fa-eye';
-            }
+            if (pwdField.type === 'password') { pwdField.type = 'text'; icon.className = 'fas fa-eye-slash'; }
+            else { pwdField.type = 'password'; icon.className = 'fas fa-eye'; }
         });
 
-        // ==================== AUTH STATUS CHECK ====================
-        async function checkAndLockIfLoggedIn() {
-            const token = localStorage.getItem('token') || getCookie('access_token');
-            if (token) {
-                try {
-                    // Check if admin user
-                    const adminResp = await withTimeout(
-                        fetch('/user/admin/user-info', { 
-                            credentials: 'include',
-                            headers: { 'Authorization': `Bearer ${token}` }
-                        }),
-                        5000
-                    );
-                    if (adminResp.ok) {
-                        const data = await adminResp.json();
-                        if (data.success && data.user && data.user.is_admin) {
-                            window.location.href = '/user/admin/dashboard';
-                            return;
-                        }
+        async function loadRegistrationChallenge() {
+            try {
+                const res = await fetch('/api/v1/auth/register/challenge');
+                if (res.ok) {
+                    const data = await res.json();
+                    regChallengeToken = data.challenge_token || '';
+                    if (data.turnstile_site_key) {
+                        const tc = document.getElementById('turnstile-container');
+                        tc.classList.remove('d-none');
+                        const s = document.createElement('script');
+                        s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+                        s.async = true; s.defer = true;
+                        s.onload = () => {
+                            if (window.turnstile) {
+                                turnstileWidgetId = window.turnstile.render('#turnstile-container', { sitekey: data.turnstile_site_key });
+                            }
+                        };
+                        document.head.appendChild(s);
                     }
-                } catch (error) {
-                    // Not an admin or not logged in
                 }
-                
-                // Try regular user profile
-                try {
-                    const response = await withTimeout(
-                        fetch('/api/user/profile', { 
-                            credentials: 'include',
-                            headers: { 'Authorization': `Bearer ${token}` }
-                        }),
-                        5000
-                    );
-                    if (response.ok) {
-                        window.location.href = '/user/dashboard';
-                    }
-                } catch (error) {
-                    // Not authenticated
-                }
-            }
+            } catch (_) {}
         }
 
-        // ==================== SYSTEM CONFIG CHECK ====================
         async function checkRegistrationStatus() {
-            // Signups are enabled by default.
-            // To disable, set a server-side flag — currently no /api/v1/config endpoint exists.
-            return true;
+            try {
+                const resp = await withTimeout(fetch('/api/v1/config/allow-signups'), 5000);
+                if (resp.ok) {
+                    const data = await resp.json();
+                    signupsEnabled = data.allow_signups !== false;
+                    if (!signupsEnabled) {
+                        document.getElementById('registration-closed-alert').classList.remove('d-none');
+                        document.getElementById('signUpBtn').disabled = true;
+                    }
+                }
+            } catch (_) {}
         }
 
-        // ==================== PAGE LOAD ====================
         window.addEventListener('load', async () => {
-            // Check auth status
-            checkAndLockIfLoggedIn();
-            
-            // Check system registration status
-            const signupsAllowed = await checkRegistrationStatus();
-            
-            // Initialize validation UI
+            await Promise.all([checkRegistrationStatus(), loadRegistrationChallenge()]);
             updateButtonState();
         });
-        
-        window.addEventListener('pageshow', checkAndLockIfLoggedIn);
-    </script>
 
-    <script>
-        // ==================== SIGNUP FORM SUBMISSION HANDLER ====================
-        const signUpForm = document.getElementById('signUpForm');
-
-        signUpForm.addEventListener('submit', async (event) => {
+        document.getElementById('signUpForm').addEventListener('submit', async (event) => {
             event.preventDefault();
-
-            // Rate limit check
-            const rateCheck = await rateLimitCheck();
-            if (!rateCheck.allowed) {
-                showAlert(`⏱️ ${rateCheck.message}`, 'warning');
+            const now = Date.now();
+            if (now <= rateLimitState.cooldownUntil) {
+                const secs = Math.ceil((rateLimitState.cooldownUntil - now) / 1000);
+                showAlert(`Too many attempts. Please wait ${secs} seconds.`, 'warning');
+                return;
+            }
+            if (!signupsEnabled) {
+                showAlert('New registrations are currently disabled.', 'warning');
                 return;
             }
 
-            // Collect form data
-            const fullName = sanitizeInput(document.getElementById('full_name').value);
-            const email = sanitizeInput(document.getElementById('email').value);
+            const fullName = document.getElementById('full_name').value.trim();
+            const email = document.getElementById('email').value.trim();
+            const phone = document.getElementById('phone').value.trim();
+            const countrySel = document.getElementById('country');
+            const country = countrySel.value;
+            const preferredCurrency = countrySel.options[countrySel.selectedIndex].getAttribute('data-currency') || 'USD';
+            const accountType = document.getElementById('account_type').value;
             const password = document.getElementById('password').value;
             const confirmPassword = document.getElementById('confirm-password').value;
+            const transferPin = document.getElementById('transfer_pin').value.trim();
             const termsAccepted = document.getElementById('terms-check').checked;
             const dataAccepted = document.getElementById('data-check').checked;
 
-            // ==================== CLIENT-SIDE VALIDATION ====================
-            
-            // Validate full name
-            if (!fullName) {
-                setFieldError('full_name', 'Full name is required');
-                showAlert('Please enter your full name', 'danger');
-                return;
-            }
-            if (!isFullNameValid(fullName)) {
-                setFieldError('full_name', 'Invalid name format');
-                showAlert('Full name must contain only letters, spaces, hyphens, and apostrophes', 'danger');
+            if (!validateFullName() || !(await validateEmailFormat()) || !isPasswordValid(password) || !validatePasswordMatch() || !validateTransferPinOptional() || !validateCheckboxes()) {
+                showAlert('Please correct the highlighted fields before continuing.', 'danger');
                 return;
             }
 
-            // Validate email
-            if (!email) {
-                setFieldError('email', 'Email is required');
-                showAlert('Please enter your email address', 'danger');
-                return;
-            }
-            if (!isEmailFormatValid(email)) {
-                setFieldError('email', 'Invalid email format');
-                showAlert('Please enter a valid email address', 'danger');
-                return;
-            }
-
-            // Validate password
-            if (!password) {
-                setFieldError('password', 'Password is required');
-                showAlert('Please enter a password', 'danger');
-                return;
-            }
-            if (!isPasswordValid(password)) {
-                setFieldError('password', 'Password does not meet complexity requirements');
-                showAlert('Password must contain uppercase, number, special character, and be 8+ characters', 'danger');
-                return;
-            }
-
-            // Validate password match
-            if (password !== confirmPassword) {
-                setFieldError('confirm-password', 'Passwords do not match');
-                showAlert('Passwords do not match. Please try again.', 'danger');
-                return;
-            }
-
-            // Validate compliance checkboxes
-            if (!termsAccepted || !dataAccepted) {
-                showAlert('You must accept both the Terms of Service and Data Processing policies', 'danger');
-                return;
-            }
-
-            // ==================== RENDER LOADING STATE ====================
             const btn = document.getElementById('signUpBtn');
             const btnText = document.getElementById('btn-text');
             const btnSpinner = document.getElementById('btn-spinner');
@@ -860,150 +626,59 @@
             btnText.textContent = 'Creating account...';
             btnSpinner.classList.remove('d-none');
 
-            // ==================== BACKEND REGISTRATION ====================
-            let retryCount = 0;
-            let lastError = null;
+            try {
+                if (!regChallengeToken) await loadRegistrationChallenge();
+                const payload = {
+                    full_name: fullName,
+                    email: email,
+                    password: password,
+                    confirm_password: confirmPassword,
+                    terms_accepted: termsAccepted,
+                    privacy_accepted: termsAccepted,
+                    data_processing_accepted: dataAccepted,
+                    country: country,
+                    preferred_currency: preferredCurrency,
+                    account_type: accountType,
+                    phone: phone || null,
+                    transfer_pin: transferPin || null,
+                    challenge_token: regChallengeToken || null,
+                    turnstile_token: (window.turnstile && turnstileWidgetId !== null) ? window.turnstile.getResponse(turnstileWidgetId) : null
+                };
 
-            while (retryCount < CONFIG.MAX_RETRIES) {
-                try {
-                    // Prepare registration payload
-                    const registrationPayload = {
-                        full_name: fullName,
-                        email: email,
-                        password: password,
-                        terms_accepted: true,
-                        data_processing_accepted: true,
-                        role: 'user'  // CRITICAL: Always default to 'user' role
-                    };
+                const response = await withTimeout(
+                    fetch('/api/v1/auth/register', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload),
+                        credentials: 'include'
+                    }),
+                    CONFIG.API_TIMEOUT
+                );
+                const data = await response.json().catch(() => ({}));
 
-                    // Call registration API with timeout
-                    const response = await withTimeout(
-                        fetch('/api/v1/auth/register', {
-                            method: 'POST',
-                            headers: { 
-                                'Content-Type': 'application/json'
-                            },
-                            body: JSON.stringify(registrationPayload),
-                            credentials: 'include'
-                        }),
-                        CONFIG.API_TIMEOUT
-                    );
-
-                    const data = await response.json();
-
-                    // ==================== SUCCESS PATH ====================
-                    if (response.ok) {
-                        // Store authentication data
-                        if (data.access_token) {
-                            localStorage.setItem('token', data.access_token);
-                            localStorage.setItem('token_type', data.token_type || 'bearer');
-                            localStorage.setItem('user_email', data.email);
-                            localStorage.setItem('user_id', data.user_id);
-                            localStorage.setItem('full_name', data.full_name);
-                            localStorage.setItem('admin_role', data.admin_role || 'USER');
-                            if (data.permissions) {
-                                localStorage.setItem('permissions', JSON.stringify(data.permissions));
-                            }
-                        }
-
-                        // Log compliance event
-                        console.log('Account created - TeC accepted on:', new Date().toISOString());
-
-                        showAlert('✓ Account created successfully! Redirecting to email verification...', 'success');
-
-                        // Redirect to deferred verification page
-                        const redirectUrl = (data.redirect_url || '/verify-email') + '?email=' + encodeURIComponent(data.email || email);
-                        setTimeout(() => {
-                            window.location.href = redirectUrl;
-                        }, 1500);
-
-                        return;
-                    }
-
-                    // ==================== ERROR PATH ====================
-                    if (response.status === 400 || response.status === 409) {
-                        const detail = data.detail || 'Unable to register with these details.';
-                        if (String(detail).toLowerCase().includes('email')) {
-                            setFieldError('email', detail);
-                        }
-                        showAlert(`✗ ${detail}`, 'danger');
-                        break;
-                    }
-                    if (response.status === 429) {
-                        showAlert('✗ Too many registration attempts. Please wait a minute and try again.', 'warning');
-                        break;
-                    }
-
-                    if (response.status === 422) {
-                        // Validation error - detailed
-                        const detail = data.detail || 'Validation error';
-                        if (typeof detail === 'string') {
-                            // Extract field-specific errors if available
-                            if (detail.includes('email')) setFieldError('email', detail);
-                            else if (detail.includes('password')) setFieldError('password', detail);
-                            else if (detail.includes('name')) setFieldError('full_name', detail);
-                        }
-                        showAlert(`✗ Validation error: ${detail}`, 'danger');
-                        break; // Don't retry on validation errors
-                    }
-
-                    if (response.status === 503) {
-                        // Service unavailable - retry
-                        lastError = 'Service temporarily unavailable. Retrying...';
-                        retryCount++;
-                        if (retryCount < CONFIG.MAX_RETRIES) {
-                            await new Promise(resolve => setTimeout(resolve, CONFIG.RETRY_DELAY * retryCount));
-                            continue;
-                        }
-                    }
-
-                    if (response.status >= 500) {
-                        // Server error - retry
-                        lastError = 'Server error. Please try again.';
-                        retryCount++;
-                        if (retryCount < CONFIG.MAX_RETRIES) {
-                            await new Promise(resolve => setTimeout(resolve, CONFIG.RETRY_DELAY * retryCount));
-                            continue;
-                        }
-                    }
-
-                    // Other error
-                    lastError = data.detail || 'An error occurred during registration';
-                    showAlert(`✗ ${lastError}`, 'danger');
-                    break;
-
-                } catch (error) {
-                    // Network error or timeout
-                    lastError = error.message || 'Network error';
-
-                    if (error.message === 'Request timeout') {
-                        showAlert('✗ Request timed out. The server took too long to respond. Please try again.', 'danger');
-                        break; // Don't retry on timeout to prevent long waits
-                    }
-
-                    // Retry on network errors
-                    retryCount++;
-                    if (retryCount < CONFIG.MAX_RETRIES) {
-                        showAlert(`⏳ Retrying... (Attempt ${retryCount}/${CONFIG.MAX_RETRIES})`, 'info');
-                        await new Promise(resolve => setTimeout(resolve, CONFIG.RETRY_DELAY * retryCount));
-                        continue;
-                    }
-
-                    showAlert(`✗ Could not connect to the server. Please check your internet connection and try again. Error: ${lastError}`, 'danger');
+                if (response.ok) {
+                    localStorage.setItem('user_email', data.email || email);
+                    localStorage.setItem('user_id', data.user_id || '');
+                    localStorage.setItem('full_name', data.full_name || fullName);
+                    showAlert('Account created! Redirecting to email verification...', 'success');
+                    const redirectUrl = (data.redirect_url || '/verify-email') + '?email=' + encodeURIComponent(data.email || email);
+                    setTimeout(() => { window.location.href = redirectUrl; }, 1000);
+                    return;
                 }
 
-                break; // Exit retry loop
-            }
-
-            // ==================== RESTORE BUTTON ====================
-            btn.disabled = false;
-            btnText.textContent = 'Create Account';
-            btnSpinner.classList.add('d-none');
-
-            // Increment rate limiting attempts
-            rateLimitState.attempts++;
-            if (rateLimitState.attempts > CONFIG.MAX_RETRIES) {
-                rateLimitState.cooldownUntil = Date.now() + 30000; // 30 second cooldown
+                await loadRegistrationChallenge();
+                const detail = data.detail || 'Unable to register with these details.';
+                if (String(detail).toLowerCase().includes('email')) setFieldError('email', detail);
+                showAlert(detail, response.status === 429 ? 'warning' : 'danger');
+            } catch (error) {
+                await loadRegistrationChallenge();
+                showAlert(error.message === 'Request timeout' ? 'Request timed out. Please try again.' : 'Unable to connect to the server.', 'danger');
+            } finally {
+                btn.disabled = false;
+                btnText.textContent = 'Create Account & Send Verification Code';
+                btnSpinner.classList.add('d-none');
+                rateLimitState.attempts++;
+                if (rateLimitState.attempts > CONFIG.MAX_RETRIES) rateLimitState.cooldownUntil = Date.now() + 30000;
             }
         });
     </script>

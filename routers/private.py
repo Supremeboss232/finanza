@@ -274,13 +274,15 @@ LEGACY_ADMIN_PAGE_MAP = {
     "submissions": "admin_kyc.html",
     "compliance": "admin_international_compliance.html",
     "wire_transfer": "admin_settlement.html",
-    "cards": "admin_users.html",
+    "cards": "admin_cards.html",
     "deposits": "admin_treasury.html",
     "investments": "admin_treasury.html",
     "notifications": "admin_monitoring.html",
     "mfa_setup": "admin_mfa_setup.html",
     "bank_connect": "admin_bank_connect.html",
     "vendor_hub": "admin_vendor_hub.html",
+    "support": "admin_support.html",
+    "complaints": "admin_support.html",
 }
 
 

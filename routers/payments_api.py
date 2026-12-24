@@ -79,6 +79,8 @@ async def _execute_rail_transfer(
     route_kwargs: dict,
 ) -> dict:
     if not getattr(current_user, "is_admin", False):
+        if not bool(getattr(current_user, "is_verified", False)):
+            raise HTTPException(status_code=403, detail="Email verification is required before initiating external payments")
         kyc = (getattr(current_user, "kyc_status", "") or "").lower()
         if kyc != "approved":
             raise HTTPException(status_code=403, detail="KYC approval is required before initiating external payments")

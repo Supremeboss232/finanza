@@ -102,16 +102,12 @@ let userCards = [];
 let revealedCards = {};
 
 function formatCardPan(num, revealed) {
-    const clean = String(num || '4532000000001234').replace(/\D/g, '');
+    const clean = String(num || '').replace(/\D/g, '');
+    if (!clean) return '•••• •••• •••• ••••';
     if (revealed) {
         return clean.replace(/(.{4})/g, '$1 ').trim();
     }
     return `•••• •••• •••• ${clean.slice(-4)}`;
-}
-
-function deterministicCvv(id, pan) {
-    const seed = (Number(id || 1) * 137 + Number(String(pan || '1234').slice(-4))) % 900 + 100;
-    return String(seed);
 }
 
 async function loadCardsStudio() {
@@ -148,7 +144,7 @@ function renderCardsGrid() {
         const isRev = !!revealedCards[c.id];
         const isFrozen = (c.status || 'active').toLowerCase() === 'frozen';
         const ctype = (c.card_type || 'debit').toLowerCase();
-        const cvv = isRev ? deterministicCvv(c.id, c.card_number) : '•••';
+        const cvv = '•••';
 
         return `
             <div class="col-xl-4 col-md-6">

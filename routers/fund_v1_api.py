@@ -56,6 +56,7 @@ class FundTransferRequest(BaseModel):
     """Fund account operation with transactional integrity"""
     user_id: int
     amount: float = Field(gt=0, le=1000000)
+    account_id: Optional[int] = None
     account_type: str = Field(default="checking")
     fund_source: str = Field(default="admin_fund")
     notes: str = Field(min_length=3)
@@ -72,6 +73,7 @@ class BalanceAdjustRequest(BaseModel):
     user_id: int
     amount: float = Field(gt=0, le=1000000)
     operation_type: str  # "credit" or "debit"
+    account_id: Optional[int] = None
     account_type: str = Field(default="checking")
     reason: str = Field(min_length=3)
     priority: str = Field(default="normal")
@@ -163,7 +165,78 @@ class IdempotencyStore:
 
 
 idempotency_store = IdempotencyStore(window_hours=24)
-pending_approvals_store: Dict[str, Dict[str, Any]] = {}
+
+
+async def _resolve_target_account(
+    db_session: AsyncSession,
+    user: DBUser,
+    *,
+    account_id: Optional[int],
+    account_type: str,
+) -> DBAccount:
+    if account_id is not None:
+        res = await db_session.execute(
+            select(DBAccount).where(DBAccount.id == account_id, DBAccount.owner_id == user.id)
+        )
+        acc = res.scalar_one_or_none()
+        if not acc:
+            raise HTTPException(status_code=404, detail="Target account not found for user")
+        if (acc.status or "").lower() == "closed":
+            raise HTTPException(status_code=400, detail="Target account is closed")
+        return acc
+
+    clean_type = (account_type or "checking").strip().lower()
+    res = await db_session.execute(
+        select(DBAccount).where(
+            and_(
+                DBAccount.owner_id == user.id,
+                DBAccount.account_type == clean_type,
+                DBAccount.status != "closed",
+            )
+        ).order_by(DBAccount.id.asc())
+    )
+    acc = res.scalars().first()
+    if not acc:
+        res = await db_session.execute(
+            select(DBAccount).where(DBAccount.owner_id == user.id, DBAccount.status != "closed").order_by(DBAccount.id.asc())
+        )
+        acc = res.scalars().first()
+    if not acc:
+        account_number = user.account_number or f"ACC{user.id}{int(time.time() * 1000000) % 1000000}"
+        acc = DBAccount(
+            account_number=account_number,
+            owner_id=user.id,
+            account_type=clean_type,
+            balance=0.0,
+            currency="USD",
+            status="active",
+        )
+        db_session.add(acc)
+        await db_session.flush()
+    return acc
+
+
+async def _queue_sql_approval(
+    db_session: AsyncSession,
+    *,
+    admin_user: PydanticUser,
+    payload_dict: Dict[str, Any],
+) -> str:
+    from models import ApprovalRequest as DBApprovalRequest
+    approval_id = str(uuid.uuid4())
+    row = DBApprovalRequest(
+        id=approval_id,
+        action_type="FUND_OPERATION",
+        requested_by=admin_user.id,
+        data=json.dumps(payload_dict),
+        status="PENDING",
+        required_approvals=1,
+        current_approvals=0,
+        deadline=datetime.utcnow() + timedelta(days=7),
+    )
+    db_session.add(row)
+    await db_session.commit()
+    return approval_id
 
 
 async def _execute_ledger_and_account_movement(
@@ -273,33 +346,9 @@ async def fund_transfer(
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
 
-        result = await db_session.execute(
-            select(DBAccount).where(
-                and_(
-                    DBAccount.owner_id == payload.user_id,
-                    DBAccount.account_type == payload.account_type
-                )
-            )
+        account = await _resolve_target_account(
+            db_session, user, account_id=payload.account_id, account_type=payload.account_type
         )
-        account = result.scalars().first()
-        if not account:
-            result = await db_session.execute(
-                select(DBAccount).where(DBAccount.owner_id == payload.user_id)
-            )
-            account = result.scalars().first()
-
-        if not account:
-            account_number = user.account_number or f"ACC{payload.user_id}{int(time.time() * 1000000) % 1000000}"
-            account = DBAccount(
-                account_number=account_number,
-                owner_id=payload.user_id,
-                account_type=payload.account_type,
-                balance=0.0,
-                currency="USD",
-                status="active"
-            )
-            db_session.add(account)
-            await db_session.flush()
 
         transaction_ref = payload.transaction_ref or f"TXN-{uuid.uuid4().hex[:12].upper()}"
 
@@ -309,26 +358,25 @@ async def fund_transfer(
             request_hash=json.dumps(payload.model_dump(), default=str)
         )
 
-        # ========== FOUR-EYES APPROVAL ==========
+        # ========== FOUR-EYES APPROVAL (SQL PERSISTED) ==========
         if payload.amount > 500:
-            approval_id = str(uuid.uuid4())
-            pending_approvals_store[approval_id] = {
-                "id": approval_id,
+            item_data = {
                 "operation_type": "fund",
                 "direction": "credit",
                 "tx_type": "admin_fund",
                 "user_id": user.id,
                 "user_email": user.email,
                 "account_id": account.id,
-                "account_type": payload.account_type,
+                "account_number": account.account_number,
+                "account_type": account.account_type,
                 "amount": float(payload.amount),
                 "reason": f"Admin fund ({payload.fund_source}): {payload.notes}",
                 "transaction_ref": transaction_ref,
                 "idempotency_key": idempotency_key,
                 "requested_by": current_user.email,
                 "created_at": datetime.utcnow().isoformat(),
-                "status": "pending"
             }
+            approval_id = await _queue_sql_approval(db_session, admin_user=current_user, payload_dict=item_data)
 
             try:
                 await ws_manager.broadcast(json.dumps({
@@ -438,33 +486,9 @@ async def adjust_balance(
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
 
-        result = await db_session.execute(
-            select(DBAccount).where(
-                and_(
-                    DBAccount.owner_id == payload.user_id,
-                    DBAccount.account_type == payload.account_type
-                )
-            )
+        account = await _resolve_target_account(
+            db_session, user, account_id=payload.account_id, account_type=payload.account_type
         )
-        account = result.scalars().first()
-        if not account:
-            result = await db_session.execute(
-                select(DBAccount).where(DBAccount.owner_id == payload.user_id)
-            )
-            account = result.scalars().first()
-
-        if not account:
-            account_number = user.account_number or f"ACC{payload.user_id}{int(time.time() * 1000000) % 1000000}"
-            account = DBAccount(
-                account_number=account_number,
-                owner_id=payload.user_id,
-                account_type=payload.account_type,
-                balance=0.0,
-                currency="USD",
-                status="active"
-            )
-            db_session.add(account)
-            await db_session.flush()
 
         transaction_ref = payload.transaction_ref or f"TXN-{uuid.uuid4().hex[:12].upper()}"
 
@@ -474,26 +498,25 @@ async def adjust_balance(
             request_hash=json.dumps(payload.model_dump(), default=str)
         )
 
-        # Four-eyes approval for amount > $500
+        # Four-eyes approval for amount > $500 (SQL Persisted)
         if payload.amount > 500:
-            approval_id = str(uuid.uuid4())
-            pending_approvals_store[approval_id] = {
-                "id": approval_id,
+            item_data = {
                 "operation_type": f"adjust_{payload.operation_type}",
                 "direction": payload.operation_type,
                 "tx_type": f"admin_{payload.operation_type}",
                 "user_id": user.id,
                 "user_email": user.email,
                 "account_id": account.id,
-                "account_type": payload.account_type,
+                "account_number": account.account_number,
+                "account_type": account.account_type,
                 "amount": float(payload.amount),
                 "reason": f"Admin {payload.operation_type}: {payload.reason}",
                 "transaction_ref": transaction_ref,
                 "idempotency_key": idempotency_key,
                 "requested_by": current_user.email,
                 "created_at": datetime.utcnow().isoformat(),
-                "status": "pending"
             }
+            approval_id = await _queue_sql_approval(db_session, admin_user=current_user, payload_dict=item_data)
             try:
                 await ws_manager.broadcast(json.dumps({
                     "type": "approval_needed",
@@ -565,15 +588,29 @@ async def get_pending_approvals(
     db_session: SessionDep,
     current_user: PydanticUser = Depends(get_current_admin_user)
 ):
-    """Get list of pending approvals"""
-    pending_list = [
-        item for item in pending_approvals_store.values()
-        if item.get("status") == "pending"
-    ]
-    pending_list.sort(key=lambda x: x.get("created_at", ""), reverse=True)
-    return {
-        "approvals": pending_list
-    }
+    """Get list of SQL-persisted pending fund/adjustment approvals."""
+    from models import ApprovalRequest as DBApprovalRequest
+    res = await db_session.execute(
+        select(DBApprovalRequest)
+        .where(
+            DBApprovalRequest.action_type == "FUND_OPERATION",
+            DBApprovalRequest.status == "PENDING",
+        )
+        .order_by(DBApprovalRequest.created_at.desc())
+    )
+    approvals = []
+    for row in res.scalars().all():
+        try:
+            d = json.loads(row.data or "{}")
+        except Exception:
+            d = {}
+        approvals.append({
+            "id": row.id,
+            "status": "pending",
+            "created_at": row.created_at.isoformat() if row.created_at else d.get("created_at"),
+            **d,
+        })
+    return {"approvals": approvals}
 
 
 @fund_v1_router.post("/approvals/{approval_id}/approve")
@@ -582,13 +619,16 @@ async def approve_operation(
     db_session: SessionDep,
     current_user: PydanticUser = Depends(get_current_admin_user)
 ):
-    """Approve and execute a queued Four-Eyes operation"""
-    item = pending_approvals_store.get(approval_id)
-    if not item:
+    """Approve and execute a SQL-persisted Four-Eyes fund operation."""
+    from models import ApprovalRequest as DBApprovalRequest
+    res = await db_session.execute(select(DBApprovalRequest).where(DBApprovalRequest.id == approval_id))
+    row = res.scalar_one_or_none()
+    if not row:
         raise HTTPException(status_code=404, detail="Pending approval not found")
-    if item.get("status") != "pending":
-        return {"status": item.get("status"), "approval_id": approval_id}
+    if row.status != "PENDING":
+        return {"status": row.status.lower(), "approval_id": approval_id}
 
+    item = json.loads(row.data or "{}")
     user_res = await db_session.execute(select(DBUser).where(DBUser.id == item["user_id"]))
     user = user_res.scalar_one_or_none()
     acc_res = await db_session.execute(select(DBAccount).where(DBAccount.id == item["account_id"]))
@@ -596,6 +636,11 @@ async def approve_operation(
 
     if not user or not account:
         raise HTTPException(status_code=404, detail="Target user or account no longer exists")
+
+    row.status = "APPROVED"
+    row.current_approvals = 1
+    row.approved_at = datetime.utcnow()
+    db_session.add(row)
 
     new_balance = await _execute_ledger_and_account_movement(
         db_session=db_session,
@@ -607,11 +652,6 @@ async def approve_operation(
         description=f"{item['reason']} [Approved by {current_user.email}]",
         transaction_ref=item["transaction_ref"]
     )
-
-    item["status"] = "approved"
-    item["approved_by"] = current_user.email
-    item["approved_at"] = datetime.utcnow().isoformat()
-    item["new_balance"] = new_balance
 
     try:
         await ws_manager.broadcast(json.dumps({
@@ -638,12 +678,16 @@ async def reject_operation(
     db_session: SessionDep,
     current_user: PydanticUser = Depends(get_current_admin_user)
 ):
-    """Reject a queued Four-Eyes operation"""
-    item = pending_approvals_store.get(approval_id)
-    if item:
-        item["status"] = "rejected"
-        item["rejected_by"] = current_user.email
-        item["rejected_at"] = datetime.utcnow().isoformat()
+    """Reject a SQL-persisted Four-Eyes operation."""
+    from models import ApprovalRequest as DBApprovalRequest
+    res = await db_session.execute(select(DBApprovalRequest).where(DBApprovalRequest.id == approval_id))
+    row = res.scalar_one_or_none()
+    if row and row.status == "PENDING":
+        row.status = "REJECTED"
+        row.rejected_at = datetime.utcnow()
+        row.rejected_by = current_user.id
+        db_session.add(row)
+        await db_session.commit()
 
     try:
         await ws_manager.broadcast(json.dumps({

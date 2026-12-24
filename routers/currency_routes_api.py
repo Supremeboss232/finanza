@@ -184,6 +184,8 @@ async def cross_currency_transfer(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if not getattr(current_user, "is_admin", False) and not bool(getattr(current_user, "is_verified", False)):
+        raise HTTPException(status_code=403, detail="Email verification is required before executing FX transfers")
     if not math.isfinite(request.amount) or request.amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be a finite positive number")
     _assert_account_owner(db, request.from_account_id, current_user)

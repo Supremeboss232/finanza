@@ -32,7 +32,7 @@ def test_production_config_fails_fast_without_secrets():
 def test_robots_and_manifest_hardened():
     robots = open("static/robots.txt").read()
     assert "localhost" not in robots
-    assert "https://bankfinanza.fly.dev/sitemap" in robots
+    assert "https://ibankfinanza.fly.dev/sitemap" in robots
     assert "/api/v1/kyc/documents" not in robots
 
     manifest = json.load(open("static/manifest.json"))
@@ -41,13 +41,19 @@ def test_robots_and_manifest_hardened():
 
 def test_hardening_end_to_end():
     import asyncio as _aio
-    from database import engine as _db_engine
+    from database import engine as _db_engine, sync_engine as _sync_engine
     try:
         _aio.run(_db_engine.dispose())
     except Exception:
         pass
+    try:
+        _sync_engine.dispose()
+    except Exception:
+        pass
     if os.path.exists("/tmp/finanza_hardening_test.db"):
         os.remove("/tmp/finanza_hardening_test.db")
+        import main
+        main.db_tables_created = False
 
     with TestClient(main.app, raise_server_exceptions=False) as client:
         # 1. Security headers + HEAD support on /signin
@@ -514,13 +520,18 @@ def test_live_audit_fixes_and_idor_hardening():
     asyncio.run(_check_ws_scope())
 
     import asyncio as _aio
-    from database import engine as _db_engine
+    from database import engine as _db_engine, sync_engine as _sync_engine
     try:
         _aio.run(_db_engine.dispose())
     except Exception:
         pass
+    try:
+        _sync_engine.dispose()
+    except Exception:
+        pass
     if os.path.exists("/tmp/finanza_hardening_test.db"):
         os.remove("/tmp/finanza_hardening_test.db")
+        main_mod.db_tables_created = False
     get_rate_limiter().requests.clear()
 
     with TestClient(main_mod.app, raise_server_exceptions=False) as client:

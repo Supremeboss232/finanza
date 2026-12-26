@@ -805,9 +805,11 @@
                         ).join('')
                     );
                     const decoded = JSON.parse(jsonPayload);
+                    const rawUid = decoded.user_id ?? (window.__finanzaAdminUser && window.__finanzaAdminUser.id);
+                    const parsedUid = Number.isInteger(Number(rawUid)) && Number(rawUid) > 0 ? Number(rawUid) : 1;
                     return {
-                        user_id: decoded.user_id || decoded.sub || 1,
-                        email: decoded.email || fallbackAdmin.email,
+                        user_id: parsedUid,
+                        email: decoded.email || decoded.sub || fallbackAdmin.email,
                         admin_role: decoded.admin_role || localStorage.getItem('admin_role') || 'SUPPORT',
                         is_superadmin: true,
                         permissions: decoded.permissions || []
@@ -1632,13 +1634,17 @@
                 return;
             }
 
+            const liveUid = (window.__finanzaAdminUser && Number.isInteger(Number(window.__finanzaAdminUser.id)))
+                ? Number(window.__finanzaAdminUser.id)
+                : (Number.isInteger(Number(api.adminInfo?.user_id)) ? Number(api.adminInfo.user_id) : 1);
+
             const data = {
                 user_id: userId,
                 amount: amount,
                 account_id: rawAcctId ? parseInt(rawAcctId) : null,
                 reason_code: document.getElementById('reasonCode').value,
                 description: document.getElementById('adjustmentDescription').value,
-                created_by: api.adminInfo.user_id  // Use actual admin ID from JWT
+                created_by: liveUid
             };
 
             try {
@@ -1647,7 +1653,12 @@
                     body: data
                 });
                 
-                if (r.ok) {
+                if (r.status === 202) {
+                    const resData = await r.json().catch(() => ({}));
+                    api.showToast(resData.message || 'High-value adjustment queued for second-admin approval.', 'warning');
+                    bootstrap.Modal.getInstance(document.getElementById('balanceAdjustmentModal')).hide();
+                    loadAllData();
+                } else if (r.ok) {
                     api.showToast('Balance adjusted successfully', 'success');
                     await auditLogger.logAction('BALANCE_ADJUSTMENT', userId, 
                         `Amount: $${amount}, Reason: ${data.reason_code}`);

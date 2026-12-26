@@ -49,8 +49,9 @@ class ScheduledTransferService:
             if not from_account or not to_account:
                 return {"success": False, "error": "Account not found"}
             
-            # Verify sufficient available balance
-            if from_account.available_balance < amount:
+            from_avail_val = getattr(from_account, "available_balance", None)
+            avail_check = float(from_avail_val if from_avail_val is not None else (from_account.balance or 0))
+            if avail_check < float(amount):
                 return {"success": False, "error": "Insufficient available balance"}
             
             # Create scheduled transfer
@@ -248,7 +249,8 @@ class ScheduledTransferService:
                 db.commit()
                 return {"success": False, "error": "Invalid transfer amount"}
 
-            from_avail = Decimal(str(from_account.available_balance if from_account.available_balance is not None else (from_account.balance or 0))).quantize(Decimal("0.01"))
+            from_avail_attr = getattr(from_account, "available_balance", None)
+            from_avail = Decimal(str(from_avail_attr if from_avail_attr is not None else (from_account.balance or 0))).quantize(Decimal("0.01"))
             from_bal = Decimal(str(from_account.balance or 0)).quantize(Decimal("0.01"))
             if from_avail < amt_dec or from_bal < amt_dec:
                 transfer.status = "failed"
@@ -256,13 +258,14 @@ class ScheduledTransferService:
                 db.commit()
                 return {"success": False, "error": "Insufficient funds at execution time"}
 
-            to_avail = Decimal(str(to_account.available_balance if to_account.available_balance is not None else (to_account.balance or 0))).quantize(Decimal("0.01"))
+            to_avail_attr = getattr(to_account, "available_balance", None)
+            to_avail = Decimal(str(to_avail_attr if to_avail_attr is not None else (to_account.balance or 0))).quantize(Decimal("0.01"))
             to_bal = Decimal(str(to_account.balance or 0)).quantize(Decimal("0.01"))
 
-            if from_account.available_balance is not None:
+            if hasattr(from_account, "available_balance") and from_avail_attr is not None:
                 from_account.available_balance = (from_avail - amt_dec).quantize(Decimal("0.01"))
             from_account.balance = (from_bal - amt_dec).quantize(Decimal("0.01"))
-            if to_account.available_balance is not None:
+            if hasattr(to_account, "available_balance") and to_avail_attr is not None:
                 to_account.available_balance = (to_avail + amt_dec).quantize(Decimal("0.01"))
             to_account.balance = (to_bal + amt_dec).quantize(Decimal("0.01"))
 
@@ -645,14 +648,16 @@ class TransferScheduleService:
                 Account.id == transfer.from_account_id
             ).first()
             
-            has_funds = account.available_balance >= transfer.amount
+            from_avail_attr = getattr(account, "available_balance", None)
+            avail_val = float(from_avail_attr if from_avail_attr is not None else (account.balance or 0))
+            has_funds = avail_val >= float(transfer.amount or 0)
             
             return {
                 "success": True,
                 "transfer_id": transfer_id,
                 "has_funds": has_funds,
-                "required_amount": transfer.amount,
-                "available_balance": account.available_balance
+                "required_amount": float(transfer.amount or 0),
+                "available_balance": avail_val
             }
         except Exception as e:
             log.error(f"Error verifying funds: {e}")

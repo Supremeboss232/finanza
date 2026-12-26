@@ -254,7 +254,7 @@ async def enforce_data_residency(
         result = await ComplianceService.enforce_data_residency(
             db=db,
             account_id=request.account_id,
-            region_code=request.region_code
+            target_region=request.region_code
         )
         
         if not result["success"]:
@@ -322,8 +322,8 @@ async def route_transaction(
         result = await RegionRoutingService.route_transaction(
             db=db,
             account_id=request.account_id,
+            transaction_amount=request.amount,
             transaction_type=request.transaction_type,
-            amount=request.amount
         )
         
         if not result["success"]:

@@ -1,8 +1,9 @@
 """International transfer and compliance endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from typing import Optional
 from decimal import Decimal
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import math
@@ -62,29 +63,49 @@ async def get_transfer_rules(
     return result
 
 
+class InternationalTransferPayload(BaseModel):
+    recipient_country: Optional[str] = None
+    destination_country: Optional[str] = None
+    recipient_name: Optional[str] = None
+    recipient_account: Optional[str] = None
+    amount: Optional[float] = None
+    purpose: Optional[str] = "Cross-border payment"
+    swift_code: Optional[str] = None
+
+
 @international_router.post("/transfer", status_code=status.HTTP_201_CREATED)
 async def create_international_transfer(
-    recipient_country: str,
-    recipient_name: str,
-    recipient_account: str,
-    amount: float,
-    purpose: str,
     current_user: VerifiedUserDep,
     db_session: SessionDep,
+    recipient_country: Optional[str] = None,
+    recipient_name: Optional[str] = None,
+    recipient_account: Optional[str] = None,
+    amount: Optional[float] = None,
+    purpose: Optional[str] = None,
+    payload: Optional[InternationalTransferPayload] = Body(default=None),
 ):
     """
     Create an international transfer with email verification, finite amount validation, and compliance checks.
+    Accepts either query parameters or JSON body.
     """
-    if not math.isfinite(amount) or amount <= 0:
+    r_country = recipient_country or (payload.recipient_country if payload else None) or (payload.destination_country if payload else None)
+    r_name = recipient_name or (payload.recipient_name if payload else None)
+    r_acct = recipient_account or (payload.recipient_account if payload else None)
+    r_amt = amount if amount is not None else (payload.amount if payload else None)
+    r_purpose = purpose or (payload.purpose if payload else None) or "Cross-border remittance"
+
+    if not r_country or not r_name or not r_acct or r_amt is None:
+        raise HTTPException(status_code=422, detail="recipient_country, recipient_name, recipient_account, and amount are required")
+    if not math.isfinite(r_amt) or r_amt <= 0:
         raise HTTPException(status_code=400, detail="Amount must be a finite positive number")
     result = await InternationalTransferService.create_international_transfer(
         db=db_session,
         sender_id=current_user.id,
-        recipient_country=recipient_country,
-        recipient_name=recipient_name,
-        recipient_account=recipient_account,
-        amount=Decimal(str(amount)),
-        purpose=purpose,
+        recipient_country=r_country,
+        recipient_name=r_name,
+        recipient_account=r_acct,
+        amount=Decimal(str(r_amt)),
+        purpose=r_purpose,
         admin_notes=None,
     )
 

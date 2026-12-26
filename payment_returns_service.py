@@ -4,10 +4,11 @@
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Dict, Optional
 from models import (
     ACHReturn, NSFManagement, PaymentException, TransactionDispute,
-    ReturnProcessing, Transaction, Account, User
+    ReturnProcessing, Transaction, Account, User, ACHEntry
 )
 
 
@@ -59,13 +60,14 @@ class ACHReturnService:
             correctable_codes = ["R01", "R09", "R11", "R13", "R16"]
             is_correctable = return_code in correctable_codes
             
-            # Create return record
+            # Create return record using real ACHReturn columns
             ach_return = ACHReturn(
-                original_transaction_id=original_transaction_id,
+                transaction_id=original_transaction_id,
                 return_code=return_code,
                 return_reason=ACHReturnService.RETURN_CODES.get(return_code, "Unknown"),
                 return_date=return_date,
-                is_correctable=is_correctable
+                amount=abs(Decimal(str(transaction.amount or 0))).quantize(Decimal("0.01")),
+                status="received",
             )
             
             # Update transaction status
@@ -73,16 +75,17 @@ class ACHReturnService:
             
             # Reverse transaction if needed (for debits)
             if transaction.direction == "debit":
-                # Add funds back to account
                 account = db.query(Account).filter(
                     Account.id == transaction.account_id
                 ).first()
-                
                 if account:
-                    account.balance += transaction.amount
+                    cur_bal = Decimal(str(account.balance or 0))
+                    tx_amt = Decimal(str(transaction.amount or 0))
+                    account.balance = (cur_bal + tx_amt).quantize(Decimal("0.01"))
             
             db.add(ach_return)
             db.commit()
+            db.refresh(ach_return)
             
             return {
                 "success": True,
@@ -108,18 +111,23 @@ class ACHReturnService:
                 ACHReturn.id == return_id
             ).first()
             
-            if not ach_return or not ach_return.is_correctable:
+            correctable_codes = {"R01", "R09", "R11", "R13", "R16"}
+            if not ach_return or ach_return.return_code not in correctable_codes:
                 return {"success": False, "error": "Return not correctable"}
             
-            ach_return.correction_submitted = True
-            ach_return.correction_date = datetime.utcnow()
+            now = datetime.utcnow()
+            ach_return.status = "corrected"
+            if corrected_transaction_id is not None:
+                entry = db.query(ACHEntry).filter(ACHEntry.id == corrected_transaction_id).first()
+                if entry:
+                    ach_return.correction_entry_id = entry.id
             
             db.commit()
             
             return {
                 "success": True,
                 "return_id": return_id,
-                "correction_submitted_date": ach_return.correction_date.isoformat(),
+                "correction_submitted_date": now.isoformat(),
                 "status": "correction_pending"
             }
         except Exception as e:
@@ -137,15 +145,18 @@ class ACHReturnService:
             if not ach_return:
                 return {"success": False, "error": "Return not found"}
             
+            correctable_codes = {"R01", "R09", "R11", "R13", "R16"}
             return {
                 "success": True,
                 "return_id": return_id,
+                "transaction_id": ach_return.transaction_id,
                 "return_code": ach_return.return_code,
                 "reason": ach_return.return_reason,
-                "return_date": ach_return.return_date.isoformat(),
-                "is_correctable": ach_return.is_correctable,
-                "correction_submitted": ach_return.correction_submitted,
-                "correction_date": ach_return.correction_date.isoformat() if ach_return.correction_date else None
+                "amount": float(ach_return.amount or 0),
+                "return_date": ach_return.return_date.isoformat() if ach_return.return_date else None,
+                "is_correctable": ach_return.return_code in correctable_codes,
+                "correction_submitted": ach_return.status == "corrected",
+                "status": ach_return.status,
             }
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -171,21 +182,23 @@ class NSFService:
             if not account:
                 return {"success": False, "error": "Account not found"}
             
-            if account.balance < transaction_amount:
-                shortage = transaction_amount - account.balance
+            bal = Decimal(str(account.balance or 0))
+            req = Decimal(str(transaction_amount or 0))
+            if bal < req:
+                shortage = float((req - bal).quantize(Decimal("0.01")))
                 return {
                     "success": False,
                     "nsf_risk": True,
-                    "current_balance": account.balance,
-                    "transaction_amount": transaction_amount,
+                    "current_balance": float(bal),
+                    "transaction_amount": float(req),
                     "shortage_amount": shortage
                 }
             
             return {
                 "success": True,
                 "nsf_risk": False,
-                "current_balance": account.balance,
-                "available_balance": account.balance - transaction_amount
+                "current_balance": float(bal),
+                "available_balance": float((bal - req).quantize(Decimal("0.01")))
             }
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -207,34 +220,34 @@ class NSFService:
             if not transaction or not account:
                 return {"success": False, "error": "Transaction or account not found"}
             
-            # Calculate shortage
-            shortage = transaction.amount - account.balance if transaction.amount > account.balance else 0
+            cur_bal = Decimal(str(account.balance or 0))
+            tx_amt = Decimal(str(transaction.amount or 0))
+            fee_dec = Decimal(str(NSFService.NSF_FEE)).quantize(Decimal("0.01"))
+            shortage = (tx_amt - cur_bal).quantize(Decimal("0.01")) if tx_amt > cur_bal else Decimal("0.00")
             
-            # Create NSF record
+            # Create NSF record using real NSFManagement columns
             nsf = NSFManagement(
                 transaction_id=transaction_id,
                 account_id=account_id,
-                transaction_amount=transaction.amount,
-                account_balance=account.balance,
-                shortage_amount=shortage,
-                nsf_fee=NSFService.NSF_FEE
+                insufficient_amount=shortage,
+                nsf_fee=fee_dec,
+                status="charged",
+                notes=f"Transaction amount {tx_amt}",
             )
             
-            # Apply NSF fee
-            account.balance -= NSFService.NSF_FEE
-            
-            # Mark transaction as NSF
+            account.balance = (cur_bal - fee_dec).quantize(Decimal("0.01"))
             transaction.status = "nsf"
             
             db.add(nsf)
             db.commit()
+            db.refresh(nsf)
             
             return {
                 "success": True,
                 "nsf_id": nsf.id,
-                "nsf_fee": NSFService.NSF_FEE,
-                "new_balance": account.balance,
-                "shortage_amount": shortage
+                "nsf_fee": float(fee_dec),
+                "new_balance": float(account.balance),
+                "shortage_amount": float(shortage)
             }
         except Exception as e:
             db.rollback()
@@ -249,49 +262,46 @@ class NSFService:
         try:
             nsf = db.query(NSFManagement).filter(NSFManagement.id == nsf_id).first()
             
-            if not nsf or nsf.is_recovered:
+            if not nsf or nsf.status == "recovered":
                 return {"success": False, "error": "NSF not found or already recovered"}
             
             account = db.query(Account).filter(Account.id == nsf.account_id).first()
-            
             if not account:
                 return {"success": False, "error": "Account not found"}
             
-            # Check if sufficient funds now
-            if account.balance < nsf.shortage_amount:
+            cur_bal = Decimal(str(account.balance or 0))
+            needed = Decimal(str(nsf.insufficient_amount or 0)).quantize(Decimal("0.01"))
+            if cur_bal < needed:
                 return {
                     "success": False,
                     "recovery_status": "insufficient_funds",
-                    "current_balance": account.balance,
-                    "needed_amount": nsf.shortage_amount
+                    "current_balance": float(cur_bal),
+                    "needed_amount": float(needed)
                 }
             
-            # Debit original amount
-            account.balance -= nsf.shortage_amount
+            account.balance = (cur_bal - needed).quantize(Decimal("0.01"))
+            nsf.status = "recovered"
+            nsf.notes = f"{(nsf.notes or '').strip()} | Recovered {datetime.utcnow().isoformat()}".strip(" |")
             
-            nsf.is_recovered = True
-            nsf.recovered_date = datetime.utcnow()
-            
-            # Create recovery transaction
-            recovery_txn = Transaction(
-                user_id=account.owner_id,
-                account_id=account.id,
-                amount=nsf.shortage_amount,
-                transaction_type="nsf_recovery",
-                direction="debit",
-                status="completed",
-                description="NSF recovery debit"
-            )
-            
-            db.add(recovery_txn)
+            if needed > 0:
+                recovery_txn = Transaction(
+                    user_id=account.owner_id,
+                    account_id=account.id,
+                    amount=needed,
+                    transaction_type="nsf_recovery",
+                    direction="debit",
+                    status="completed",
+                    description="NSF recovery debit"
+                )
+                db.add(recovery_txn)
             db.commit()
             
             return {
                 "success": True,
                 "nsf_id": nsf_id,
                 "recovery_status": "recovered",
-                "amount_recovered": nsf.shortage_amount,
-                "new_balance": account.balance
+                "amount_recovered": float(needed),
+                "new_balance": float(account.balance)
             }
         except Exception as e:
             db.rollback()
@@ -315,17 +325,19 @@ class NSFService:
             if not account:
                 return {"success": False, "error": "Account not found"}
             
-            # Refund NSF fee
-            account.balance += nsf.nsf_fee
-            nsf.reversal_reason = reason
+            fee_dec = Decimal(str(nsf.nsf_fee or 0)).quantize(Decimal("0.01"))
+            cur_bal = Decimal(str(account.balance or 0))
+            account.balance = (cur_bal + fee_dec).quantize(Decimal("0.01"))
+            nsf.status = "reversed"
+            nsf.notes = f"Reversed: {reason}"
             
             db.commit()
             
             return {
                 "success": True,
                 "nsf_id": nsf_id,
-                "fee_reversed": nsf.nsf_fee,
-                "new_balance": account.balance
+                "fee_reversed": float(fee_dec),
+                "new_balance": float(account.balance)
             }
         except Exception as e:
             db.rollback()
@@ -354,20 +366,21 @@ class DisputeService:
             
             dispute = TransactionDispute(
                 transaction_id=transaction_id,
-                account_id=account_id,
-                dispute_amount=dispute_amount,
+                user_id=transaction.user_id,
+                dispute_amount=abs(Decimal(str(dispute_amount))).quantize(Decimal("0.01")),
                 dispute_reason=dispute_reason,
-                dispute_status="filed"
+                dispute_status="open",
             )
             
             db.add(dispute)
             db.commit()
+            db.refresh(dispute)
             
             return {
                 "success": True,
                 "dispute_id": dispute.id,
-                "dispute_status": "filed",
-                "dispute_date": dispute.dispute_date.isoformat()
+                "dispute_status": dispute.dispute_status,
+                "dispute_date": dispute.filed_date.isoformat() if dispute.filed_date else datetime.utcnow().isoformat()
             }
         except Exception as e:
             db.rollback()
@@ -388,15 +401,16 @@ class DisputeService:
             if not dispute:
                 return {"success": False, "error": "Dispute not found"}
             
-            dispute.evidence_provided = True
-            dispute.dispute_status = "under_investigation"
+            dispute.dispute_status = "investigating"
+            if evidence_description:
+                dispute.dispute_reason = f"{dispute.dispute_reason} | Evidence: {evidence_description}"[:500]
             
             db.commit()
             
             return {
                 "success": True,
                 "dispute_id": dispute_id,
-                "status": "under_investigation",
+                "status": "investigating",
                 "evidence_submitted": True
             }
         except Exception as e:
@@ -419,32 +433,30 @@ class DisputeService:
             if not dispute:
                 return {"success": False, "error": "Dispute not found"}
             
+            now = datetime.utcnow()
             dispute.dispute_status = "resolved"
-            dispute.winning_party = winning_party
-            dispute.resolution_date = datetime.utcnow()
-            dispute.resolution_notes = resolution_notes
+            dispute.resolved_date = now
+            if resolution_notes:
+                dispute.dispute_reason = f"{dispute.dispute_reason} | Resolution ({winning_party}): {resolution_notes}"[:500]
             
-            # If customer won, credit account
-            if winning_party == "customer":
-                account = db.query(Account).filter(
-                    Account.id == dispute.account_id
-                ).first()
-                
-                if account:
-                    account.balance += dispute.dispute_amount
-                    
-                    # Create credit transaction
-                    credit_txn = Transaction(
-                        user_id=account.owner_id,
-                        account_id=account.id,
-                        amount=dispute.dispute_amount,
-                        transaction_type="dispute_credit",
-                        direction="credit",
-                        status="completed",
-                        description="Chargeback credit - dispute won"
-                    )
-                    
-                    db.add(credit_txn)
+            # If customer won, credit account via linked transaction
+            if winning_party in ("customer", "favor_customer"):
+                orig_tx = db.query(Transaction).filter(Transaction.id == dispute.transaction_id).first()
+                if orig_tx and orig_tx.account_id:
+                    account = db.query(Account).filter(Account.id == orig_tx.account_id).first()
+                    if account:
+                        amt_dec = Decimal(str(dispute.dispute_amount or 0)).quantize(Decimal("0.01"))
+                        account.balance = (Decimal(str(account.balance or 0)) + amt_dec).quantize(Decimal("0.01"))
+                        credit_txn = Transaction(
+                            user_id=account.owner_id,
+                            account_id=account.id,
+                            amount=amt_dec,
+                            transaction_type="dispute_credit",
+                            direction="credit",
+                            status="completed",
+                            description="Chargeback credit - dispute won"
+                        )
+                        db.add(credit_txn)
             
             db.commit()
             
@@ -453,7 +465,7 @@ class DisputeService:
                 "dispute_id": dispute_id,
                 "status": "resolved",
                 "winning_party": winning_party,
-                "resolution_date": dispute.resolution_date.isoformat()
+                "resolution_date": now.isoformat()
             }
         except Exception as e:
             db.rollback()
@@ -519,13 +531,14 @@ class ExceptionHandlingService:
             exception = PaymentException(
                 transaction_id=transaction_id,
                 exception_type=exception_type,
-                severity=severity,
-                status="open",
-                description=f"{exception_type} detected on transaction"
+                exception_code=f"EXC-{(severity or 'HIGH').upper()}",
+                status="escalated",
+                message=f"{exception_type} detected on transaction ({severity})",
             )
             
             db.add(exception)
             db.commit()
+            db.refresh(exception)
             
             return {
                 "success": True,
@@ -552,9 +565,10 @@ class ExceptionHandlingService:
             if not exception:
                 return {"success": False, "error": "Exception not found"}
             
+            now = datetime.utcnow()
             exception.status = "resolved"
-            exception.resolved_at = datetime.utcnow()
-            exception.resolution_notes = resolution_notes
+            exception.resolved_at = now
+            exception.message = resolution_notes
             
             db.commit()
             
@@ -562,7 +576,7 @@ class ExceptionHandlingService:
                 "success": True,
                 "exception_id": exception_id,
                 "status": "resolved",
-                "resolved_at": exception.resolved_at.isoformat()
+                "resolved_at": now.isoformat()
             }
         except Exception as e:
             db.rollback()

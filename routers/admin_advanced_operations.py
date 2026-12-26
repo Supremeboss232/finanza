@@ -97,6 +97,8 @@ async def setup_mfa(
             "message": "Scan QR code with authenticator app, then verify with 6-digit code"
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error setting up MFA: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -232,6 +234,8 @@ async def initiate_mfa_setup(
             "backup_codes": backup_codes,
             "message": "Scan QR code with authenticator app, then verify with 6-digit code"
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error setting up MFA: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -677,6 +681,10 @@ async def batch_update_kyc_status(
         
         return result
         
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Error updating KYC status: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1354,16 +1362,19 @@ async def create_scheduled_adjustment(
 ):
     """Create a scheduled balance adjustment"""
     try:
+        from decimal import Decimal
+        sched_dt = datetime.fromisoformat(scheduled_for.replace("Z", "+00:00")) if isinstance(scheduled_for, str) else scheduled_for
+        rec_end_dt = datetime.fromisoformat(recurrence_end.replace("Z", "+00:00")) if isinstance(recurrence_end, str) and recurrence_end else recurrence_end
         service = get_scheduled_adjustments_service()
         result = await service.create_scheduled_adjustment(
             db_session,
             user_id,
-            amount,
+            Decimal(str(amount)),
             reason,
-            scheduled_for,
+            sched_dt,
             recurrence,
-            recurrence_end,
-            created_by_admin_id=current_admin.id
+            rec_end_dt,
+            admin_id=current_admin.id,
         )
         
         # Log action
@@ -1377,6 +1388,10 @@ async def create_scheduled_adjustment(
         await db_session.commit()
         
         return result
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Error creating scheduled adjustment: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1407,7 +1422,7 @@ async def list_scheduled_adjustments(
 
 @router.delete("/scheduled-adjustments/{adjustment_id}")
 async def cancel_scheduled_adjustment(
-    adjustment_id: int,
+    adjustment_id: str,
     reason: str = "",
     db_session: SessionDep = None,
     current_admin: PydanticUser = Depends(require_permission("ledger:adjust"))
@@ -1419,7 +1434,6 @@ async def cancel_scheduled_adjustment(
             db_session,
             adjustment_id,
             reason,
-            cancelled_by_admin_id=current_admin.id
         )
         
         # Log action

@@ -6,7 +6,7 @@ sanctions screening, and data residency differ by customer country and region.
 """
 
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import re
 from typing import Any, Dict, FrozenSet, Optional, Tuple
@@ -293,7 +293,7 @@ def screen_counterparty_sanctions(recipient_name: Optional[str], destination_cou
 async def _get_24h_outbound_total(db: Any, user_id: int) -> Decimal:
     from models import Transaction
 
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     stmt = select(func.coalesce(func.sum(func.abs(Transaction.amount)), 0)).where(
         Transaction.user_id == user_id,
         Transaction.direction == "debit",
@@ -331,10 +331,12 @@ async def enforce_jurisdiction_policy(
         if reg is not None and not getattr(reg, "is_active", True) and not is_admin_override:
             raise HTTPException(status_code=403, detail=f"Services are currently suspended for region {profile.region_code}")
         if reg is not None:
-            comp_stmt = select(RegionCompliance).where(RegionCompliance.region_id == reg.id).limit(1)
+            comp_stmt = select(RegionCompliance).where(
+                (RegionCompliance.region_name == reg.name) | (RegionCompliance.country_code == profile.country_code)
+            ).limit(1)
             comp = (await db.execute(comp_stmt)).scalar_one_or_none() if isinstance(db, AsyncSession) else db.execute(comp_stmt).scalar_one_or_none()
-            if comp and getattr(comp, "aml_threshold", None) and not allow_compliance_queue:
-                db_cap = Decimal(str(comp.aml_threshold))
+            if comp and getattr(comp, "transaction_limit", None) and not allow_compliance_queue:
+                db_cap = Decimal(str(comp.transaction_limit))
                 if db_cap > 0 and amount_usd > db_cap and not is_admin_override:
                     raise HTTPException(
                         status_code=400,
@@ -349,9 +351,15 @@ async def enforce_jurisdiction_policy(
         raise HTTPException(status_code=403, detail=profile.block_reason or "Jurisdiction blocked")
 
     rail_norm = rail.strip().lower()
-    # Map international_wire / external wire variants onto 'wire'
+    # Map payment rail variants onto canonical jurisdiction rail keys
     if "wire" in rail_norm:
         rail_check = "wire"
+    elif rail_norm.startswith("scheduled") or "standing_order" in rail_norm or rail_norm == "domestic":
+        rail_check = "domestic_transfer"
+    elif rail_norm in ("fx_transfer", "currency_exchange", "cross_currency", "fx_currency_exchange"):
+        rail_check = "fx"
+    elif rail_norm in ("p2p_transfer", "peer_to_peer"):
+        rail_check = "p2p"
     else:
         rail_check = rail_norm
 

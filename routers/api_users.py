@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 import hashlib
 import math
 from typing import List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, desc, func
 
@@ -541,7 +541,7 @@ async def _record_ledger_entry(
         description=description,
         reference_number=reference_number,
         status="posted",
-        posted_at=datetime.utcnow(),
+        posted_at=datetime.now(timezone.utc),
     )
     db_session.add(entry)
     return entry
@@ -1538,6 +1538,7 @@ async def add_saved_recipient(
     recipient_data: dict,
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
+    commit: bool = True,
 ):
     """Save a transfer recipient for quick reuse."""
     result = await db_session.execute(
@@ -1566,7 +1567,10 @@ async def add_saved_recipient(
     recipients.append(new_rec)
     prefs["saved_recipients"] = recipients
     settings_row.preferences = json.dumps(prefs)
-    await db_session.commit()
+    if commit:
+        await db_session.commit()
+    else:
+        await db_session.flush()
     return {"success": True, "recipient": new_rec}
 
 
@@ -1928,6 +1932,7 @@ async def execute_user_transfer(
             },
             db_session,
             current_user,
+            commit=False,
         )
 
     # Push in-app notifications to sender and internal Finanza recipient

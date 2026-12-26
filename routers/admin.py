@@ -497,9 +497,69 @@ async def delete_user_admin(
         # Clean up dependent records safely so foreign keys do not block deletion
         acc_res = await db_session.execute(select(DBAccount.id).where(DBAccount.owner_id == user_id))
         acc_ids = [r[0] for r in acc_res.fetchall()]
+        from models import (
+            ScheduledAdjustment,
+            FundTransfer as DBFundTransfer,
+            TransactionDispute as DBTransactionDispute,
+            NSFManagement as DBNSFManagement,
+            ACHReturn as DBACHReturn,
+            PaymentException as DBPaymentException,
+            Payee as DBPayee,
+            MultiCurrencyAccount as DBMultiCurrencyAccount,
+            CurrencySubAccount as DBCurrencySubAccount,
+            CurrencyTransfer as DBCurrencyTransfer,
+            WireTransfer as DBWireTransfer,
+            ACHEntry as DBACHEntry,
+            BillPayment as DBBillPayment,
+        )
+        from models_priority_3 import ScheduledTransfer
+        tx_res = await db_session.execute(
+            select(DBTransaction.id).where(
+                or_(DBTransaction.user_id == user_id, DBTransaction.recipient_user_id == user_id)
+            )
+        )
+        tx_ids = [r[0] for r in tx_res.fetchall()]
+        if tx_ids:
+            await db_session.execute(delete(DBACHReturn).where(DBACHReturn.transaction_id.in_(tx_ids)))
+            await db_session.execute(delete(DBACHEntry).where(DBACHEntry.transaction_id.in_(tx_ids)))
+            await db_session.execute(delete(DBWireTransfer).where(DBWireTransfer.transaction_id.in_(tx_ids)))
+            await db_session.execute(delete(DBPaymentException).where(DBPaymentException.transaction_id.in_(tx_ids)))
+            await db_session.execute(delete(DBTransactionDispute).where(DBTransactionDispute.transaction_id.in_(tx_ids)))
+            await db_session.execute(delete(DBNSFManagement).where(DBNSFManagement.transaction_id.in_(tx_ids)))
         if acc_ids:
             await db_session.execute(delete(AccountHold).where(AccountHold.account_id.in_(acc_ids)))
+            await db_session.execute(delete(DBNSFManagement).where(DBNSFManagement.account_id.in_(acc_ids)))
+            await db_session.execute(delete(DBBillPayment).where(DBBillPayment.account_id.in_(acc_ids)))
+            await db_session.execute(delete(DBPayee).where(DBPayee.account_id.in_(acc_ids)))
+            await db_session.execute(delete(DBCurrencySubAccount).where(DBCurrencySubAccount.account_id.in_(acc_ids)))
+            await db_session.execute(delete(DBMultiCurrencyAccount).where(DBMultiCurrencyAccount.account_id.in_(acc_ids)))
+            await db_session.execute(
+                delete(DBCurrencyTransfer).where(
+                    or_(
+                        DBCurrencyTransfer.from_account_id.in_(acc_ids),
+                        DBCurrencyTransfer.to_account_id.in_(acc_ids),
+                    )
+                )
+            )
+            await db_session.execute(
+                delete(ScheduledTransfer).where(
+                    or_(
+                        ScheduledTransfer.from_account_id.in_(acc_ids),
+                        ScheduledTransfer.to_account_id.in_(acc_ids),
+                    )
+                )
+            )
 
+        await db_session.execute(
+            delete(DBFundTransfer).where(
+                or_(DBFundTransfer.from_user_id == user_id, DBFundTransfer.to_user_id == user_id)
+            )
+        )
+        await db_session.execute(
+            delete(ScheduledAdjustment).where(
+                or_(ScheduledAdjustment.user_id == user_id, ScheduledAdjustment.created_by == user_id)
+            )
+        )
         await db_session.execute(
             delete(DBLedger).where(
                 or_(
@@ -510,11 +570,15 @@ async def delete_user_admin(
             )
         )
         await db_session.execute(
+            delete(DBTransactionDispute).where(DBTransactionDispute.user_id == user_id)
+        )
+        await db_session.execute(
             delete(DBTransaction).where(
                 or_(DBTransaction.user_id == user_id, DBTransaction.recipient_user_id == user_id)
             )
         )
         for model_cls in (
+            ScheduledTransfer,
             DBCard, DBDeposit, DBLoan, DBInvestment, DBKYCInfo, DBKYCSubmission,
             DBUserSettings, CreditScore, DBDeviceFingerprint, DBNotification,
             DBSupportTicket, DBTokenBlacklist, DBSanctionsCheck, DBMobileDeposit,
@@ -1715,62 +1779,79 @@ async def admin_fund_user(
     db_session: SessionDep,
     current_admin: DBUser = Depends(require_permission("balance:adjust")),
 ):
-    """Fund a user's active account (admin operation)."""
+    """Fund a user's target or primary active account (admin operation)."""
     import secrets as _secrets
+    from decimal import Decimal
     db_user = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user = db_user.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    amount = payload.amount
+    amount = float(payload.amount)
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be positive")
+    amt_dec = Decimal(str(round(amount, 2)))
 
-    db_account = await db_session.execute(
-        select(DBAccount)
-        .filter(DBAccount.owner_id == user_id, DBAccount.status != "closed")
-        .order_by(DBAccount.is_admin_account.asc(), DBAccount.id.asc())
-    )
-    account = db_account.scalars().first()
+    account = None
+    if getattr(payload, "account_id", None):
+        acc_res = await db_session.execute(
+            select(DBAccount).filter(DBAccount.id == payload.account_id, DBAccount.owner_id == user_id, DBAccount.status != "closed")
+        )
+        account = acc_res.scalar_one_or_none()
+    if not account and getattr(payload, "account_type", None):
+        acc_res = await db_session.execute(
+            select(DBAccount)
+            .filter(DBAccount.owner_id == user_id, DBAccount.account_type == payload.account_type.strip().lower(), DBAccount.status != "closed")
+            .order_by(DBAccount.id.asc())
+        )
+        account = acc_res.scalars().first()
+    if not account:
+        db_account = await db_session.execute(
+            select(DBAccount)
+            .filter(DBAccount.owner_id == user_id, DBAccount.status != "closed")
+            .order_by(DBAccount.is_admin_account.asc(), DBAccount.id.asc())
+        )
+        account = db_account.scalars().first()
     
     if not account:
-        # Create account if it doesn't exist
         account = DBAccount(
             owner_id=user_id,
             account_number=user.account_number or f"ACC_{user_id}_{int(__import__('time').time())}",
-            balance=0.0,
+            account_type=(getattr(payload, "account_type", None) or "checking").strip().lower(),
+            balance=Decimal("0.00"),
             currency=payload.currency,
             status="active"
         )
         db_session.add(account)
         await db_session.flush()
     
-    account.balance = round(float(account.balance or 0) + float(amount), 2)
+    account.balance = (Decimal(str(account.balance or 0)) + amt_dec).quantize(Decimal("0.01"))
     db_session.add(account)
 
+    desc_text = payload.description or payload.notes or "Admin fund"
     ref_no = payload.reference_number or f"ADMIN_FUND_{user_id}_{_secrets.token_hex(4).upper()}"
     txn = DBTransaction(
         user_id=user_id,
         account_id=account.id,
         transaction_type="deposit",
-        amount=amount,
+        direction="credit",
+        amount=amt_dec,
         status="completed",
-        description=payload.description or "Admin fund",
+        description=desc_text,
         reference_number=ref_no
     )
     db_session.add(txn)
     await db_session.flush()
 
     from models import Ledger as DBLedger
-    from decimal import Decimal
     db_session.add(DBLedger(
         user_id=user_id,
         entry_type="credit",
-        amount=Decimal(str(round(float(amount), 2))),
+        amount=amt_dec,
         transaction_id=txn.id,
-        source_user_id=1,
+        source_user_id=current_admin.id,
         destination_user_id=user_id,
-        description=payload.description or "Admin fund",
+        description=desc_text,
         reference_number=ref_no,
         status="posted"
     ))
@@ -1798,53 +1879,64 @@ async def admin_adjust_balance(
     db_session: SessionDep,
     current_admin: DBUser = Depends(require_permission("balance:adjust")),
 ):
-    """Adjust a user's active account balance (credit or debit)."""
+    """Adjust a user's target or primary active account balance (credit or debit)."""
     import secrets as _secrets
+    from decimal import Decimal
     db_user = await db_session.execute(select(DBUser).filter(DBUser.id == user_id))
     user = db_user.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    amount = payload.amount
+    amount = float(payload.amount)
     adj_type = payload.operation_type
     reason = payload.description or "Balance adjustment"
 
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be positive")
+    amt_dec = Decimal(str(round(amount, 2)))
 
-    db_account = await db_session.execute(
-        select(DBAccount)
-        .filter(DBAccount.owner_id == user_id, DBAccount.status != "closed")
-        .order_by(DBAccount.is_admin_account.asc(), DBAccount.id.asc())
-    )
-    account = db_account.scalars().first()
+    account = None
+    if getattr(payload, "account_id", None):
+        acc_res = await db_session.execute(
+            select(DBAccount).filter(DBAccount.id == payload.account_id, DBAccount.owner_id == user_id, DBAccount.status != "closed")
+        )
+        account = acc_res.scalar_one_or_none()
+    if not account and getattr(payload, "account_type", None):
+        acc_res = await db_session.execute(
+            select(DBAccount)
+            .filter(DBAccount.owner_id == user_id, DBAccount.account_type == payload.account_type.strip().lower(), DBAccount.status != "closed")
+            .order_by(DBAccount.id.asc())
+        )
+        account = acc_res.scalars().first()
+    if not account:
+        db_account = await db_session.execute(
+            select(DBAccount)
+            .filter(DBAccount.owner_id == user_id, DBAccount.status != "closed")
+            .order_by(DBAccount.is_admin_account.asc(), DBAccount.id.asc())
+        )
+        account = db_account.scalars().first()
     
     if not account:
-        # Create account if it doesn't exist
         account = DBAccount(
             owner_id=user_id,
             account_number=user.account_number or f"ACC_{user_id}_{int(__import__('time').time())}",
-            balance=0.0,
+            account_type=(getattr(payload, "account_type", None) or "checking").strip().lower(),
+            balance=Decimal("0.00"),
             currency=payload.currency,
             status="active"
         )
         db_session.add(account)
         await db_session.flush()
     
-    # ISSUE #4 FIX: Do NOT manually update account.balance
-    # Balance is now calculated from ledger (source of truth)
-    # Removed: account.balance = (account.balance or 0) + amount
-    # Removed: account.balance = current_balance - amount
-    
+    current_dec = Decimal(str(account.balance or 0)).quantize(Decimal("0.01"))
     if adj_type == "credit":
         txn_type = "deposit"
-        account.balance = round(float(account.balance or 0) + float(amount), 2)
+        account.balance = (current_dec + amt_dec).quantize(Decimal("0.01"))
     else:
-        current_balance = float(account.balance or 0)
-        if current_balance < float(amount):
+        if current_dec < amt_dec:
             raise HTTPException(status_code=400, detail="Insufficient balance for debit")
         txn_type = "withdrawal"
-        account.balance = round(current_balance - float(amount), 2)
+        account.balance = (current_dec - amt_dec).quantize(Decimal("0.01"))
     db_session.add(account)
 
     ref_no = f"ADMIN_ADJ_{user_id}_{_secrets.token_hex(4).upper()}"
@@ -1852,7 +1944,8 @@ async def admin_adjust_balance(
         user_id=user_id,
         account_id=account.id,
         transaction_type=txn_type,
-        amount=amount,
+        direction="credit" if adj_type == "credit" else "debit",
+        amount=amt_dec,
         status="completed",
         description=f"Admin {reason}",
         reference_number=ref_no
@@ -1861,14 +1954,13 @@ async def admin_adjust_balance(
     await db_session.flush()
 
     from models import Ledger as DBLedger
-    from decimal import Decimal
     db_session.add(DBLedger(
         user_id=user_id,
         entry_type="credit" if adj_type == "credit" else "debit",
-        amount=Decimal(str(round(float(amount), 2))),
+        amount=amt_dec,
         transaction_id=txn.id,
-        source_user_id=1 if adj_type == "credit" else user_id,
-        destination_user_id=user_id if adj_type == "credit" else 1,
+        source_user_id=current_admin.id if adj_type == "credit" else user_id,
+        destination_user_id=user_id if adj_type == "credit" else current_admin.id,
         description=f"Admin {reason}",
         reference_number=ref_no,
         status="posted"

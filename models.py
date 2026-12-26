@@ -575,6 +575,12 @@ class Region(Base):
 class FundSource(Base):
     __tablename__ = "fund_sources"
     id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=True, unique=True, index=True)
+    type = Column(String, default="treasury", nullable=True)
+    balance = Column(Numeric(15, 2), default=0.0, nullable=True)
+    description = Column(String, nullable=True)
+    is_active = Column(Boolean, default=True, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=True)
 
 class AccountTier(Base):
     __tablename__ = "account_tiers"

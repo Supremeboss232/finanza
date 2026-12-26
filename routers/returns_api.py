@@ -39,10 +39,11 @@ class NSFRecoveryRequest(BaseModel):
 
 class DisputeRequest(BaseModel):
     transaction_id: int
+    account_id: Optional[int] = None
     dispute_type: str  # unauthorized, duplicate, amount_mismatch, chargeback
     description: str
     amount: float
-    filed_by: int
+    filed_by: Optional[int] = None
 
 class DisputeEvidenceRequest(BaseModel):
     dispute_id: int
@@ -81,14 +82,12 @@ async def process_ach_return(
     try:
         result = await ACHReturnService.process_return(
             db=db,
-            transaction_id=request.transaction_id,
+            original_transaction_id=request.transaction_id,
             return_code=request.return_code,
-            return_reason=request.return_reason,
-            original_amount=request.original_amount,
-            return_date=request.return_date
+            return_date=request.return_date,
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="ach_return_processed",
@@ -101,6 +100,8 @@ async def process_ach_return(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -133,10 +134,9 @@ async def submit_ach_correction(
             db=db,
             return_id=request.return_id,
             corrected_transaction_id=request.corrected_transaction_id,
-            submitted_by=request.submitted_by
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="ach_correction_submitted",
@@ -147,6 +147,8 @@ async def submit_ach_correction(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -169,6 +171,7 @@ async def list_ach_returns(
             ACHReturn.created_at >= cutoff_date
         ).order_by(ACHReturn.created_at.desc()).limit(limit).all()
         
+        correctable_codes = {"R01", "R09", "R11", "R13", "R16"}
         return {
             "success": True,
             "return_count": len(returns),
@@ -178,11 +181,11 @@ async def list_ach_returns(
                     "transaction_id": r.transaction_id,
                     "return_code": r.return_code,
                     "return_reason": r.return_reason,
-                    "amount": r.original_amount,
+                    "amount": float(r.amount or 0),
                     "return_date": r.return_date.isoformat() if r.return_date else None,
-                    "correctable": r.is_correctable,
-                    "status": r.return_status,
-                    "created_at": r.created_at.isoformat()
+                    "correctable": r.return_code in correctable_codes,
+                    "status": r.status,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
                 }
                 for r in returns
             ]
@@ -207,20 +210,18 @@ async def apply_nsf_fee(
         balance_result = await NSFService.check_available_balance(
             db=db,
             account_id=request.account_id,
-            required_amount=request.transaction_amount
+            transaction_amount=request.transaction_amount,
         )
         
-        if not balance_result["has_sufficient_balance"]:
+        if not balance_result.get("has_sufficient_balance", True):
             # Apply NSF fee
             result = await NSFService.apply_nsf_fee(
                 db=db,
-                account_id=request.account_id,
                 transaction_id=request.transaction_id,
-                transaction_amount=request.transaction_amount,
-                nsf_fee=35.00
+                account_id=request.account_id,
             )
             
-            if result["success"]:
+            if result.get("success"):
                 await AuditService.log_transaction_action(
                     db=db,
                     action="nsf_fee_applied",
@@ -237,8 +238,10 @@ async def apply_nsf_fee(
         return {
             "success": True,
             "has_nsf": False,
-            "available_balance": balance_result["available_balance"]
+            "available_balance": balance_result.get("available_balance", 0.0)
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -252,14 +255,12 @@ async def attempt_nsf_recovery(
     Attempt to recover NSF transaction (2-day grace period)
     """
     try:
-        retry_account = request.retry_account  # Can retry from different account
         result = await NSFService.attempt_recovery(
             db=db,
             nsf_id=request.nsf_id,
-            retry_account_id=retry_account
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="nsf_recovery_attempted",
@@ -270,6 +271,8 @@ async def attempt_nsf_recovery(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -292,19 +295,20 @@ async def get_nsf_status(
         if not nsf:
             return {"success": False, "error": "NSF event not found"}
         
+        fee_val = float(nsf.nsf_fee or 0)
+        shortage_val = float(nsf.insufficient_amount or 0)
         return {
             "success": True,
             "nsf_id": nsf_id,
             "account_id": nsf.account_id,
             "transaction_id": nsf.transaction_id,
-            "transaction_amount": nsf.transaction_amount,
-            "nsf_fee": nsf.nsf_fee,
-            "total_charged": nsf.nsf_fee + nsf.transaction_amount,
-            "fee_applied_date": nsf.fee_applied_date.isoformat(),
-            "recovery_status": nsf.recovery_status,
-            "recovery_due_date": nsf.recovery_due_date.isoformat() if nsf.recovery_due_date else None,
-            "fee_waived": nsf.fee_waived,
-            "waived_at": nsf.waived_at.isoformat() if nsf.waived_at else None
+            "insufficient_amount": shortage_val,
+            "nsf_fee": fee_val,
+            "total_charged": fee_val + shortage_val,
+            "fee_applied_date": nsf.fee_applied_date.isoformat() if nsf.fee_applied_date else None,
+            "status": nsf.status,
+            "notes": nsf.notes,
+            "fee_waived": nsf.status in ("waived", "reversed"),
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -323,10 +327,10 @@ async def reverse_nsf_fee(
         result = await NSFService.reverse_nsf_fee(
             db=db,
             nsf_id=nsf_id,
-            waive_reason=reason
+            reason=reason,
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="nsf_fee_reversed",
@@ -338,6 +342,8 @@ async def reverse_nsf_fee(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -362,7 +368,7 @@ async def get_nsf_history(
             NSFManagement.fee_applied_date >= cutoff_date
         ).order_by(NSFManagement.fee_applied_date.desc()).limit(limit).all()
         
-        total_fees = sum(e.nsf_fee for e in events if not e.fee_waived)
+        total_fees = sum(float(e.nsf_fee or 0) for e in events if e.status not in ("waived", "reversed"))
         
         return {
             "success": True,
@@ -372,11 +378,11 @@ async def get_nsf_history(
             "nsf_events": [
                 {
                     "nsf_id": e.id,
-                    "fee_applied_date": e.fee_applied_date.isoformat(),
-                    "transaction_amount": e.transaction_amount,
-                    "fee": e.nsf_fee,
-                    "recovery_status": e.recovery_status,
-                    "waived": e.fee_waived
+                    "fee_applied_date": e.fee_applied_date.isoformat() if e.fee_applied_date else None,
+                    "insufficient_amount": float(e.insufficient_amount or 0),
+                    "fee": float(e.nsf_fee or 0),
+                    "status": e.status,
+                    "waived": e.status in ("waived", "reversed"),
                 }
                 for e in events
             ]
@@ -396,16 +402,20 @@ async def file_dispute(
     File a transaction dispute (unauthorized, duplicate, amount mismatch, chargeback)
     """
     try:
+        acct_id = request.account_id
+        if acct_id is None:
+            from models import Transaction
+            tx = db.query(Transaction).filter(Transaction.id == request.transaction_id).first()
+            acct_id = tx.account_id if tx and tx.account_id else 1
         result = await DisputeService.file_dispute(
             db=db,
             transaction_id=request.transaction_id,
-            dispute_type=request.dispute_type,
-            description=request.description,
-            amount=request.amount,
-            filed_by=request.filed_by
+            account_id=acct_id,
+            dispute_amount=request.amount,
+            dispute_reason=f"{request.dispute_type}: {request.description}",
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="dispute_filed",
@@ -417,6 +427,8 @@ async def file_dispute(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -443,13 +455,12 @@ async def get_dispute_status(
             "success": True,
             "dispute_id": dispute_id,
             "transaction_id": dispute.transaction_id,
-            "dispute_type": dispute.dispute_type,
-            "amount": dispute.dispute_amount,
-            "filed_date": dispute.filed_date.isoformat(),
+            "user_id": dispute.user_id,
+            "dispute_reason": dispute.dispute_reason,
+            "amount": float(dispute.dispute_amount or 0),
+            "filed_date": dispute.filed_date.isoformat() if dispute.filed_date else None,
             "status": dispute.dispute_status,
-            "resolution": dispute.resolution,
             "resolved_date": dispute.resolved_date.isoformat() if dispute.resolved_date else None,
-            "customer_refunded": dispute.customer_refunded
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -465,15 +476,14 @@ async def submit_dispute_evidence(
     Submit evidence for dispute resolution
     """
     try:
+        desc = f"[{request.evidence_type}] {request.description}" + (f" (Ref: {request.reference_number})" if request.reference_number else "")
         result = await DisputeService.submit_evidence(
             db=db,
             dispute_id=dispute_id,
-            evidence_type=request.evidence_type,
-            description=request.description,
-            reference_number=request.reference_number
+            evidence_description=desc,
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="dispute_evidence_submitted",
@@ -484,6 +494,8 @@ async def submit_dispute_evidence(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -492,19 +504,22 @@ async def submit_dispute_evidence(
 async def resolve_dispute(
     dispute_id: int,
     resolution: str = Query(...),
+    resolution_notes: str = Query(default="Resolved by admin"),
     db: Session = Depends(get_db)
 ) -> dict:
     """
     Resolve dispute (approve, deny, chargeback_accepted, chargeback_denied)
     """
     try:
+        winning_party = "customer" if resolution in ("approve", "customer", "chargeback_accepted") else "merchant"
         result = await DisputeService.resolve_dispute(
             db=db,
             dispute_id=dispute_id,
-            resolution=resolution
+            winning_party=winning_party,
+            resolution_notes=resolution_notes,
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="dispute_resolved",
@@ -516,6 +531,8 @@ async def resolve_dispute(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -534,12 +551,9 @@ async def detect_exception(
         result = await ExceptionHandlingService.detect_exception(
             db=db,
             transaction_id=request.transaction_id,
-            exception_type=request.exception_type,
-            severity=request.severity,
-            description=request.description
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="exception_detected",
@@ -551,6 +565,8 @@ async def detect_exception(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -578,10 +594,10 @@ async def get_exception_status(
             "exception_id": exception_id,
             "transaction_id": exception.transaction_id,
             "exception_type": exception.exception_type,
-            "severity": exception.severity,
-            "detected_at": exception.detected_at.isoformat(),
+            "exception_code": exception.exception_code,
+            "message": exception.message,
+            "created_at": exception.created_at.isoformat() if exception.created_at else None,
             "status": exception.status,
-            "resolution": exception.resolution,
             "resolved_at": exception.resolved_at.isoformat() if exception.resolved_at else None
         }
     except Exception as e:
@@ -600,11 +616,12 @@ async def escalate_exception(
     try:
         result = await ExceptionHandlingService.escalate_exception(
             db=db,
-            exception_id=exception_id,
-            escalation_reason=reason
+            transaction_id=exception_id,
+            exception_type="manual_review",
+            severity="high",
         )
         
-        if result["success"]:
+        if result.get("success"):
             await AuditService.log_transaction_action(
                 db=db,
                 action="exception_escalated",
@@ -615,6 +632,8 @@ async def escalate_exception(
             )
         
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

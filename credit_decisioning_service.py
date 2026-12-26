@@ -99,14 +99,14 @@ class CreditDecisionService:
                 Loan.status.in_(["approved", "active"])
             ).all()
             
-            total_monthly_debt = 0
+            total_monthly_debt = 0.0
             for loan in existing_loans:
-                total_monthly_debt += loan.monthly_payment or 0
+                total_monthly_debt += float(loan.monthly_payment or 0)
             
             # Calculate new loan monthly payment
             monthly_rate = 0.05 / 12  # Example 5% annual
             num_payments = term_months
-            new_monthly_payment = new_loan_amount * (
+            new_monthly_payment = float(new_loan_amount) * (
                 monthly_rate * (1 + monthly_rate) ** num_payments
             ) / ((1 + monthly_rate) ** num_payments - 1)
             
@@ -114,9 +114,10 @@ class CreditDecisionService:
             
             # Pull verified income from user profile if available
             user = db.query(User).filter(User.id == user_id).first()
-            gross_monthly_income = (
+            gross_monthly_income = float(
                 getattr(user, 'verified_monthly_income', None)
                 or getattr(user, 'monthly_income', None)
+                or 0
             )
             if not gross_monthly_income:
                 from fastapi import HTTPException
@@ -206,19 +207,19 @@ class CreditDecisionService:
             Delinquency.loan_id.in_(
                 db.query(Loan.id).filter(Loan.user_id == user_id)
             ),
-            Delinquency.days_past_due > 0
+            Delinquency.days_overdue > 0
         ).first()
         
-        if delinquency and delinquency.days_past_due > 90:
+        if delinquency and (delinquency.days_overdue or 0) > 90:
             return {
                 "decision": "deny",
-                "reason": f"Existing delinquency: {delinquency.days_past_due} days past due",
+                "reason": f"Existing delinquency: {delinquency.days_overdue} days overdue",
                 "manual_review": False
             }
-        elif delinquency and delinquency.days_past_due > 30:
+        elif delinquency and (delinquency.days_overdue or 0) > 30:
             return {
                 "decision": "manual_review",
-                "reason": f"Existing delinquency: {delinquency.days_past_due} days past due",
+                "reason": f"Existing delinquency: {delinquency.days_overdue} days overdue",
                 "manual_review": True
             }
         
@@ -274,25 +275,21 @@ class CreditBureauService:
         """
         try:
             # Check if recent score exists in database
+            cutoff_dt = datetime.utcnow() - timedelta(days=CreditBureauService.BUREAU_REFRESH_DAYS)
             recent_score = db.query(CreditScore).filter(
                 CreditScore.user_id == user_id,
-                CreditScore.expires_date > datetime.utcnow().date()
-            ).order_by(CreditScore.pulled_date.desc()).first()
+                CreditScore.score_date >= cutoff_dt,
+            ).order_by(CreditScore.score_date.desc()).first()
             
             if recent_score:
                 return recent_score.score
             
-            # Calculate credit score from transaction history and account data
-            # TODO: In production, call actual bureau APIs (Equifax, Experian, TransUnion)
             calculated_score = await CreditBureauService.calculate_credit_score(db, user_id)
             
-            # Store score in database
+            # Store score in database using actual CreditScore columns
             credit_score = CreditScore(
                 user_id=user_id,
-                bureau="calculated",
-                score=calculated_score,
-                pulled_date=datetime.utcnow().date(),
-                expires_date=datetime.utcnow().date() + timedelta(days=CreditBureauService.BUREAU_REFRESH_DAYS)
+                score=int(calculated_score),
             )
             db.add(credit_score)
             db.commit()
@@ -324,10 +321,10 @@ class CreditBureauService:
             score += 20
         delinquencies = db.query(Delinquency).join(Loan, Delinquency.loan_id == Loan.id).filter(
             Loan.user_id == user_id,
-            Delinquency.days_past_due > 0,
+            Delinquency.days_overdue > 0,
         ).all()
         for d in delinquencies:
-            score -= min(120, int(d.days_past_due or 0))
+            score -= min(120, int(d.days_overdue or 0))
         return max(300, min(850, score))
 
 

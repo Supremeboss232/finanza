@@ -400,9 +400,10 @@ class AdminDashboardMetrics(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class FundUserRequest(BaseModel):
-    email: str
+    email: Optional[str] = None
     amount: float
     currency: str = "USD"
+    account_id: Optional[int] = None
     account_type: Optional[str] = None
     fund_source: str = "admin"
     notes: Optional[str] = None
@@ -418,6 +419,8 @@ class FundUserResponse(BaseModel):
 class AdjustBalanceRequest(BaseModel):
     amount: float
     currency: str = "USD"
+    account_id: Optional[int] = None
+    account_type: Optional[str] = None
     description: Optional[str] = None
     operation_type: str = "credit"
 

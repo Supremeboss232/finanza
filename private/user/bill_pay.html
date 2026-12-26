@@ -184,16 +184,13 @@ document.getElementById('billPayForm').addEventListener('submit', async (e) => {
         const cat = document.getElementById('billCategory').value;
         const subNum = document.getElementById('billSubscriberNum').value;
         const memo = document.getElementById('billMemo').value;
-        const res = await FinanzaShell.api('/api/user/transfers', {
-            method: 'POST',
-            body: {
-                from_account_id: document.getElementById('billFromAccount').value,
-                transfer_type: 'bill_pay',
-                recipient_name: `${payee} (${cat})`,
-                recipient_account: subNum,
-                amount: parseFloat(document.getElementById('billAmount').value),
-                memo: `Acct #${subNum}${memo ? ' — ' + memo : ''}`
-            }
+        const res = await FinanzaShell.executeTransferWithStepUp({
+            from_account_id: document.getElementById('billFromAccount').value,
+            transfer_type: 'bill_pay',
+            recipient_name: `${payee} (${cat})`,
+            recipient_account: subNum,
+            amount: parseFloat(document.getElementById('billAmount').value),
+            memo: `Acct #${subNum}${memo ? ' — ' + memo : ''}`
         });
         FinanzaShell.toast(`Bill payment of ${FinanzaShell.fmt(res.amount, 'USD', true)} to ${payee} completed!`, 'success');
         e.target.reset();

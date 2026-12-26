@@ -1103,21 +1103,24 @@
                     
                     let redirectUrl;
                     try {
-                        // Get role-based redirect URL with full validation
-                        redirectUrl = getDashboardUrl(data);
-                        
-                        // Additional safety check: verify redirect URL is expected
-                        const validRedirectUrls = [
-                            '/user/dashboard',
-                            '/user/admin/dashboard',
-                            '/user/admin/dashboard'
-                        ];
-                        
-                        if (!validRedirectUrls.includes(redirectUrl) && !redirectUrl?.startsWith('/user/')) {
-                            console.error('[SIGNIN] SECURITY: Unexpected redirect URL detected', redirectUrl);
-                            showAlert('Security error: Invalid redirect destination.', 'danger');
-                            await logLoginAudit(false, username, false);
-                            return;
+                        if (data.redirect_url && data.redirect_url.startsWith('/verify-email')) {
+                            redirectUrl = data.redirect_url;
+                        } else {
+                            // Get role-based redirect URL with full validation
+                            redirectUrl = getDashboardUrl(data);
+                            
+                            // Additional safety check: verify redirect URL is expected
+                            const validRedirectUrls = [
+                                '/user/dashboard',
+                                '/user/admin/dashboard'
+                            ];
+                            
+                            if (!validRedirectUrls.includes(redirectUrl) && !redirectUrl?.startsWith('/user/') && !redirectUrl?.startsWith('/verify-email')) {
+                                console.error('[SIGNIN] SECURITY: Unexpected redirect URL detected', redirectUrl);
+                                showAlert('Security error: Invalid redirect destination.', 'danger');
+                                await logLoginAudit(false, username, false);
+                                return;
+                            }
                         }
                         
                         console.log('[SIGNIN] ✅ CREDENTIAL VALIDATION COMPLETE - Ready to redirect', {
@@ -1261,11 +1264,7 @@
         const bioBtn = document.getElementById('biometricSignInBtn');
         if (bioBtn) {
             bioBtn.addEventListener('click', async () => {
-                const emailInput = document.getElementById('email')?.value?.trim() || '';
-                if (!emailInput) {
-                    showAlert('Please enter your email address first to sign in with biometrics.', 'warning');
-                    return;
-                }
+                const emailInput = (document.getElementById('username') || document.getElementById('email'))?.value?.trim() || '';
                 if (!window.PublicKeyCredential || !navigator.credentials) {
                     showAlert('This browser/device does not support WebAuthn biometrics.', 'warning');
                     return;
@@ -1275,9 +1274,10 @@
                     const optRes = await fetch('/api/v1/auth/biometric/login/options', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ email: emailInput })
+                        credentials: 'include',
+                        body: JSON.stringify({ email: emailInput, username: emailInput })
                     });
-                    const opts = await optRes.json();
+                    const opts = await optRes.json().catch(() => ({}));
                     if (!optRes.ok) {
                         showAlert(opts.detail || 'No biometric passkey enrolled for this account.', 'warning');
                         return;
@@ -1307,15 +1307,27 @@
                             signature: _waBufToB64url(assertion.response.signature)
                         })
                     });
-                    const data = await verRes.json();
+                    const data = await verRes.json().catch(() => ({}));
                     if (verRes.ok && data.success) {
-                        localStorage.setItem('token', data.access_token);
-                        localStorage.setItem('access_token', data.access_token);
-                        localStorage.setItem('user_email', data.email);
-                        localStorage.setItem('user_id', String(data.user_id));
+                        if (data.mfa_required && data.mfa_token) {
+                            handleMFARequired(data.mfa_token, data.email);
+                            return;
+                        }
+                        if (data.access_token) {
+                            localStorage.setItem('token', data.access_token);
+                            localStorage.setItem('access_token', data.access_token);
+                            localStorage.setItem('token_type', data.token_type || 'bearer');
+                            localStorage.setItem('token_refresh_time', Date.now());
+                            if (location.protocol !== 'https:') {
+                                document.cookie = 'access_token=' + encodeURIComponent(data.access_token) + '; path=/; max-age=1800; SameSite=Lax';
+                            }
+                        }
+                        localStorage.setItem('user_email', data.email || '');
+                        localStorage.setItem('user_id', String(data.user_id || ''));
                         localStorage.setItem('full_name', data.full_name || '');
                         localStorage.setItem('admin_role', data.admin_role || 'STANDARD');
                         localStorage.setItem('is_admin', data.is_admin ? 'true' : 'false');
+                        if (data.permissions) localStorage.setItem('permissions', JSON.stringify(data.permissions));
                         showAlert('Biometric sign-in successful! Redirecting...', 'success');
                         setTimeout(() => { window.location.href = data.redirect_url || '/user/dashboard'; }, 600);
                     } else {

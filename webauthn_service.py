@@ -117,6 +117,16 @@ def _cbor_decode_item(buf: bytes, pos: int) -> Tuple[Any, int]:
             return True, pos
         if addl in (22, 23):
             return None, pos
+        if addl == 24:
+            return buf[pos], pos + 1
+        if addl == 25:
+            return struct.unpack_from(">e", buf, pos)[0], pos + 2
+        if addl == 26:
+            return struct.unpack_from(">f", buf, pos)[0], pos + 4
+        if addl == 27:
+            return struct.unpack_from(">d", buf, pos)[0], pos + 8
+        if addl < 20:
+            return addl, pos
         raise ValueError(f"Unsupported CBOR simple type: {addl}")
     raise ValueError(f"Unsupported CBOR major type: {major}")
 

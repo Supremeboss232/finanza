@@ -170,7 +170,9 @@ class BillPaymentService:
             if not account:
                 return {"success": False, "error": "Account not found"}
             
-            if account.available_balance < amount:
+            avail_raw = getattr(account, "available_balance", None)
+            avail_val = float(avail_raw if avail_raw is not None else (account.balance or 0))
+            if avail_val < float(amount):
                 return {"success": False, "error": "Insufficient available balance"}
             
             # Create payment
@@ -388,15 +390,21 @@ class PaymentProcessingService:
                 Account.id == payment.account_id
             ).first()
             
-            if account.available_balance < payment.amount:
+            from decimal import Decimal as _Dec
+            avail_attr = getattr(account, "available_balance", None)
+            avail_dec = _Dec(str(avail_attr if avail_attr is not None else (account.balance or 0))).quantize(_Dec("0.01"))
+            bal_dec = _Dec(str(account.balance or 0)).quantize(_Dec("0.01"))
+            pay_amt = _Dec(str(payment.amount or 0)).quantize(_Dec("0.01"))
+            if avail_dec < pay_amt or bal_dec < pay_amt:
                 payment.status = "failed"
                 payment.failure_reason = "Insufficient funds"
                 db.commit()
                 return {"success": False, "error": "Insufficient funds"}
             
             # Debit account
-            account.available_balance -= payment.amount
-            account.balance -= payment.amount
+            if hasattr(account, "available_balance") and avail_attr is not None:
+                account.available_balance = (avail_dec - pay_amt).quantize(_Dec("0.01"))
+            account.balance = (bal_dec - pay_amt).quantize(_Dec("0.01"))
             
             # Record transaction
             transaction = Transaction(

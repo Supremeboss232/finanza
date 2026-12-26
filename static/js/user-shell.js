@@ -62,7 +62,8 @@
     }
 
     function getAuthHeaders(extra = {}, method = 'GET') {
-        const token = localStorage.getItem('access_token') || localStorage.getItem('token');
+        const rawToken = localStorage.getItem('access_token') || localStorage.getItem('token');
+        const token = (rawToken && rawToken !== 'cookie-session' && rawToken !== 'null' && rawToken !== 'undefined') ? rawToken : '';
         const headers = Object.assign({ 'Accept': 'application/json' }, extra);
         if (token) headers['Authorization'] = `Bearer ${token}`;
         if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method || 'GET').toUpperCase())) {
@@ -537,6 +538,54 @@
                     </div>
                 </div>
             </div>
+
+            <!-- SHARED STEP-UP VERIFICATION MODAL -->
+            <div class="modal fade" id="fbShellStepUpModal" tabindex="-1" aria-hidden="true">
+                <div class="modal-dialog modal-dialog-centered">
+                    <div class="modal-content border-0 shadow-lg" style="border-radius:16px;">
+                        <div class="modal-header border-bottom px-4 py-3">
+                            <h5 class="modal-title fw-bold mb-0"><i class="fas fa-shield-halved text-primary me-2"></i>Verify Identity to Send</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" id="fbStepUpCloseBtn"></button>
+                        </div>
+                        <div class="modal-body p-4">
+                            <p class="small text-muted mb-3">
+                                Confirm your Transfer PIN, device biometrics, or authenticator code to authorize
+                                <strong id="fbStepUpSummaryTarget">this payment</strong> for
+                                <strong id="fbStepUpSummaryAmount">$0.00</strong>.
+                            </p>
+                            <div id="fbStepUpErrorBox" class="alert alert-danger py-2 px-3 small" style="display:none;"></div>
+                            <div id="fbStepUpBiometricSection" class="mb-3" style="display:none;">
+                                <button type="button" class="btn btn-primary w-100 py-2 fw-semibold" id="fbStepUpBiometricBtn">
+                                    <i class="fas fa-fingerprint me-2"></i>Approve with Device Biometrics / Passkey
+                                </button>
+                                <div class="text-center text-muted small my-2" id="fbStepUpDivider">or</div>
+                            </div>
+                            <div id="fbStepUpPinSection" class="mb-3" style="display:none;">
+                                <form id="fbStepUpPinForm">
+                                    <label class="form-label fw-semibold small" for="fbStepUpPinInput">Transfer PIN (4–6 digits)</label>
+                                    <div class="input-group mb-2">
+                                        <input type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" class="form-control text-center fw-bold fs-5" id="fbStepUpPinInput" placeholder="••••" autocomplete="one-time-code" style="letter-spacing:0.35rem;">
+                                        <button type="submit" class="btn btn-primary fw-semibold" id="fbStepUpPinVerifyBtn">
+                                            <i class="fas fa-key me-1"></i>Verify PIN
+                                        </button>
+                                    </div>
+                                </form>
+                                <div class="text-center text-muted small my-2" id="fbStepUpPinDivider" style="display:none;">or</div>
+                            </div>
+                            <form id="fbStepUpTotpForm" style="display:none;">
+                                <label class="form-label fw-semibold small" for="fbStepUpTotpInput">6-Digit Authenticator Code</label>
+                                <input type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" class="form-control text-center fw-bold fs-5 mb-3" id="fbStepUpTotpInput" placeholder="000000" autocomplete="one-time-code" style="letter-spacing:0.35rem;">
+                                <div class="d-flex gap-2">
+                                    <button type="button" class="btn btn-light border flex-fill" data-bs-dismiss="modal" id="fbStepUpCancelBtn">Cancel</button>
+                                    <button type="submit" class="btn btn-primary flex-fill fw-semibold" id="fbStepUpVerifyBtn">
+                                        <i class="fas fa-check-circle me-1"></i>Verify &amp; Confirm
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
         `;
         document.body.appendChild(modalWrap);
 
@@ -822,6 +871,205 @@
         refreshUserContext();
     });
 
+    function _b64UrlToU8(b64url) {
+        const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+        const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = atob(b64);
+        const arr = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+        return arr;
+    }
+
+    function _bufToB64Url(buf) {
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    async function promptStepUp(bodyPayload) {
+        const opts = await api('/api/v1/auth/step-up/options', {
+            method: 'POST',
+            body: { action: 'transfer' }
+        });
+        return new Promise((resolve, reject) => {
+            const modalEl = document.getElementById('fbShellStepUpModal');
+            if (!modalEl || !window.bootstrap) {
+                reject(new Error('Step-up verification modal unavailable.'));
+                return;
+            }
+            const bsModal = bootstrap.Modal.getOrCreateInstance(modalEl);
+            const errBox = document.getElementById('fbStepUpErrorBox');
+            const bioSec = document.getElementById('fbStepUpBiometricSection');
+            const divider = document.getElementById('fbStepUpDivider');
+            const bioBtn = document.getElementById('fbStepUpBiometricBtn');
+            const pinSec = document.getElementById('fbStepUpPinSection');
+            const pinForm = document.getElementById('fbStepUpPinForm');
+            const pinInput = document.getElementById('fbStepUpPinInput');
+            const pinVerifyBtn = document.getElementById('fbStepUpPinVerifyBtn');
+            const pinDivider = document.getElementById('fbStepUpPinDivider');
+            const totpForm = document.getElementById('fbStepUpTotpForm');
+            const totpInput = document.getElementById('fbStepUpTotpInput');
+            const verifyBtn = document.getElementById('fbStepUpVerifyBtn');
+
+            document.getElementById('fbStepUpSummaryTarget').textContent = bodyPayload.recipient_name || bodyPayload.recipient_account || 'Recipient';
+            document.getElementById('fbStepUpSummaryAmount').textContent = fmt(bodyPayload.amount, bodyPayload.currency || 'USD', true);
+            errBox.style.display = 'none';
+            errBox.textContent = '';
+            pinInput.value = '';
+            totpInput.value = '';
+
+            const hasPin = !!opts.has_transfer_pin;
+            const hasTotp = opts.has_totp !== false;
+            const canWebAuthn = !!(opts.has_biometrics && opts.allowCredentials && opts.allowCredentials.length && window.PublicKeyCredential && navigator.credentials);
+            bioSec.style.display = canWebAuthn ? 'block' : 'none';
+            divider.style.display = (canWebAuthn && (hasPin || hasTotp)) ? 'block' : 'none';
+            pinSec.style.display = hasPin ? 'block' : 'none';
+            pinDivider.style.display = (hasPin && hasTotp) ? 'block' : 'none';
+            totpForm.style.display = hasTotp ? 'block' : 'none';
+
+            let settled = false;
+            function cleanup() {
+                bioBtn.onclick = null;
+                pinForm.onsubmit = null;
+                totpForm.onsubmit = null;
+                modalEl.removeEventListener('hidden.bs.modal', onHidden);
+            }
+            function onHidden() {
+                if (!settled) {
+                    settled = true;
+                    cleanup();
+                    reject(new Error('Step-up verification cancelled.'));
+                }
+            }
+            modalEl.addEventListener('hidden.bs.modal', onHidden);
+
+            bioBtn.onclick = async () => {
+                errBox.style.display = 'none';
+                bioBtn.disabled = true;
+                try {
+                    const assertion = await navigator.credentials.get({
+                        publicKey: {
+                            challenge: _b64UrlToU8(opts.challenge),
+                            rpId: opts.rpId,
+                            timeout: opts.timeout || 60000,
+                            userVerification: opts.userVerification || 'required',
+                            allowCredentials: (opts.allowCredentials || []).map(c => ({
+                                type: 'public-key',
+                                id: _b64UrlToU8(c.id),
+                                transports: c.transports || ['internal']
+                            }))
+                        }
+                    });
+                    const vRes = await api('/api/v1/auth/step-up/verify', {
+                        method: 'POST',
+                        body: {
+                            action: 'transfer',
+                            credential_id: assertion.id || _bufToB64Url(assertion.rawId),
+                            clientDataJSON: _bufToB64Url(assertion.response.clientDataJSON),
+                            authenticatorData: _bufToB64Url(assertion.response.authenticatorData),
+                            signature: _bufToB64Url(assertion.response.signature)
+                        }
+                    });
+                    settled = true;
+                    cleanup();
+                    bsModal.hide();
+                    resolve(vRes.step_up_token);
+                } catch (err) {
+                    errBox.textContent = err.message || 'Biometric verification failed.';
+                    errBox.style.display = 'block';
+                } finally {
+                    bioBtn.disabled = false;
+                }
+            };
+
+            pinForm.onsubmit = async (ev) => {
+                ev.preventDefault();
+                if (settled) return;
+                const pin = (pinInput.value || '').trim();
+                if (!/^[0-9]{4,6}$/.test(pin)) {
+                    errBox.textContent = 'Enter your 4-6 digit Transfer PIN.';
+                    errBox.style.display = 'block';
+                    return;
+                }
+                errBox.style.display = 'none';
+                pinVerifyBtn.disabled = true;
+                try {
+                    const vRes = await api('/api/v1/auth/step-up/verify', {
+                        method: 'POST',
+                        body: { action: 'transfer', pin }
+                    });
+                    settled = true;
+                    cleanup();
+                    bsModal.hide();
+                    resolve(vRes.step_up_token);
+                } catch (err) {
+                    errBox.textContent = err.message || 'Invalid Transfer PIN.';
+                    errBox.style.display = 'block';
+                } finally {
+                    pinVerifyBtn.disabled = false;
+                }
+            };
+
+            totpForm.onsubmit = async (ev) => {
+                ev.preventDefault();
+                if (settled) return;
+                const code = (totpInput.value || '').trim();
+                if (!/^[0-9]{6}$/.test(code)) {
+                    errBox.textContent = 'Enter a valid 6-digit authenticator code.';
+                    errBox.style.display = 'block';
+                    return;
+                }
+                errBox.style.display = 'none';
+                verifyBtn.disabled = true;
+                try {
+                    const vRes = await api('/api/v1/auth/step-up/verify', {
+                        method: 'POST',
+                        body: { action: 'transfer', code }
+                    });
+                    settled = true;
+                    cleanup();
+                    bsModal.hide();
+                    resolve(vRes.step_up_token);
+                } catch (err) {
+                    errBox.textContent = err.message || 'Invalid authenticator code.';
+                    errBox.style.display = 'block';
+                } finally {
+                    verifyBtn.disabled = false;
+                }
+            };
+
+            bsModal.show();
+            setTimeout(() => (hasPin ? pinInput : totpInput).focus(), 250);
+        });
+    }
+
+    async function executeTransferWithStepUp(bodyPayload) {
+        const idempotencyKey = (window.crypto && typeof window.crypto.randomUUID === 'function')
+            ? window.crypto.randomUUID()
+            : ('tr-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+        try {
+            return await api('/api/user/transfers', {
+                method: 'POST',
+                headers: { 'Idempotency-Key': idempotencyKey },
+                body: bodyPayload
+            });
+        } catch (err) {
+            if (err && err.status === 403 && /step-up|mfa|biometric|pin/i.test(err.message || '')) {
+                const stepUpToken = await promptStepUp(bodyPayload);
+                return await api('/api/user/transfers', {
+                    method: 'POST',
+                    headers: {
+                        'Idempotency-Key': idempotencyKey,
+                        'X-Step-Up-Token': stepUpToken
+                    },
+                    body: bodyPayload
+                });
+            }
+            throw err;
+        }
+    }
+
     window.FinanzaShell = {
         state,
         api,
@@ -832,6 +1080,7 @@
         refreshUserContext,
         openAddMoneyModal,
         switchAddMoneyTab,
+        executeTransferWithStepUp,
         isCreditTxn,
         showReceipt,
         logout

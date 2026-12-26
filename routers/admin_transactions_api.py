@@ -3,7 +3,7 @@ Admin Transactions API Router
 Provides admin dashboard endpoints for transaction metrics, disputes, returns, and exports.
 """
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select, func
 from datetime import datetime, timedelta
 import csv
@@ -367,3 +367,133 @@ async def reconcile_unsettled_deposits_endpoint(
     result = await reconcile_unsettled_external_deposits(db_session, admin_id=current_admin.id)
     await db_session.commit()
     return result
+
+
+@admin_transactions_router.post("")
+async def admin_create_transaction_v1(
+    payload: dict,
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(get_current_admin_user),
+):
+    """Create a ledger-backed admin transaction from Admin Transactions console."""
+    from decimal import Decimal
+    from models import Account as DBAccount, Ledger as DBLedger
+    import uuid
+    uid = payload.get("user_id")
+    if not uid:
+        raise HTTPException(status_code=400, detail="user_id is required")
+    try:
+        uid_int = int(uid)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="user_id must be an integer")
+    user = await db_session.get(DBUser, uid_int)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    try:
+        amt_dec = Decimal(str(round(float(payload.get("amount") or 0), 2))).quantize(Decimal("0.01"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="amount must be numeric")
+    if amt_dec <= 0:
+        raise HTTPException(status_code=400, detail="amount must be positive")
+    acc_res = await db_session.execute(
+        select(DBAccount).where(DBAccount.owner_id == user.id, DBAccount.status != "closed").order_by(DBAccount.id.asc())
+    )
+    account = acc_res.scalars().first()
+    if not account:
+        raise HTTPException(status_code=400, detail="Target user has no active account")
+    direction = (payload.get("direction") or "credit").strip().lower()
+    if direction not in ("credit", "debit"):
+        direction = "credit"
+    cur_bal = Decimal(str(account.balance or 0)).quantize(Decimal("0.01"))
+    if direction == "debit" and cur_bal < amt_dec:
+        raise HTTPException(status_code=400, detail="Insufficient balance for debit")
+    account.balance = (cur_bal + amt_dec if direction == "credit" else cur_bal - amt_dec).quantize(Decimal("0.01"))
+    ref_no = payload.get("reference_number") or f"ADM-TX-{uuid.uuid4().hex[:8].upper()}"
+    tx = Transaction(
+        user_id=user.id,
+        account_id=account.id,
+        transaction_type=(payload.get("type") or payload.get("transaction_type") or ("deposit" if direction == "credit" else "withdrawal")).strip().lower(),
+        direction=direction,
+        amount=amt_dec,
+        status="completed",
+        description=payload.get("description") or "Admin transaction",
+        reference_number=ref_no,
+        kyc_status_at_time=getattr(user, "kyc_status", None),
+    )
+    db_session.add(account)
+    db_session.add(tx)
+    await db_session.flush()
+    db_session.add(DBLedger(
+        user_id=user.id,
+        entry_type=direction,
+        amount=amt_dec,
+        transaction_id=tx.id,
+        source_user_id=current_admin.id if direction == "credit" else user.id,
+        destination_user_id=user.id if direction == "credit" else current_admin.id,
+        description=tx.description,
+        reference_number=ref_no,
+        status="posted",
+    ))
+    await db_session.commit()
+    return {"success": True, "id": tx.id, "reference_number": ref_no, "new_balance": float(account.balance)}
+
+
+@admin_transactions_router.post("/disputes")
+async def admin_create_dispute_v1(
+    payload: dict,
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(get_current_admin_user),
+):
+    """File a transaction dispute from Admin Transactions console."""
+    tx_id = payload.get("transaction_id")
+    if not tx_id:
+        raise HTTPException(status_code=400, detail="transaction_id is required")
+    try:
+        tx_id_int = int(tx_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="transaction_id must be an integer")
+    tx = await db_session.get(Transaction, tx_id_int)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    dispute = TransactionDispute(
+        transaction_id=tx.id,
+        user_id=tx.user_id,
+        dispute_reason=payload.get("reason") or payload.get("description") or "Admin dispute",
+        dispute_amount=abs(float(tx.amount or 0)),
+        dispute_status="open",
+    )
+    db_session.add(dispute)
+    await db_session.commit()
+    await db_session.refresh(dispute)
+    return {"success": True, "id": dispute.id, "status": dispute.dispute_status}
+
+
+@admin_transactions_router.post("/returns")
+async def admin_create_return_v1(
+    payload: dict,
+    db_session: SessionDep,
+    current_admin: DBUser = Depends(get_current_admin_user),
+):
+    """Log a transaction return from Admin Transactions console."""
+    orig_id = payload.get("original_transaction_id") or payload.get("transaction_id")
+    if not orig_id:
+        raise HTTPException(status_code=400, detail="original_transaction_id is required")
+    try:
+        orig_id_int = int(orig_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="original_transaction_id must be an integer")
+    tx = await db_session.get(Transaction, orig_id_int)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    ret = ReturnProcessing(
+        return_type=payload.get("return_type") or "ach_return",
+        reference_id=tx.id,
+        status="pending",
+        amount=abs(float(tx.amount or 0)),
+        return_code=payload.get("return_code") or "R01",
+        reason=payload.get("reason") or payload.get("notes") or "Admin logged return",
+    )
+    db_session.add(ret)
+    await db_session.commit()
+    await db_session.refresh(ret)
+    return {"success": True, "id": ret.id, "status": ret.status}

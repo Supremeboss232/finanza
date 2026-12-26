@@ -32,9 +32,10 @@ class SanctionsScreeningService:
                 SanctionsCheck.user_id == user_id
             ).order_by(SanctionsCheck.check_date.desc()).first()
 
-            if recent_check:
-                days_since = (datetime.utcnow() - recent_check.check_date).days
-                if days_since < 30 and recent_check.status == "clear":
+            if recent_check and getattr(recent_check, "check_date", None):
+                chk_dt = recent_check.check_date.replace(tzinfo=None) if getattr(recent_check.check_date, "tzinfo", None) else recent_check.check_date
+                days_since = (datetime.utcnow() - chk_dt).days
+                if days_since < 30 and getattr(recent_check, "status", None) == "clear":
                     return {
                         "success": True,
                         "status": "clear",

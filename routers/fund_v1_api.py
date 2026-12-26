@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Body, Header, Web
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
@@ -232,11 +232,19 @@ async def _queue_sql_approval(
         status="PENDING",
         required_approvals=1,
         current_approvals=0,
-        deadline=datetime.utcnow() + timedelta(days=7),
+        deadline=datetime.now(timezone.utc) + timedelta(days=7),
     )
     db_session.add(row)
     await db_session.commit()
     return approval_id
+
+
+async def _resolve_system_actor_id(db_session: AsyncSession, fallback_user_id: int) -> int:
+    res = await db_session.execute(
+        select(DBUser.id).where(DBUser.email == "sysreserve@finanza.com").limit(1)
+    )
+    sys_id = res.scalar_one_or_none()
+    return int(sys_id) if sys_id is not None else int(fallback_user_id)
 
 
 async def _execute_ledger_and_account_movement(
@@ -247,39 +255,44 @@ async def _execute_ledger_and_account_movement(
     direction: str,  # "credit" or "debit"
     tx_type: str,
     description: str,
-    transaction_ref: str
+    transaction_ref: str,
+    actor_id: Optional[int] = None,
 ) -> float:
     """Atomically updates DBAccount, DBTransaction, DBLedger, and DBNotification."""
-    current_bal = float(account.balance or 0)
+    amt_dec = Decimal(str(round(float(amount), 2))).quantize(Decimal("0.01"))
+    current_bal = Decimal(str(account.balance or 0)).quantize(Decimal("0.01"))
     if direction == "debit":
-        if current_bal < amount:
+        if current_bal < amt_dec:
             raise HTTPException(status_code=400, detail="Insufficient balance for debit")
-        new_bal = round(current_bal - amount, 2)
+        new_bal_dec = (current_bal - amt_dec).quantize(Decimal("0.01"))
     else:
-        new_bal = round(current_bal + amount, 2)
+        new_bal_dec = (current_bal + amt_dec).quantize(Decimal("0.01"))
 
-    account.balance = new_bal
+    account.balance = new_bal_dec
     db_session.add(account)
 
     transaction = DBTransaction(
         user_id=user.id,
         account_id=account.id,
         transaction_type=tx_type,
-        amount=float(amount),
+        direction=direction,
+        amount=amt_dec,
         description=description,
         reference_number=transaction_ref,
-        status="completed"
+        status="completed",
+        kyc_status_at_time=getattr(user, "kyc_status", None),
     )
     db_session.add(transaction)
     await db_session.flush()
 
+    counterparty_id = actor_id or await _resolve_system_actor_id(db_session, user.id)
     ledger_entry = DBLedger(
         user_id=user.id,
         entry_type=direction,
-        amount=Decimal(str(round(amount, 2))),
+        amount=amt_dec,
         transaction_id=transaction.id,
-        source_user_id=1 if direction == "credit" else user.id,
-        destination_user_id=user.id if direction == "credit" else 1,
+        source_user_id=counterparty_id if direction == "credit" else user.id,
+        destination_user_id=user.id if direction == "credit" else counterparty_id,
         description=description,
         reference_number=transaction_ref,
         status="posted"
@@ -413,7 +426,8 @@ async def fund_transfer(
             direction="credit",
             tx_type="admin_fund",
             description=f"Admin fund ({payload.fund_source}): {payload.notes}",
-            transaction_ref=transaction_ref
+            transaction_ref=transaction_ref,
+            actor_id=current_user.id,
         )
 
         response_data = {
@@ -548,7 +562,8 @@ async def adjust_balance(
             direction=payload.operation_type,
             tx_type=f"admin_{payload.operation_type}",
             description=f"Admin {payload.operation_type}: {payload.reason}",
-            transaction_ref=transaction_ref
+            transaction_ref=transaction_ref,
+            actor_id=current_user.id,
         )
 
         response_data = {
@@ -639,7 +654,7 @@ async def approve_operation(
 
     row.status = "APPROVED"
     row.current_approvals = 1
-    row.approved_at = datetime.utcnow()
+    row.approved_at = datetime.now(timezone.utc)
     db_session.add(row)
 
     new_balance = await _execute_ledger_and_account_movement(
@@ -650,7 +665,8 @@ async def approve_operation(
         direction=item["direction"],
         tx_type=item["tx_type"],
         description=f"{item['reason']} [Approved by {current_user.email}]",
-        transaction_ref=item["transaction_ref"]
+        transaction_ref=item["transaction_ref"],
+        actor_id=current_user.id,
     )
 
     try:
@@ -684,7 +700,7 @@ async def reject_operation(
     row = res.scalar_one_or_none()
     if row and row.status == "PENDING":
         row.status = "REJECTED"
-        row.rejected_at = datetime.utcnow()
+        row.rejected_at = datetime.now(timezone.utc)
         row.rejected_by = current_user.id
         db_session.add(row)
         await db_session.commit()

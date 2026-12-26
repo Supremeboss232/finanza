@@ -160,11 +160,16 @@ class MultiAdminApprovalService:
                 logger.warning(f"Request {request_id} already {request.status}")
                 return False
             
-            if datetime.utcnow() > request.deadline:
-                request.status = ApprovalStatus.EXPIRED
-                await db.commit()
-                logger.warning(f"Request {request_id} has expired")
-                return False
+            from datetime import timezone as _tz
+            now_utc = datetime.now(_tz.utc)
+            deadline = request.deadline
+            if deadline is not None:
+                cmp_deadline = deadline if deadline.tzinfo is not None else deadline.replace(tzinfo=_tz.utc)
+                if now_utc > cmp_deadline:
+                    request.status = ApprovalStatus.EXPIRED
+                    await db.commit()
+                    logger.warning(f"Request {request_id} has expired")
+                    return False
             
             app_by_int = int(approved_by) if str(approved_by).isdigit() else approved_by
             if str(app_by_int) == str(request.requested_by):

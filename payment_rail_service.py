@@ -178,10 +178,9 @@ class PaymentRailService:
             if not result.get("success"):
                 return result
 
-            # Call external Payrail API only when PAYRAIL_API_KEY is configured
-            if rail in (PaymentRail.ACH, PaymentRail.WIRE, PaymentRail.RTP, PaymentRail.FEDNOW) and getattr(
-                settings, "PAYRAIL_API_KEY", ""
-            ):
+            # Call external Payrail API only when PAYRAIL_API_KEY is a valid Payrail live/test key
+            payrail_key = str(getattr(settings, "PAYRAIL_API_KEY", "") or "").strip()
+            if rail in (PaymentRail.ACH, PaymentRail.WIRE, PaymentRail.RTP, PaymentRail.FEDNOW) and payrail_key.startswith(("sk_live_", "sk_test_")):
                 accounts_res = await PaymentRailService._call_payrail("/console/accounts", method="GET")
                 destination_account_id = "default_acc"
                 if isinstance(accounts_res, list) and len(accounts_res) > 0:

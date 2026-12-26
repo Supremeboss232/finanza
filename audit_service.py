@@ -257,21 +257,39 @@ class AuditService:
     async def log_transaction_action(
         db: Any,
         action: str,
-        transaction_id: int,
+        transaction_id: Optional[int] = None,
         old_status: Optional[str] = None,
         new_status: Optional[str] = None,
         amount: Optional[float] = None,
         user_id: Optional[int] = None,
         reason: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
     ) -> bool:
+        d = details or {}
+        resolved_id = (
+            transaction_id
+            or d.get("transaction_id")
+            or d.get("dispute_id")
+            or d.get("return_id")
+            or d.get("nsf_id")
+            or d.get("exception_id")
+            or 0
+        )
+        new_val: Dict[str, Any] = {}
+        if new_status is not None:
+            new_val["status"] = new_status
+        if amount is not None:
+            new_val["amount"] = amount
+        if d:
+            new_val.update(d)
         return await AuditService.log_action(
             db,
             action=action,
             entity_type="transaction",
-            entity_id=transaction_id,
+            entity_id=resolved_id,
             user_id=user_id,
-            old_value={"status": old_status},
-            new_value={"status": new_status, "amount": amount},
+            old_value={"status": old_status} if old_status is not None else None,
+            new_value=new_val or None,
             reason=reason,
         )
 
@@ -365,18 +383,33 @@ class AuditService:
     async def log_compliance_action(
         db: Any,
         action: str,
-        user_id: int,
-        compliance_type: str,
+        user_id: Optional[int] = None,
+        compliance_type: str = "compliance",
         details: Optional[Dict] = None,
         outcome: Optional[str] = None,
     ) -> bool:
+        d = details or {}
+        resolved_id = (
+            user_id
+            if user_id is not None
+            else (
+                d.get("loan_id")
+                or d.get("check_id")
+                or d.get("application_id")
+                or d.get("hmda_app_id")
+                or 0
+            )
+        )
+        new_val = dict(d)
+        if outcome is not None:
+            new_val["outcome"] = outcome
         return await AuditService.log_action(
             db,
             action=f"compliance_{action}",
             entity_type=compliance_type,
-            entity_id=user_id,
+            entity_id=resolved_id,
             user_id=user_id,
-            new_value={"outcome": outcome, **details} if details else {"outcome": outcome},
+            new_value=new_val or None,
         )
 
     @staticmethod

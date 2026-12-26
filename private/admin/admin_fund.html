@@ -345,8 +345,11 @@
 
     <script>
         // ==================== PRODUCTION CONFIG ====================
+        const _apiOrigin = (typeof apiConfig !== 'undefined' && apiConfig && apiConfig.baseURL)
+            ? apiConfig.baseURL
+            : window.location.origin;
         const CONFIG = {
-            API_BASE: apiConfig.baseURL + '/api/v1',
+            API_BASE: _apiOrigin + '/api/v1',
             APPROVAL_THRESHOLD: 500,
             IDEMPOTENCY_WINDOW_HOURS: 24,
             SEARCH_DEBOUNCE_MS: 300,
@@ -464,15 +467,16 @@
                 
                 const data = await response.json();
                 const users = data.users || [];
+                state._searchResults = users;
                 const resultsContainer = document.getElementById(`${type}UserResults`);
                 
                 if (users.length === 0) {
                     resultsContainer.innerHTML = '<div class="autocomplete-item text-muted">No users found</div>';
                 } else {
-                    resultsContainer.innerHTML = users.map(u => `
-                        <div class="autocomplete-item" onclick="selectUser('${type}', ${u.id}, '${escapeHtml(u.email)}', ${u.balance || 0}, '${escapeHtml(u.full_name)}')">
+                    resultsContainer.innerHTML = users.map((u, idx) => `
+                        <div class="autocomplete-item" onclick="selectUserFromSearch('${type}', ${idx})">
                             <div><strong>${escapeHtml(u.full_name)}</strong></div>
-                            <small class="text-muted">${escapeHtml(u.email)} • Balance: $${(u.balance || 0).toFixed(2)}</small>
+                            <small class="text-muted">${escapeHtml(u.email)} • Balance: $${Number(u.balance || 0).toFixed(2)}</small>
                         </div>
                     `).join('');
                 }
@@ -489,7 +493,7 @@
             if (!sel) return;
             sel.innerHTML = '<option value="">Loading accounts...</option>';
             try {
-                const resp = await fetch(`${CONFIG.API_BASE}/users/${userId}/accounts`, {
+                const resp = await fetch(`/api/admin/users/${userId}/accounts`, {
                     credentials: 'include',
                     headers: getAdminHeaders()
                 });
@@ -518,6 +522,12 @@
             if (t && Array.from(typeSel.options).some(o => o.value === t)) {
                 typeSel.value = t;
             }
+        }
+
+        function selectUserFromSearch(type, idx) {
+            const u = (state._searchResults || [])[idx];
+            if (!u) return;
+            selectUser(type, u.id, u.email || '', Number(u.balance || 0), u.full_name || u.email || '');
         }
 
         function selectUser(type, userId, email, balance, fullName) {
@@ -806,7 +816,8 @@
                     refreshOperationHistory();
                     auditLog('APPROVAL_GRANTED', 'approvals', { approval_id: approvalId });
                 } else {
-                    showToast('Failed to approve operation', 'error');
+                    const err = await response.json().catch(() => ({}));
+                    showToast(err.detail || 'Failed to approve operation', 'error');
                 }
             } catch (error) {
                 showToast('Error approving operation', 'error');
@@ -826,7 +837,8 @@
                     loadPendingApprovals();
                     auditLog('APPROVAL_REJECTED', 'approvals', { approval_id: approvalId });
                 } else {
-                    showToast('Failed to reject operation', 'error');
+                    const err = await response.json().catch(() => ({}));
+                    showToast(err.detail || 'Failed to reject operation', 'error');
                 }
             } catch (error) {
                 showToast('Error rejecting operation', 'error');
@@ -874,7 +886,7 @@
                                 </p>
                                 <p class="mb-0">
                                     <span class="${op.operation_type === 'fund' || op.operation_type === 'credit' ? 'amount-positive' : 'amount-negative'}">
-                                        ${op.operation_type === 'fund' || op.operation_type === 'credit' ? '+' : '-'}$${op.amount.toFixed(2)}
+                                        ${op.operation_type === 'fund' || op.operation_type === 'credit' ? '+' : '-'}$${Number(op.amount || 0).toFixed(2)}
                                     </span>
                                 </p>
                                 <small class="text-muted">${new Date(op.created_at).toLocaleString()}</small>

@@ -661,21 +661,23 @@ class CurrencyConversionService:
             fx_fee_dec = (amount_dec * fee_rates.get(fee_type, Decimal("0.01"))).quantize(Decimal("0.01"))
             total_debit_dec = (amount_dec + fx_fee_dec).quantize(Decimal("0.01"))
 
-            avail_raw = from_account.available_balance if from_account.available_balance is not None else from_account.balance
+            from_avail_attr = getattr(from_account, "available_balance", None)
+            avail_raw = from_avail_attr if from_avail_attr is not None else from_account.balance
             avail_dec = Decimal(str(avail_raw or 0)).quantize(Decimal("0.01"))
             bal_dec = Decimal(str(from_account.balance or 0)).quantize(Decimal("0.01"))
             if avail_dec < total_debit_dec or bal_dec < total_debit_dec:
                 return {"success": False, "error": "Insufficient balance"}
 
-            to_avail_dec = Decimal(str(to_account.available_balance if to_account.available_balance is not None else (to_account.balance or 0))).quantize(Decimal("0.01"))
+            to_avail_attr = getattr(to_account, "available_balance", None)
+            to_avail_dec = Decimal(str(to_avail_attr if to_avail_attr is not None else (to_account.balance or 0))).quantize(Decimal("0.01"))
             to_bal_dec = Decimal(str(to_account.balance or 0)).quantize(Decimal("0.01"))
 
             # Execute transfer using Decimal precision
-            if from_account.available_balance is not None:
+            if hasattr(from_account, "available_balance") and from_avail_attr is not None:
                 from_account.available_balance = (avail_dec - total_debit_dec).quantize(Decimal("0.01"))
             from_account.balance = (bal_dec - total_debit_dec).quantize(Decimal("0.01"))
 
-            if to_account.available_balance is not None:
+            if hasattr(to_account, "available_balance") and to_avail_attr is not None:
                 to_account.available_balance = (to_avail_dec + converted_dec).quantize(Decimal("0.01"))
             to_account.balance = (to_bal_dec + converted_dec).quantize(Decimal("0.01"))
 

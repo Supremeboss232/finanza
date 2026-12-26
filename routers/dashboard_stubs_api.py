@@ -347,7 +347,7 @@ async def ach_entries(
 
         stmt = select(models.ACHEntry).order_by(models.ACHEntry.created_at.desc())
         if file_id:
-            stmt = stmt.filter(models.ACHEntry.ach_file_id == file_id)
+            stmt = stmt.filter(models.ACHEntry.file_id == file_id)
         if status and status.strip():
             stmt = stmt.filter(models.ACHEntry.status == status.strip().lower())
         res = await db.execute(stmt)
@@ -356,24 +356,28 @@ async def ach_entries(
         q_lower = (query or "").strip().lower()
         rows = []
         for e in all_entries:
-            parent_file = files_map.get(e.ach_file_id)
-            etype = "CREDIT" if str(e.transaction_code) in ("22", "32", "credit") else "DEBIT"
+            parent_file = files_map.get(e.file_id)
+            tcode = getattr(e, "transaction_code", "27") or "27"
+            eid = getattr(e, "entry_id", None)
+            iname = getattr(e, "individual_name", None)
+            eff = getattr(parent_file, "effective_date", None) if parent_file else None
+            etype = "CREDIT" if str(tcode) in ("22", "32", "credit") else "DEBIT"
             item = {
                 "id": e.id,
-                "entry_id": e.entry_id or f"TRACE-{e.id:06d}",
-                "trace_number": e.entry_id or f"02100002{e.id:07d}",
-                "ach_file_id": e.ach_file_id,
-                "file_name": parent_file.file_name if parent_file else f"Batch #{e.ach_file_id}",
-                "transaction_code": e.transaction_code or "27",
+                "entry_id": eid or f"TRACE-{e.id:06d}",
+                "trace_number": eid or f"02100002{e.id:07d}",
+                "ach_file_id": e.file_id,
+                "file_name": parent_file.file_name if parent_file else f"Batch #{e.file_id}",
+                "transaction_code": tcode,
                 "entry_type": etype,
                 "type": etype,
                 "routing_number": e.routing_number or "021000021",
                 "account_number": e.account_number or "N/A",
-                "individual_name": e.individual_name or "Account Holder",
+                "individual_name": iname or "Account Holder",
                 "amount": float(e.amount or 0.0),
-                "effective_date": (parent_file.effective_date.isoformat() if (parent_file and parent_file.effective_date) else (e.created_at.isoformat() if e.created_at else None)),
+                "effective_date": eff.isoformat() if eff else (e.created_at.isoformat() if e.created_at else None),
                 "status": e.status or "pending",
-                "return_code": e.return_code,
+                "return_code": getattr(e, "return_code", None),
                 "created_at": e.created_at.isoformat() if e.created_at else None,
             }
             if q_lower:
@@ -431,20 +435,26 @@ async def ach_returns(
         for r in returns[skip : skip + limit]:
             entry = entries_map.get(r.ach_entry_id)
             rc = (r.return_code or "R01").upper()
+            is_corrected = bool(getattr(r, "corrected", False) or (r.status == "corrected"))
+            raw_amt = getattr(r, "return_amount", None)
+            if raw_amt is None:
+                raw_amt = getattr(r, "amount", None)
+            if raw_amt is None and entry is not None:
+                raw_amt = getattr(entry, "amount", None)
             data.append({
                 "id": r.id,
                 "return_id": f"RET-{r.id:04d}",
                 "ach_entry_id": r.ach_entry_id,
-                "original_trace": entry.entry_id if entry else f"02100002{r.ach_entry_id or r.id:07d}",
+                "original_trace": (getattr(entry, "entry_id", None) if entry else None) or f"02100002{r.ach_entry_id or r.id:07d}",
                 "account_number": entry.account_number if entry else "N/A",
-                "individual_name": entry.individual_name if entry else "Account Holder",
+                "individual_name": (getattr(entry, "individual_name", None) if entry else None) or "Account Holder",
                 "return_code": rc,
                 "reason": r.return_reason or reason_lookup.get(rc, "ACH Return"),
                 "return_reason": r.return_reason or reason_lookup.get(rc, "ACH Return"),
-                "amount": float(r.return_amount or (entry.amount if entry else 0.0) or 0.0),
+                "amount": float(raw_amt or 0.0),
                 "return_date": r.return_date.isoformat() if r.return_date else (r.created_at.isoformat() if r.created_at else None),
-                "corrected": bool(r.corrected),
-                "status": "processed" if r.corrected else "pending",
+                "corrected": is_corrected,
+                "status": r.status or ("processed" if is_corrected else "pending"),
             })
         return {"success": True, "data": data, "total": len(returns), "skip": skip, "limit": limit}
     except Exception as e:
@@ -583,7 +593,8 @@ async def ach_upload(request: Request, db: Session = Depends(get_db)):
         now = datetime.now(timezone.utc)
         accts_res = await db.execute(select(models.Account).order_by(models.Account.id.asc()).limit(3))
         accts = accts_res.scalars().all()
-        acct_num = accts[0].account_number if accts else "1000482910"
+        acct = accts[0] if accts else None
+        acct_num = acct.account_number if acct else "1000482910"
 
         lines = [ln for ln in content_text.splitlines() if ln.strip()]
         entry_lines = [ln for ln in lines if ln.startswith("6")]
@@ -593,46 +604,51 @@ async def ach_upload(request: Request, db: Session = Depends(get_db)):
 
         ach_f = models.ACHFile(
             file_name=filename,
-            file_id=f"ACH-{int(now.timestamp())}",
-            batch_count=1,
-            entry_count=entry_count,
-            total_debit=total_debit,
-            total_credit=total_credit,
             status="processed",
-            effective_date=effective_dt,
-            uploaded_at=now,
-            processed_at=now,
+            created_at=now,
         )
         db.add(ach_f)
         await db.flush()
 
-        db.add_all([
-            models.ACHEntry(
-                ach_file_id=ach_f.id,
-                entry_id=f"02100002{ach_f.id:03d}001",
-                transaction_code="22",
-                routing_number="021000021",
-                account_number=acct_num,
+        tx_res = await db.execute(select(models.Transaction).order_by(models.Transaction.id.asc()).limit(1))
+        base_tx = tx_res.scalar_one_or_none()
+        if not base_tx and acct:
+            base_tx = models.Transaction(
+                user_id=acct.owner_id,
+                account_id=acct.id,
+                transaction_type="ach_batch",
                 amount=total_credit,
-                individual_name="Batch Credit Settlement",
-                status="settled",
-                created_at=now,
-            ),
-            models.ACHEntry(
-                ach_file_id=ach_f.id,
-                entry_id=f"02100002{ach_f.id:03d}002",
-                transaction_code="27",
-                routing_number="026009593",
-                account_number=acct_num,
-                amount=total_debit,
-                individual_name="Batch Debit Clearing",
-                status="settled",
-                created_at=now,
-            ),
-        ])
+                status="completed",
+                description=f"ACH batch {filename}",
+                reference_number=f"ACH-{ach_f.id}",
+            )
+            db.add(base_tx)
+            await db.flush()
+
+        if base_tx:
+            db.add_all([
+                models.ACHEntry(
+                    file_id=ach_f.id,
+                    transaction_id=base_tx.id,
+                    routing_number="021000021",
+                    account_number=acct_num,
+                    amount=total_credit,
+                    status="settled",
+                    created_at=now,
+                ),
+                models.ACHEntry(
+                    file_id=ach_f.id,
+                    transaction_id=base_tx.id,
+                    routing_number="026009593",
+                    account_number=acct_num,
+                    amount=total_debit,
+                    status="settled",
+                    created_at=now,
+                ),
+            ])
         db.add(models.AuditLog(
             admin_id=1,
-            user_id=1,
+            user_id=(acct.owner_id if acct else 1),
             action_type="ach_file_uploaded",
             details=f"Uploaded ACH file {filename} ({entry_count} entries)",
             created_at=now,
@@ -643,16 +659,57 @@ async def ach_upload(request: Request, db: Session = Depends(get_db)):
         return {
             "success": True,
             "id": ach_f.id,
-            "file_id": ach_f.file_id,
+            "file_id": f"ACH-{ach_f.id}",
             "filename": ach_f.file_name,
             "status": ach_f.status,
-            "entries_count": ach_f.entry_count,
+            "entries_count": entry_count,
             "total_debit": float(total_debit),
             "total_credit": float(total_credit),
         }
     except Exception as e:
         await db.rollback()
         log.error(f"Error uploading ACH file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/v1/settlement/ach/returns")
+async def create_ach_return_stub(data: dict = Body(default={}), db: Session = Depends(get_db)):
+    """Create a new ACH return record from Admin Transactions / Settlement console."""
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    import models
+    try:
+        now = datetime.now(timezone.utc)
+        entry_id = data.get("ach_entry_id")
+        return_code = (data.get("return_code") or "R01").upper()
+        tx_id = data.get("transaction_id")
+        amount = Decimal(str(data.get("amount") or 0))
+        if entry_id and str(entry_id).isdigit():
+            e_res = await db.execute(select(models.ACHEntry).where(models.ACHEntry.id == int(entry_id)))
+            entry = e_res.scalar_one_or_none()
+            if entry:
+                tx_id = tx_id or entry.transaction_id
+                amount = Decimal(str(entry.amount or amount))
+        if not tx_id:
+            tx_res = await db.execute(select(models.Transaction).order_by(models.Transaction.id.desc()).limit(1))
+            tx = tx_res.scalar_one_or_none()
+            tx_id = tx.id if tx else None
+        if not tx_id:
+            return {"success": False, "error": "No transaction found for ACH return"}
+        ret = models.ACHReturn(
+            ach_entry_id=int(entry_id) if entry_id and str(entry_id).isdigit() else None,
+            transaction_id=int(tx_id),
+            return_code=return_code,
+            return_reason=data.get("return_reason") or f"Admin logged ACH return ({return_code})",
+            amount=amount if amount > 0 else Decimal("1.00"),
+            status="received",
+        )
+        db.add(ret)
+        await db.commit()
+        await db.refresh(ret)
+        return {"success": True, "id": ret.id, "return_code": ret.return_code, "status": ret.status}
+    except Exception as e:
+        await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
 
 

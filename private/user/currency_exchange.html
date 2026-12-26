@@ -177,18 +177,15 @@ document.getElementById('fxConvertForm').addEventListener('submit', async (e) =>
         const amt = parseFloat(document.getElementById('fxSellAmount').value);
         const outText = document.getElementById('fxReceivePreview').textContent;
 
-        const res = await FinanzaShell.api('/api/user/transfers', {
-            method: 'POST',
-            body: {
-                from_account_id: document.getElementById('fxSourceAccount').value,
-                transfer_type: 'fx_currency_exchange',
-                from_currency: fromCur,
-                currency: toCur,
-                recipient_name: `FX Multi-Currency Wallet (${toCur})`,
-                recipient_account: `FX-${toCur}`,
-                amount: amt,
-                memo: `Converted ${amt.toFixed(2)} ${fromCur} -> ${outText}`
-            }
+        const res = await FinanzaShell.executeTransferWithStepUp({
+            from_account_id: document.getElementById('fxSourceAccount').value,
+            transfer_type: 'fx_currency_exchange',
+            from_currency: fromCur,
+            currency: toCur,
+            recipient_name: `FX Multi-Currency Wallet (${toCur})`,
+            recipient_account: `FX-${toCur}`,
+            amount: amt,
+            memo: `Converted ${amt.toFixed(2)} ${fromCur} -> ${outText}`
         });
         FinanzaShell.toast(`FX Conversion executed: ${outText} (Ref: ${res.reference_number})`, 'success');
         await FinanzaShell.refreshUserContext();

@@ -269,6 +269,39 @@ async def screen_sanctions(
         )
 
 
+def _serialize_sanctions_screening(r: SanctionsScreening) -> SanctionsScreeningResponse:
+    return SanctionsScreeningResponse(
+        id=r.id,
+        screening_type=getattr(r, "database", None) or "OFAC",
+        name=r.name,
+        match_score=float(getattr(r, "confidence_score", 0) or 0),
+        risk_level="high" if getattr(r, "match_found", False) else "low",
+        status="potential_match" if getattr(r, "match_found", False) else "clean",
+        details={"notes": getattr(r, "notes", None)},
+        created_at=r.created_at or getattr(r, "screening_date", None) or datetime.utcnow(),
+    )
+
+
+def _serialize_country_risk(c: CountryRiskAssessment) -> CountryRiskResponse:
+    rating = (getattr(c, "risk_rating", None) or "low").lower().replace(" ", "_")
+    aml_val = getattr(c, "aml_risk", None)
+    try:
+        aml_score = float(aml_val)
+    except (TypeError, ValueError):
+        aml_score = {"low": 2.0, "medium": 5.0, "high": 8.0, "very_high": 9.5}.get(rating, 5.0)
+    cft = (getattr(c, "cft_risk", None) or "").lower()
+    return CountryRiskResponse(
+        id=c.id,
+        country_code=c.country_code,
+        country_name=c.country_name,
+        risk_level=rating,
+        aml_rating=aml_score,
+        sanctions_active=rating in ("high", "very_high"),
+        terrorist_financing_risk=cft in ("high", "very_high", "elevated"),
+        last_updated=c.last_updated or datetime.utcnow(),
+    )
+
+
 @router.get(
     "/sanctions/{screening_id}",
     response_model=SanctionsScreeningResponse,
@@ -301,7 +334,7 @@ async def get_sanctions_screening(
                 detail="Sanctions screening not found"
             )
         
-        return SanctionsScreeningResponse.from_orm(screening)
+        return _serialize_sanctions_screening(screening)
     
     except HTTPException:
         raise
@@ -599,7 +632,7 @@ async def list_country_risks(
         stmt = select(CountryRiskAssessment)
         
         if risk_level_filter:
-            stmt = stmt.where(CountryRiskAssessment.risk_level == risk_level_filter)
+            stmt = stmt.where(CountryRiskAssessment.risk_rating == risk_level_filter)
         
         stmt = stmt.order_by(
             CountryRiskAssessment.country_name
@@ -608,7 +641,7 @@ async def list_country_risks(
         result = await db.execute(stmt)
         countries = result.scalars().all()
         
-        return [CountryRiskResponse.from_orm(c) for c in countries]
+        return [_serialize_country_risk(c) for c in countries]
     
     except Exception as e:
         log.error(f"Error listing country risks: {e}", exc_info=True)
@@ -643,7 +676,7 @@ async def get_country_risk(
                 detail=f"Risk assessment not found for country {country_code}"
             )
         
-        return CountryRiskResponse.from_orm(risk_assessment)
+        return _serialize_country_risk(risk_assessment)
     
     except HTTPException:
         raise

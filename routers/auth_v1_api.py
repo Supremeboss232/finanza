@@ -15,7 +15,7 @@ import secrets
 import asyncio
 
 from models import User
-from crud import create_user, get_user_by_email
+from crud import create_user, get_user_by_email, get_user_by_account_number
 from auth_utils import verify_password, create_access_token, decode_access_token
 from config import settings
 from deps import SessionDep, get_current_user
@@ -183,17 +183,27 @@ async def login_v1(
                 }
             )
         
-        # Look up user by email or username
+        # Look up user by email or account number
         user = None
         try:
             print(f"[LOGIN] Querying database for: {username_input}")
-            # Treat username as email (most common case)
-            result = await db_session.execute(
-                select(User).where(User.email == username_input)
-            )
-            user = result.scalar_one_or_none()
+            if "@" in username_input:
+                clean_email = username_input.lower()
+                result = await db_session.execute(
+                    select(User).where(User.email == clean_email)
+                )
+                user = result.scalar_one_or_none()
+            else:
+                acct_user = await get_user_by_account_number(db_session, account_number=username_input)
+                if acct_user:
+                    user = acct_user
+                else:
+                    result = await db_session.execute(
+                        select(User).where(User.email == username_input.lower())
+                    )
+                    user = result.scalar_one_or_none()
             if user:
-                print(f"[LOGIN] [OK] User found by email: {username_input}")
+                print(f"[LOGIN] [OK] User found: {user.email}")
             else:
                 print(f"[LOGIN] [FAIL] User not found: {username_input}")
         except Exception as db_error:
@@ -1133,10 +1143,13 @@ async def log_auth_audit(
     """
     log_instance = logging.getLogger(__name__)
     try:
-        from rate_limiter import rate_limiter
+        from rate_limiter_service import get_rate_limiter
         client_ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
                      or (request.client.host if request.client else "unknown"))
-        allowed, _ = rate_limiter.is_allowed(f"audit-log:{client_ip}", max_requests=20, window_seconds=60)
+        rl = get_rate_limiter()
+        allowed, _ = await rl.is_allowed(
+            identifier=client_ip, identifier_type="ip", endpoint="audit-log", requests_per_minute=20
+        )
         if not allowed:
             raise HTTPException(status_code=429, detail="Too many audit log requests")
 
@@ -1419,6 +1432,32 @@ def _sanitized_device_list(creds: list) -> list:
     ]
 
 
+async def _find_user_by_biometric_credential_id(db_session: SessionDep, credential_id: str) -> Optional[User]:
+    from models import UserSettings
+    res = await db_session.execute(select(UserSettings))
+    for s in res.scalars().all():
+        if not s.preferences:
+            continue
+        try:
+            prefs = _json.loads(s.preferences)
+            creds = prefs.get("webauthn_credentials", []) if isinstance(prefs, dict) else []
+            if any(isinstance(c, dict) and c.get("credential_id") == credential_id and c.get("public_key_pem") for c in creds):
+                return await db_session.get(User, s.user_id)
+        except Exception:
+            continue
+    return None
+
+
+def _resolve_rp_id(request: Request) -> str:
+    raw = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.hostname
+        or "localhost"
+    )
+    return raw.split(",")[0].split(":")[0].strip().lower() or "localhost"
+
+
 def _issue_full_login_response(user: User, remember_me: bool = True) -> JSONResponse:
     import rbac
     from config import settings as _app_settings
@@ -1426,7 +1465,12 @@ def _issue_full_login_response(user: User, remember_me: bool = True) -> JSONResp
     is_admin = user.email == "admin@admin.com" or bool(user.is_admin)
     admin_role = rbac.resolve_admin_role(user) if is_admin else "STANDARD"
     permissions = rbac.get_effective_permissions(user) if is_admin else []
-    redirect_url = "/user/admin/dashboard" if is_admin else "/user/dashboard"
+    is_verified_flag = True if is_admin else bool(getattr(user, "is_verified", False))
+    redirect_url = (
+        "/user/admin/dashboard"
+        if is_admin
+        else ("/user/dashboard" if is_verified_flag else f"/verify-email?email={user.email}")
+    )
 
     access_token_expires = timedelta(days=14) if remember_me else timedelta(hours=12)
     cookie_max_age = (14 * 24 * 3600) if remember_me else (12 * 3600)
@@ -1443,6 +1487,7 @@ def _issue_full_login_response(user: User, remember_me: bool = True) -> JSONResp
             "user_id": user.id,
             "email": user.email,
             "full_name": user.full_name,
+            "is_verified": is_verified_flag,
             "is_admin": is_admin,
             "admin_role": admin_role,
             "permissions": permissions,
@@ -1504,7 +1549,7 @@ async def biometric_register_options(
     current_user: User = Depends(get_current_user),
 ):
     """Issue WebAuthn platform authenticator creation options (enforces UV=required)."""
-    rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
+    rp_id = _resolve_rp_id(request)
     challenge = _wa.b64url_encode(secrets.token_bytes(32))
     _wa.store_challenge(challenge, {
         "user_id": current_user.id,
@@ -1587,8 +1632,9 @@ async def biometric_register_verify(
             if isinstance(att_obj, dict) and isinstance(att_obj.get("authData"), bytes):
                 auth_bytes = att_obj["authData"]
         except Exception:
-            raise HTTPException(status_code=400, detail="Invalid WebAuthn attestationObject CBOR.")
-    elif auth_data_b64:
+            if not auth_data_b64:
+                raise HTTPException(status_code=400, detail="Invalid WebAuthn attestationObject CBOR.")
+    if not auth_bytes and auth_data_b64:
         try:
             auth_bytes = _wa.b64url_decode(auth_data_b64)
         except Exception:
@@ -1698,26 +1744,49 @@ async def biometric_login_options(
     from auth_utils import decode_access_token_full
 
     mfa_token = (payload.get("mfa_token") or "").strip()
-    email = (payload.get("email") or "").strip().lower()
+    identifier = (payload.get("email") or payload.get("username") or "").strip()
     remember_me = True
 
     if mfa_token:
         decoded = decode_access_token_full(mfa_token)
         if not decoded or decoded.get("scope") != "mfa_pending" or not decoded.get("sub"):
             raise HTTPException(status_code=401, detail="MFA session expired. Please sign in again.")
-        email = decoded["sub"].lower()
+        identifier = decoded["sub"].lower()
         remember_me = bool(decoded.get("remember_me", True))
 
-    if not email:
-        raise HTTPException(status_code=400, detail="Email is required for biometric verification.")
+    rp_id = _resolve_rp_id(request)
+    challenge = _wa.b64url_encode(secrets.token_bytes(32))
 
-    user = await get_user_by_email(db_session, email=email)
+    if not identifier:
+        if mfa_token:
+            raise HTTPException(status_code=400, detail="Email is required for biometric verification.")
+        _wa.store_challenge(challenge, {
+            "user_id": None,
+            "email": None,
+            "rp_id": rp_id,
+            "action": "login",
+            "remember_me": remember_me,
+        }, ttl_seconds=300)
+        return {
+            "challenge": challenge,
+            "rpId": rp_id,
+            "timeout": 60000,
+            "userVerification": "required",
+            "allowCredentials": [],
+        }
+
+    user = None
+    if "@" in identifier:
+        user = await get_user_by_email(db_session, email=identifier.lower())
+    else:
+        user = await get_user_by_account_number(db_session, account_number=identifier)
+        if not user:
+            user = await get_user_by_email(db_session, email=identifier.lower())
+
     creds = [c for c in await _get_user_biometric_credentials(db_session, user.id) if c.get("public_key_pem")] if user else []
     if not user or not creds:
         raise HTTPException(status_code=404, detail="No compliant biometric passkey available for this request.")
 
-    rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
-    challenge = _wa.b64url_encode(secrets.token_bytes(32))
     _wa.store_challenge(challenge, {
         "user_id": user.id,
         "email": user.email,
@@ -1784,7 +1853,11 @@ async def biometric_login_verify(
             detail="Device biometric / screenlock verification failed (User Verification flag missing).",
         )
 
-    user = await get_user_by_email(db_session, email=rec["email"])
+    user = (
+        await get_user_by_email(db_session, email=rec["email"])
+        if rec.get("email")
+        else await _find_user_by_biometric_credential_id(db_session, credential_id)
+    )
     if not user:
         raise HTTPException(status_code=401, detail="Account not found.")
 
@@ -1875,7 +1948,7 @@ async def step_up_options(
     action = (payload.get("action") or "transfer").strip()[:64]
     creds = [c for c in await _get_user_biometric_credentials(db_session, current_user.id) if c.get("public_key_pem")]
     factors = await get_user_security_factors(db_session, current_user)
-    rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
+    rp_id = _resolve_rp_id(request)
     challenge = _wa.b64url_encode(secrets.token_bytes(32))
     _wa.store_challenge(challenge, {
         "user_id": current_user.id,

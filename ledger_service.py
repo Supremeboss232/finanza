@@ -457,12 +457,13 @@ class LedgerService:
         result["difference"] = abs(result["total_debits"] - result["total_credits"])
         result["is_balanced"] = result["difference"] < 0.01  # Allow rounding
         
-        # Check for orphaned entries (no related entry)
+        # Check for orphaned internal transfer debits (missing credit counterpart; external rails intentionally have destination_user_id=None)
         orphaned_result = await db.execute(
             select(func.count(DBLedger.id)).where(
                 and_(
                     DBLedger.related_entry_id.is_(None),
-                    DBLedger.entry_type == "debit"  # Only check debits (they should have a credit)
+                    DBLedger.entry_type == "debit",
+                    DBLedger.destination_user_id.isnot(None),
                 )
             )
         )

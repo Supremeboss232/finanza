@@ -1479,12 +1479,12 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://code.jquery.com; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://code.jquery.com https://challenges.cloudflare.com https://www.google.com https://www.gstatic.com https://recaptcha.net; "
         "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net data:; "
         "img-src 'self' data: blob: https:; "
         "connect-src 'self' https: wss: ws:; "
-        "frame-src 'self' https://www.youtube.com https://youtu.be; "
+        "frame-src 'self' https://www.youtube.com https://youtu.be https://challenges.cloudflare.com https://www.google.com https://recaptcha.net; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';"
     )
     if (settings.ENVIRONMENT or "development").lower() == "production":
@@ -3929,7 +3929,7 @@ async def update_user_profile(
 
             user.is_active = request.is_active
 
-        if request.is_admin is not None:
+        if getattr(request, "is_admin", None) is not None:
 
             user.is_admin = request.is_admin
 
@@ -3953,27 +3953,27 @@ async def update_user_profile(
 
                 "id": user.id,
 
-                "full_name": user.full_name,
+                "full_name": getattr(user, "full_name", None),
 
                 "email": user.email,
 
-                "phone": user.phone,
+                "phone": getattr(user, "phone", None),
 
-                "address": user.address,
+                "address": getattr(user, "address", None),
 
-                "region": user.region,
+                "region": getattr(user, "region", None),
 
-                "country": user.country,
+                "country": getattr(user, "country", None),
 
-                "account_number": user.account_number,
+                "account_number": getattr(user, "account_number", None),
 
-                "account_type": user.account_type,
+                "account_type": getattr(user, "account_type", None),
 
-                "is_active": user.is_active,
+                "is_active": getattr(user, "is_active", True),
 
-                "is_admin": user.is_admin,
+                "is_admin": getattr(user, "is_admin", False),
 
-                "updated_at": user.updated_at
+                "updated_at": getattr(user, "updated_at", None)
 
             }
 

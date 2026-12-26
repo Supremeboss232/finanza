@@ -761,12 +761,15 @@ Dear Customer,<br><br>Your identity verification (KYC) submission has been decli
                 // Process selected ids one by one via async fetch or bulk API if exists
                 for (let id of selectedIds) {
                     const endpoint = `/api/admin/kyc/${id}/${bulkActionType}`;
+                    const rawTok = localStorage.getItem('token') || localStorage.getItem('access_token');
+                    const hdrs = { 'Content-Type': 'application/json' };
+                    if (rawTok && rawTok !== 'cookie-session' && rawTok !== 'null' && rawTok !== 'undefined') {
+                        hdrs['Authorization'] = 'Bearer ' + rawTok;
+                    }
                     await fetch(endpoint, {
                         method: 'POST',
-                        headers: { 
-                            'Content-Type': 'application/json',
-                            'Authorization': 'Bearer ' + localStorage.getItem('token') 
-                        },
+                        credentials: 'include',
+                        headers: hdrs,
                         body: JSON.stringify({ notes: `Bulk Action: ${bulkActionType}`, reason_code: reason })
                     });
                 }

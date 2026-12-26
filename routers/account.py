@@ -1,4 +1,5 @@
 from io import BytesIO
+import base64
 import json
 from pathlib import Path
 import uuid
@@ -16,6 +17,26 @@ UPLOAD_DIR = Path("static") / "uploads" / "profile_pics"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_AVATAR_BYTES = 5 * 1024 * 1024
 ALLOWED_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
+
+
+def encode_avatar_for_db(contents: bytes, ext: str) -> tuple[str, str]:
+    """Create a compact WebP/JPEG thumbnail data payload so avatars survive container restarts."""
+    mime_map = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif"}
+    mime = mime_map.get(ext, "image/png")
+    try:
+        with Image.open(BytesIO(contents)) as img:
+            img = img.convert("RGBA" if ext in ("png", "webp") else "RGB")
+            img.thumbnail((320, 320))
+            buf = BytesIO()
+            save_fmt = "WEBP" if ext == "webp" else ("PNG" if ext == "png" else "JPEG")
+            img.save(buf, format=save_fmt, quality=82 if save_fmt != "PNG" else 90)
+            out_bytes = buf.getvalue()
+            out_mime = "image/webp" if save_fmt == "WEBP" else ("image/png" if save_fmt == "PNG" else "image/jpeg")
+            return base64.b64encode(out_bytes).decode("ascii"), out_mime
+    except Exception:
+        if len(contents) <= 350 * 1024:
+            return base64.b64encode(contents).decode("ascii"), mime
+        return "", mime
 
 
 @router.post("/upload-profile-picture")
@@ -57,6 +78,7 @@ async def upload_profile_picture(
     save_path = UPLOAD_DIR / filename
     save_path.write_bytes(contents)
     public_url = f"/static/uploads/profile_pics/{filename}"
+    avatar_b64, avatar_mime = encode_avatar_for_db(contents, ext)
 
     res = await db_session.execute(
         select(UserSettings).where(UserSettings.user_id == current_user.id)
@@ -70,6 +92,10 @@ async def upload_profile_picture(
     except Exception:
         prefs = {}
     prefs["avatar_url"] = public_url
+    prefs["profile_picture_url"] = public_url
+    if avatar_b64:
+        prefs["profile_picture_data"] = avatar_b64
+        prefs["profile_picture_mime"] = avatar_mime
     settings_row.preferences = json.dumps(prefs)
     await db_session.commit()
 

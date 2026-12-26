@@ -76,7 +76,17 @@
 
     async function api(url, options = {}) {
         const opts = Object.assign({ credentials: 'include' }, options);
-        opts.headers = getAuthHeaders(options.headers || {}, opts.method || 'GET');
+        const methodUpper = String(opts.method || 'GET').toUpperCase();
+        opts.headers = getAuthHeaders(options.headers || {}, methodUpper);
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(methodUpper) && !readCookie('csrf_token')) {
+            try {
+                await fetch('/api/v1/auth/csrf-token', { method: 'GET', credentials: 'include' });
+                const freshCsrf = readCookie('csrf_token');
+                if (freshCsrf && !opts.headers['X-CSRF-Token'] && !opts.headers['x-csrf-token']) {
+                    opts.headers['X-CSRF-Token'] = freshCsrf;
+                }
+            } catch (_) {}
+        }
         if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)) {
             opts.headers['Content-Type'] = 'application/json';
             opts.body = JSON.stringify(opts.body);
@@ -618,10 +628,10 @@
         if (nameEl) nameEl.textContent = u.full_name || u.username || 'Client';
         if (emailEl) emailEl.textContent = u.email || '';
         if (avatarEl) {
+            const initials = (u.full_name || u.email || 'FB').split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase();
             if (u.profile_picture_url || u.avatar_url) {
-                avatarEl.innerHTML = `<img src="${u.profile_picture_url || u.avatar_url}" alt="Avatar" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
+                avatarEl.innerHTML = `<img src="${u.profile_picture_url || u.avatar_url}" alt="Avatar" style="width:100%;height:100%;border-radius:50%;object-fit:cover;" onerror="this.parentElement.textContent='${initials}'">`;
             } else {
-                const initials = (u.full_name || u.email || 'FB').split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase();
                 avatarEl.textContent = initials;
             }
         }

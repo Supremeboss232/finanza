@@ -16,6 +16,14 @@
 <body data-page-title="Move Money &amp; Global Corridors" data-page-subtitle="Instant Finanza P2P, Domestic ACH/FedNow, Cross-Border Payrail Remittance Switch &amp; Standing Orders">
 
 <div id="bank-page-content" style="display:none;">
+    <div id="transferEligibilityBanner" class="alert alert-warning d-none align-items-center justify-content-between gap-3 mb-4" role="alert">
+        <div>
+            <i class="fas fa-shield-halved me-2"></i>
+            <span id="transferEligibilityText">Verification required before sending outbound transfers.</span>
+        </div>
+        <a id="transferEligibilityLink" href="/user/kyc" class="btn btn-sm btn-warning fw-semibold text-nowrap">Complete Verification</a>
+    </div>
+
     <!-- Navigation Tabs -->
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
         <div class="fb-tabs" id="transferNavTabs">
@@ -601,14 +609,41 @@ async function executeTransferWithStepUp(bodyPayload) {
     const idempotencyKey = (window.crypto && typeof window.crypto.randomUUID === 'function')
         ? window.crypto.randomUUID()
         : ('tr-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+    const reqHeaders = { 'Idempotency-Key': idempotencyKey };
+
+    // Pre-check KYC/email verification & security step-up requirements before POSTing so valid transfers
+    // prompt PIN/biometrics/TOTP immediately without triggering a spurious 403 in browser console.
+    try {
+        const sec = await FinanzaShell.api('/api/v1/auth/transfer-pin/status');
+        if (sec) {
+            if (sec.is_verified === false) {
+                throw new Error('Please verify your email address at /verify-email before initiating transfers.');
+            }
+            if (sec.kyc_approved === false) {
+                throw new Error(`Identity verification (KYC) approval is required before sending transfers (current status: ${sec.kyc_status || 'pending'}).`);
+            }
+            const amt = Number(bodyPayload.amount || 0);
+            const scaThreshold = Number(sec.sca_step_up_threshold_usd || 2500);
+            const needsPin = !!sec.has_transfer_pin && amt > 0;
+            const needsSca = (!!sec.has_biometrics || !!sec.mfa_enabled) && amt >= scaThreshold;
+            if (needsPin || needsSca) {
+                reqHeaders['X-Step-Up-Token'] = await promptTransferStepUp(bodyPayload);
+            }
+        }
+    } catch (preErr) {
+        if (preErr && preErr.message && /verify|kyc|cancelled|step-up|pin|biometric/i.test(preErr.message) && !preErr.status) {
+            throw preErr;
+        }
+    }
+
     try {
         return await FinanzaShell.api('/api/user/transfers', {
             method: 'POST',
-            headers: { 'Idempotency-Key': idempotencyKey },
+            headers: reqHeaders,
             body: bodyPayload
         });
     } catch (err) {
-        if (err && err.status === 403 && /step-up|mfa|biometric/i.test(err.message || '')) {
+        if (err && err.status === 403 && !reqHeaders['X-Step-Up-Token'] && /step-up|mfa|biometric|transfer pin|pin/i.test(err.message || '')) {
             const stepUpToken = await promptTransferStepUp(bodyPayload);
             return await FinanzaShell.api('/api/user/transfers', {
                 method: 'POST',
@@ -698,11 +733,35 @@ async function loadTransfersWorkspace() {
     updateIntlPreview();
 
     try {
-        const [accRes, recRes, trfRes] = await Promise.allSettled([
+        const [accRes, recRes, trfRes, secRes] = await Promise.allSettled([
             FinanzaShell.api('/api/user/accounts'),
             FinanzaShell.api('/api/user/recipients'),
-            FinanzaShell.api('/api/user/transfers?limit=25')
+            FinanzaShell.api('/api/user/transfers?limit=25'),
+            FinanzaShell.api('/api/v1/auth/transfer-pin/status')
         ]);
+
+        const bannerEl = document.getElementById('transferEligibilityBanner');
+        const bannerTxt = document.getElementById('transferEligibilityText');
+        const bannerLnk = document.getElementById('transferEligibilityLink');
+        if (bannerEl && secRes.status === 'fulfilled' && secRes.value) {
+            const sec = secRes.value;
+            if (sec.is_verified === false) {
+                bannerTxt.textContent = 'Email verification is required before sending outbound transfers.';
+                bannerLnk.href = '/verify-email';
+                bannerLnk.textContent = 'Verify Email';
+                bannerEl.classList.remove('d-none');
+                bannerEl.classList.add('d-flex');
+            } else if (sec.kyc_approved === false) {
+                bannerTxt.textContent = `KYC identity verification is currently "${sec.kyc_status || 'not_started'}". Outbound transfers unlock once your KYC is approved.`;
+                bannerLnk.href = '/user/kyc';
+                bannerLnk.textContent = 'Go to KYC Verification';
+                bannerEl.classList.remove('d-none');
+                bannerEl.classList.add('d-flex');
+            } else {
+                bannerEl.classList.add('d-none');
+                bannerEl.classList.remove('d-flex');
+            }
+        }
 
         const accounts = accRes.status === 'fulfilled'
             ? (Array.isArray(accRes.value) ? accRes.value : (accRes.value.accounts || []))

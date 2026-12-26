@@ -1463,8 +1463,11 @@ async def upload_profile_picture(
         save_path = upload_dir / safe_name
         save_path.write_bytes(contents)
         public_url = f"/static/uploads/profile_pics/{safe_name}"
+        from routers.account import encode_avatar_for_db
+        avatar_b64, avatar_mime = encode_avatar_for_db(contents, ext)
     else:
         public_url = "/static/img/team-1.jpg"
+        avatar_b64, avatar_mime = "", ""
 
     result = await db_session.execute(
         select(UserSettings).where(UserSettings.user_id == current_user.id)
@@ -1478,6 +1481,10 @@ async def upload_profile_picture(
     except Exception:
         prefs = {}
     prefs["avatar_url"] = public_url
+    prefs["profile_picture_url"] = public_url
+    if avatar_b64:
+        prefs["profile_picture_data"] = avatar_b64
+        prefs["profile_picture_mime"] = avatar_mime
     settings_row.preferences = json.dumps(prefs)
     await db_session.commit()
 

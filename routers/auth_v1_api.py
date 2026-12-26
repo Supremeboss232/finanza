@@ -1897,9 +1897,22 @@ async def transfer_pin_status(
     db_session: SessionDep,
     current_user: User = Depends(get_current_user),
 ):
-    """Return whether Transfer PIN and biometric/TOTP factors are configured."""
+    """Return Transfer PIN, biometric/TOTP factors, jurisdictional SCA threshold, and KYC/verification readiness."""
     from transfer_auth import get_user_security_factors
-    return {"success": True, **(await get_user_security_factors(db_session, current_user))}
+    from jurisdiction_policy import get_user_country_code, resolve_jurisdiction_profile
+    factors = await get_user_security_factors(db_session, current_user)
+    j_profile = resolve_jurisdiction_profile(get_user_country_code(current_user))
+    is_admin = current_user.email == "admin@admin.com" or bool(getattr(current_user, "is_admin", False))
+    kyc_status = (getattr(current_user, "kyc_status", "") or "not_started").strip().lower()
+    return {
+        "success": True,
+        **factors,
+        "sca_step_up_threshold_usd": float(j_profile.sca_step_up_threshold_usd),
+        "country_code": j_profile.country_code,
+        "is_verified": True if is_admin else bool(getattr(current_user, "is_verified", False)),
+        "kyc_status": kyc_status,
+        "kyc_approved": True if is_admin else (kyc_status == "approved"),
+    }
 
 
 @auth_v1_router.post("/transfer-pin/set")

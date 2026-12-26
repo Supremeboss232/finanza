@@ -30,6 +30,8 @@ import time
 
 import asyncio
 
+from pathlib import Path
+
 
 
 # Token Cleanup Service & Scheduler
@@ -2281,10 +2283,66 @@ app.mount("/img", StaticFiles(directory="static/img"), name="img")
 app.mount("/admin_static", StaticFiles(directory="admin_static"), name="admin_static")
 
 # Also mount the full `static` directory at `/static` to support templates
+# that reference `/static/...` paths, with DB + SVG fallback for ephemeral profile pics.
 
-# that reference `/static/...` paths.
+_DEFAULT_PROFILE_AVATAR_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#6366f1"/>'
+    '</linearGradient></defs>'
+    '<rect width="128" height="128" rx="64" fill="url(#g)"/>'
+    '<circle cx="64" cy="48" r="22" fill="#ffffff" fill-opacity="0.92"/>'
+    '<path d="M24 112c6-22 22-34 40-34s34 12 40 34" fill="#ffffff" fill-opacity="0.92"/>'
+    '</svg>'
+).encode("utf-8")
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
+
+class ResilientStaticFiles(StaticFiles):
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            rel_path = self.get_path(scope).replace("\\", "/").lstrip("/")
+            if rel_path.startswith("uploads/profile_pics/"):
+                filename = Path(rel_path).name
+                disk_file = Path(self.directory) / "uploads" / "profile_pics" / filename
+                if filename and not disk_file.is_file():
+                    from fastapi.responses import Response
+                    import base64 as _b64
+                    import json as _json
+                    from models import UserSettings as _US
+                    try:
+                        async with SessionLocal() as _db:
+                            res = await _db.execute(
+                                select(_US).where(_US.preferences.contains(filename)).limit(1)
+                            )
+                            row = res.scalar_one_or_none()
+                            if row and row.preferences:
+                                prefs = _json.loads(row.preferences)
+                                b64_val = prefs.get("profile_picture_data") if isinstance(prefs, dict) else None
+                                mime = (prefs.get("profile_picture_mime") or "image/webp") if isinstance(prefs, dict) else "image/webp"
+                                if b64_val:
+                                    raw = _b64.b64decode(b64_val.split(",", 1)[-1])
+                                    resp = Response(
+                                        content=raw,
+                                        status_code=200,
+                                        media_type=mime,
+                                        headers={"Cache-Control": "public, max-age=3600"},
+                                    )
+                                    await resp(scope, receive, send)
+                                    return
+                    except Exception:
+                        pass
+                    resp = Response(
+                        content=_DEFAULT_PROFILE_AVATAR_SVG,
+                        status_code=200,
+                        media_type="image/svg+xml",
+                        headers={"Cache-Control": "public, max-age=300"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+        await super().__call__(scope, receive, send)
+
+
+app.mount("/static", ResilientStaticFiles(directory="static"), name="static")
 
 
 

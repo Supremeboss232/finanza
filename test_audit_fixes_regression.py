@@ -1071,6 +1071,34 @@ def test_mfa_signin_audit_login_and_admin_page_403_handling(monkeypatch):
         assert client.get("/user/admin/users", headers=adm_hdr).status_code == 200
         assert client.get("/api/admin/users", headers=adm_hdr).status_code == 200
 
+        # 4. Profile picture 404 fallback + DB persistence & transfer-pin/status readiness fields
+        svg_fb = client.get("/static/uploads/profile_pics/user_2_98f402434557.webp")
+        assert svg_fb.status_code == 200
+        assert "image/svg+xml" in svg_fb.headers.get("content-type", "")
+
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (24, 24), color=(37, 99, 235)).save(buf, format="PNG")
+        up_res = client.post(
+            "/api/user/upload-profile-picture",
+            headers={"Authorization": f"Bearer {u_tok}"},
+            files={"file": ("avatar.png", buf.getvalue(), "image/png")},
+        )
+        assert up_res.status_code == 200, up_res.text
+        pic_url = up_res.json()["url"]
+        disk_pic = Path(__file__).resolve().parent / pic_url.lstrip("/")
+        if disk_pic.exists():
+            disk_pic.unlink()
+        db_fb = client.get(pic_url)
+        assert db_fb.status_code == 200
+        assert db_fb.headers.get("content-type", "").startswith("image/")
+
+        tp_status = client.get("/api/v1/auth/transfer-pin/status", headers={"Authorization": f"Bearer {u_tok}"})
+        assert tp_status.status_code == 200, tp_status.text
+        tp_j = tp_status.json()
+        assert "sca_step_up_threshold_usd" in tp_j and tp_j["kyc_approved"] is False
+
         with SyncSessionLocal() as db:
             au = db.query(DBUser).filter(DBUser.email == adm_email).first()
             au.mfa_enabled = False

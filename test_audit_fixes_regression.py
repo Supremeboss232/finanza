@@ -953,3 +953,127 @@ def test_admin_multi_account_and_cards_and_fund_approvals(monkeypatch):
         assert app_cc2.status_code == 200, app_cc2.text
         assert app_cc2.json()["status"] == "issued"
     get_rate_limiter().requests.clear()
+
+
+def test_mfa_signin_audit_login_and_admin_page_403_handling(monkeypatch):
+    """Verify MFA signin order, unauthenticated /api/v1/audit/login 200, and clean admin 403 HTML."""
+    import uuid
+    from pathlib import Path
+    import pyotp
+    import main
+    import routers.auth_v1_api as auth_v1
+    from models import User as DBUser
+    from database import SyncSessionLocal
+    from mfa_service import MFAService
+    from rate_limiter_service import get_rate_limiter
+
+    async def _noop_email(*args, **kwargs):
+        return {"success": True}
+
+    monkeypatch.setattr(auth_v1, "send_email", _noop_email, raising=False)
+    get_rate_limiter().requests.clear()
+
+    signin_html = (Path(__file__).resolve().parent / "static" / "signin.html").read_text(encoding="utf-8")
+    mfa_html = (Path(__file__).resolve().parent / "static" / "mfa_verify.html").read_text(encoding="utf-8")
+    assert signin_html.index("data.mfa_required === true") < signin_html.index("CRITICAL SECURITY CHECK #1")
+    assert "mfa_next_url" in signin_html and "mfa_next_url" in mfa_html
+
+    with TestClient(main.app) as client:
+        # 1. /api/v1/audit/login allows unauthenticated telemetry (even with stale cookies) -> 200
+        csrf_resp = client.get("/api/v1/auth/csrf-token")
+        assert csrf_resp.status_code == 200
+        client.cookies.set("csrf_token", csrf_resp.json()["csrf_token"])
+        client.cookies.set("access_token", "expired.stale.jwt")
+        al = client.post(
+            "/api/v1/audit/login",
+            json={"username": "admin@admin.com", "success": False, "mfa_required": True},
+        )
+        assert al.status_code == 200, al.text
+        client.cookies.clear()
+
+        # Protected audit endpoints must remain strictly protected
+        assert client.post("/api/v1/audit/dashboard-session", json={"actions": []}).status_code == 401
+        assert client.get("/api/v1/audit/verify-chain").status_code == 401
+
+        # 2. Browser GET /user/admin/users without auth redirects to /signin?...next=/user/admin/users
+        unauth_nav = client.get("/user/admin/users", headers={"Accept": "text/html"}, follow_redirects=False)
+        assert unauth_nav.status_code == 302
+        assert "next=/user/admin/users" in unauth_nav.headers.get("location", "")
+
+        # Standard user hitting /user/admin/users with Accept: text/html receives clean 403 HTML (API keeps JSON)
+        cust_email = f"non_admin_403_{uuid.uuid4().hex[:6]}@example.com"
+        reg_c = client.post("/api/v1/auth/register", json={
+            "full_name": "Customer 403",
+            "email": cust_email,
+            "password": "StrongPassword!123",
+            "confirm_password": "StrongPassword!123",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+        })
+        assert reg_c.status_code == 201, reg_c.text
+
+        adm_email = f"mfa_admin_{uuid.uuid4().hex[:6]}@example.com"
+        reg_a = client.post("/api/v1/auth/register", json={
+            "full_name": "MFA Admin",
+            "email": adm_email,
+            "password": "StrongPassword!123",
+            "confirm_password": "StrongPassword!123",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+        })
+        assert reg_a.status_code == 201, reg_a.text
+
+        totp_raw = MFAService.generate_secret()
+        totp_stored = MFAService.encrypt_secret(totp_raw) or totp_raw
+        with SyncSessionLocal() as db:
+            cu = db.query(DBUser).filter(DBUser.email == cust_email).first()
+            cu.is_verified = True
+            au = db.query(DBUser).filter(DBUser.email == adm_email).first()
+            au.is_verified = True
+            au.is_admin = True
+            au.admin_role = "SUPER_ADMIN"
+            au.mfa_enabled = True
+            au.mfa_secret = totp_stored
+            db.commit()
+
+        u_tok = client.post("/api/v1/auth/login", data={"username": cust_email, "password": "StrongPassword!123"}).json()["access_token"]
+        non_admin_nav = client.get(
+            "/user/admin/users",
+            headers={"Authorization": f"Bearer {u_tok}", "Accept": "text/html"},
+        )
+        assert non_admin_nav.status_code == 403
+        assert "text/html" in non_admin_nav.headers.get("content-type", "")
+        assert "Sign In with Admin Account" in non_admin_nav.text
+
+        # Clear customer cookie before testing MFA admin login
+        client.cookies.clear()
+
+        # 3. Admin MFA challenge -> mfa-verify -> /user/admin/users & /api/admin/users
+        step1 = client.post("/api/v1/auth/login", data={"username": adm_email, "password": "StrongPassword!123"})
+        assert step1.status_code == 200, step1.text
+        s1 = step1.json()
+        assert s1.get("mfa_required") is True
+        assert s1.get("mfa_token") and s1.get("email") == adm_email
+        assert "access_token" not in s1
+
+        code = pyotp.TOTP(totp_raw).now()
+        client.cookies.set("csrf_token", csrf_resp.json()["csrf_token"])
+        client.cookies.set("access_token", "expired.stale.jwt")
+        step2 = client.post(
+            "/api/v1/auth/mfa-verify",
+            json={"mfa_token": s1["mfa_token"], "code": code},
+        )
+        assert step2.status_code == 200, step2.text
+        s2 = step2.json()
+        assert s2.get("success") is True and s2.get("access_token") and s2.get("is_admin") is True
+
+        adm_hdr = {"Authorization": f"Bearer {s2['access_token']}"}
+        assert client.get("/user/admin/users", headers=adm_hdr).status_code == 200
+        assert client.get("/api/admin/users", headers=adm_hdr).status_code == 200
+
+        with SyncSessionLocal() as db:
+            au = db.query(DBUser).filter(DBUser.email == adm_email).first()
+            au.mfa_enabled = False
+            au.mfa_secret = None
+            db.commit()
+    get_rate_limiter().requests.clear()

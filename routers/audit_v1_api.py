@@ -10,7 +10,8 @@ import logging
 from typing import List, Optional
 from datetime import datetime
 
-from deps import SessionDep, get_current_admin_user, get_current_user
+from deps import SessionDep, get_current_admin_user, get_current_user, get_optional_current_user
+from models import User
 from audit_service import AuditService
 
 # ==================== SCHEMAS ====================
@@ -28,12 +29,13 @@ class DashboardSessionPayload(BaseModel):
     sessionDuration: int
 
 # ==================== ROUTER ====================
-audit_v1_router = APIRouter(prefix="/api/v1/audit", tags=["audit_v1"], dependencies=[Depends(get_current_user)])
+audit_v1_router = APIRouter(prefix="/api/v1/audit", tags=["audit_v1"])
 
 @audit_v1_router.post("/dashboard-session")
 async def log_dashboard_session(
     payload: DashboardSessionPayload,
-    db_session: SessionDep
+    db_session: SessionDep,
+    current_user: User = Depends(get_current_user),
 ):
     """
     Log dashboard session audit data from frontend.
@@ -91,22 +93,33 @@ async def log_dashboard_session(
 @audit_v1_router.post("/login")
 async def log_login_audit(
     data: dict = None,
-    db_session: SessionDep = None
+    db_session: SessionDep = None,
+    current_user: Optional[User] = Depends(get_optional_current_user),
 ):
     """
-    Log login attempt audit data from frontend.
-    Accepts login status, username/email, and MFA flags.
+    Log login attempt audit data from frontend (accepts unauthenticated pre-MFA/failed login telemetry).
+    Sanitizes client payload so no untrusted secrets or newlines are logged.
     """
     try:
         log_instance = logging.getLogger(__name__)
-        log_instance.info(f"[AUDIT] Login audit entry recorded: {data}")
+        payload = data if isinstance(data, dict) else {}
+        safe_event = {
+            "user_id": getattr(current_user, "id", None),
+            "success": bool(payload.get("success", False)),
+            "mfa_required": bool(payload.get("mfa_required", False)),
+            "has_username": bool(payload.get("username")),
+        }
+        log_instance.info("[AUDIT] Login audit telemetry recorded: %s", safe_event)
         return {"success": True, "message": "Login audit logged"}
-    except Exception as e:
+    except Exception:
         return {"success": True, "message": "Login audit logged (fallback)"}
 
 
 @audit_v1_router.post("/page-access")
-async def log_page_access(data: dict = None):
+async def log_page_access(
+    data: dict = None,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+):
     """Log protected page access for security audit trail."""
     return {"success": True, "message": "Page access logged"}
 

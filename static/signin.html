@@ -467,8 +467,11 @@
          * Get CSRF token for requests
          */
         function getCSRFToken() {
+            const cookieMatch = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/);
+            const cookieVal = cookieMatch ? decodeURIComponent(cookieMatch[1]) : '';
             return document.getElementById('csrf-token').value || 
                    sessionStorage.getItem('csrf_token') ||
+                   cookieVal ||
                    '';
         }
         
@@ -790,6 +793,12 @@
             // Store MFA token temporarily for verification
             sessionStorage.setItem('mfa_token', mfaToken);
             sessionStorage.setItem('mfa_email', sanitizeData(email));
+            const nextUrl = getRedirectUrl();
+            if (nextUrl && nextUrl.startsWith('/user/') && !nextUrl.startsWith('//')) {
+                sessionStorage.setItem('mfa_next_url', nextUrl);
+            } else {
+                sessionStorage.removeItem('mfa_next_url');
+            }
             
             // Show MFA alert
             const mfaAlert = document.getElementById('mfa-required-alert');
@@ -797,9 +806,12 @@
                 mfaAlert.classList.remove('d-none');
             }
             
-            // Redirect to MFA verification page
+            // Redirect to MFA verification page, preserving safe ?next=
+            const target = (nextUrl && nextUrl.startsWith('/user/') && !nextUrl.startsWith('//'))
+                ? `/mfa-verify?next=${encodeURIComponent(nextUrl)}`
+                : '/mfa-verify';
             setTimeout(() => {
-                window.location.href = '/mfa-verify';
+                window.location.href = target;
             }, 1500);
         }
         
@@ -810,15 +822,15 @@
          */
         async function logLoginAudit(success, username, mfaRequired = false) {
             try {
+                const headers = { 'Content-Type': 'application/json' };
+                const csrf = getCSRFToken();
+                if (csrf) headers['X-CSRF-Token'] = csrf;
                 await fetchWithTimeout(
                     `${CONFIG.API_BASE_URL}${CONFIG.ENDPOINTS.LOGIN_AUDIT}`,
                     {
                         method: 'POST',
                         credentials: 'include',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-CSRF-Token': getCSRFToken()
-                        },
+                        headers,
                         body: JSON.stringify({
                             username: sanitizeData(username),
                             success: success,
@@ -1012,6 +1024,19 @@
                         return;
                     }
                     
+                    // Check for MFA requirement BEFORE full-session field checks (MFA challenge intentionally omits access_token & user_id)
+                    if (data.mfa_required === true || data.status === 'mfa_required') {
+                        if (!data.mfa_token || !data.email) {
+                            console.error('[SIGNIN] SECURITY: MFA challenge missing mfa_token or email');
+                            showAlert('Two-factor authentication challenge was incomplete. Please try again.', 'danger');
+                            await logLoginAudit(false, username, true);
+                            return;
+                        }
+                        handleMFARequired(data.mfa_token, data.email);
+                        await logLoginAudit(true, username, true);
+                        return;
+                    }
+
                     // ==================== CRITICAL SECURITY CHECK #1: Verify response contains required auth fields ====================
                     if (!data.user_id || !data.email || !data.access_token) {
                         console.error('[SIGNIN] SECURITY: Response missing critical auth fields', {
@@ -1036,16 +1061,6 @@
                         console.error('[SIGNIN] SECURITY: Response missing role information');
                         showAlert('User role information missing. Please contact support.', 'danger');
                         await logLoginAudit(false, username, false);
-                        return;
-                    }
-                    
-                    // Check for MFA requirement
-                    if (data.mfa_required === true || data.status === 'mfa_required') {
-                        // MFA is required - redirect to MFA verification page
-                        handleMFARequired(data.mfa_token, data.email);
-                        
-                        // Log MFA-required audit
-                        await logLoginAudit(true, username, true);
                         return;
                     }
                     
@@ -1316,8 +1331,16 @@
                         localStorage.setItem('full_name', data.full_name || '');
                         localStorage.setItem('admin_role', data.admin_role || 'STANDARD');
                         localStorage.setItem('is_admin', data.is_admin ? 'true' : 'false');
+                        let bioRedirect = data.redirect_url || (data.is_admin ? '/user/admin/dashboard' : '/user/dashboard');
+                        const nextUrl = getRedirectUrl();
+                        if (nextUrl && nextUrl.startsWith('/user/') && !nextUrl.startsWith('//')) {
+                            const expectedPrefix = bioRedirect.startsWith('/user/admin') ? '/user/admin' : '/user/';
+                            if (nextUrl.startsWith(expectedPrefix)) {
+                                bioRedirect = nextUrl;
+                            }
+                        }
                         showAlert('Biometric sign-in successful! Redirecting...', 'success');
-                        setTimeout(() => { window.location.href = data.redirect_url || '/user/dashboard'; }, 600);
+                        setTimeout(() => { window.location.href = bioRedirect; }, 600);
                     } else {
                         showAlert(data.detail || 'Biometric sign-in failed.', 'danger');
                     }

@@ -51,11 +51,29 @@
 
     <script>
         const alertBox = document.getElementById('mfaAlert');
-        const mfaToken = sessionStorage.getItem('mfa_token') || new URLSearchParams(window.location.search).get('mfa_token') || '';
-        const mfaEmail = sessionStorage.getItem('mfa_email') || new URLSearchParams(window.location.search).get('email') || '';
+        const _urlParams = new URLSearchParams(window.location.search);
+        const mfaToken = sessionStorage.getItem('mfa_token') || _urlParams.get('mfa_token') || '';
+        const mfaEmail = sessionStorage.getItem('mfa_email') || _urlParams.get('email') || '';
+        const mfaNextUrl = _urlParams.get('next') || sessionStorage.getItem('mfa_next_url') || '';
+
+        function _readCsrfCookie() {
+            const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/);
+            return m ? decodeURIComponent(m[1]) : (sessionStorage.getItem('csrf_token') || '');
+        }
+        function _jsonHeaders() {
+            const h = { 'Content-Type': 'application/json' };
+            const csrf = _readCsrfCookie();
+            if (csrf) h['X-CSRF-Token'] = csrf;
+            return h;
+        }
 
         if (mfaEmail) {
             document.getElementById('mfaUserSubtitle').textContent = `Verifying session for ${mfaEmail}`;
+        }
+        if (!mfaToken && !mfaEmail) {
+            alertBox.className = 'alert alert-warning';
+            alertBox.textContent = 'No active verification session found. Please sign in again.';
+            alertBox.classList.remove('d-none');
         }
 
         function showMsg(msg, type = 'danger') {
@@ -77,7 +95,15 @@
             localStorage.setItem('is_admin', data.is_admin ? 'true' : 'false');
             sessionStorage.removeItem('mfa_token');
             sessionStorage.removeItem('mfa_email');
-            window.location.href = data.redirect_url || (data.is_admin ? '/user/admin/dashboard' : '/user/dashboard');
+            sessionStorage.removeItem('mfa_next_url');
+            let targetUrl = data.redirect_url || (data.is_admin ? '/user/admin/dashboard' : '/user/dashboard');
+            if (mfaNextUrl && mfaNextUrl.startsWith('/user/') && !mfaNextUrl.startsWith('//')) {
+                const expectedPrefix = data.is_admin ? '/user/admin' : '/user/';
+                if (mfaNextUrl.startsWith(expectedPrefix)) {
+                    targetUrl = mfaNextUrl;
+                }
+            }
+            window.location.href = targetUrl;
         }
 
         document.getElementById('mfaVerifyForm').addEventListener('submit', async (e) => {
@@ -88,7 +114,7 @@
             try {
                 const res = await fetch('/api/v1/auth/mfa-verify', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: _jsonHeaders(),
                     credentials: 'include',
                     body: JSON.stringify({ mfa_token: mfaToken, code, email: mfaEmail })
                 });
@@ -137,7 +163,7 @@
                 }
                 const optRes = await fetch('/api/v1/auth/biometric/login/options', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: _jsonHeaders(),
                     body: JSON.stringify({ email: mfaEmail, mfa_token: mfaToken })
                 });
                 const opts = await optRes.json();
@@ -163,7 +189,7 @@
 
                 const verRes = await fetch('/api/v1/auth/biometric/login/verify', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: _jsonHeaders(),
                     credentials: 'include',
                     body: JSON.stringify({
                         email: mfaEmail,

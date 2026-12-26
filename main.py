@@ -1512,6 +1512,7 @@ async def csrf_protection_middleware(request: Request, call_next):
                 "/api/v1/settlement/webhook",
                 "/api/v1/settlement/ach",
                 "/api/v1/auth/login",
+                "/api/v1/auth/mfa-verify",
                 "/api/v1/auth/register",
                 "/api/v1/auth/signup",
                 "/api/v1/auth/forgot-password",
@@ -1520,6 +1521,8 @@ async def csrf_protection_middleware(request: Request, call_next):
                 "/api/v1/auth/biometric/login/options",
                 "/api/v1/auth/biometric/login/verify",
                 "/api/v1/auth/logout",
+                "/api/v1/audit/login",
+                "/api/v1/audit/page-access",
             )
         )
 
@@ -2211,6 +2214,46 @@ async def custom_http_exception_handler(request: Request, exc: HTTPException):
     headers = dict(getattr(exc, "headers", None) or {})
     if is_auth_error:
         headers["X-Auth-Redirect"] = "/signin?session_expired=true&logged_out=1"
+
+    # Provide a clean HTML error page with sign-in / dashboard actions when a browser directly
+    # navigates to a protected admin/user page and receives 403 Forbidden (instead of raw JSON).
+    if exc.status_code == 403 and is_page_navigation and ("text/html" in accept or sec_fetch_mode == "navigate"):
+        from fastapi.responses import HTMLResponse
+        import html as _html
+        safe_detail = _html.escape(detail_str or "Access denied for this account or role.")
+        next_param = f"&next={_url_quote(path)}" if path.startswith("/user/") else ""
+        signin_link = f"/signin?logged_out=1{next_param}"
+        html_body = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Access Restricted | Finanza Bank</title>
+  <style>
+    body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f6f9; color: #1e293b; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }}
+    .card {{ background: #fff; border-radius: 14px; box-shadow: 0 12px 32px rgba(15,23,42,.08); max-width: 480px; width: 100%; padding: 32px; text-align: center; }}
+    .badge {{ display: inline-block; padding: 6px 12px; border-radius: 999px; background: #fef2f2; color: #b91c1c; font-weight: 600; font-size: 13px; margin-bottom: 12px; }}
+    h1 {{ font-size: 22px; margin: 0 0 10px; }}
+    p {{ color: #475569; font-size: 15px; line-height: 1.5; margin: 0 0 24px; }}
+    .actions {{ display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }}
+    a {{ text-decoration: none; padding: 10px 18px; border-radius: 8px; font-weight: 600; font-size: 14px; }}
+    .primary {{ background: #2563eb; color: #fff; }}
+    .secondary {{ background: #e2e8f0; color: #1e293b; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">403 &bull; Access Restricted</div>
+    <h1>Administrator Permission Required</h1>
+    <p>{safe_detail}</p>
+    <div class="actions">
+      <a class="primary" href="{signin_link}">Sign In with Admin Account</a>
+      <a class="secondary" href="/user/dashboard">Go to Dashboard</a>
+    </div>
+  </div>
+</body>
+</html>"""
+        return HTMLResponse(content=html_body, status_code=403, headers=headers)
 
     return JSONResponse(
         status_code=exc.status_code,

@@ -341,9 +341,25 @@ def get_effective_permissions(current_user) -> List[str]:
     return effective
 
 
+def _is_admin_account(current_user) -> bool:
+    if not current_user:
+        return False
+    if getattr(current_user, "is_admin", False):
+        return True
+    try:
+        from config import settings as _app_settings
+        email = (getattr(current_user, "email", "") or "").lower().strip()
+        admin_email = (getattr(_app_settings, "ADMIN_EMAIL", "") or "").lower().strip()
+        if admin_email and email == admin_email:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def has_permission(current_user, permission: str) -> bool:
     """Check whether `current_user` holds `permission` (supporting wildcards & synonyms)."""
-    if not current_user or not getattr(current_user, "is_admin", False):
+    if not _is_admin_account(current_user):
         return False
 
     role = resolve_admin_role(current_user)
@@ -390,7 +406,7 @@ def can_access_admin_page(current_user, page_path: str) -> bool:
     Determine whether `current_user` is permitted to open `page_path` according to ROLE_MATRIX
     and any custom permissions granted to the admin.
     """
-    if not current_user or not getattr(current_user, "is_admin", False):
+    if not _is_admin_account(current_user):
         return False
     role = resolve_admin_role(current_user)
     if role == "SUPER_ADMIN":

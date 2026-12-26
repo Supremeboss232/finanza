@@ -359,9 +359,11 @@ async def get_admin_user_info(current_user: User = Depends(get_current_admin_use
 
 def _serve_admin_page(request: Request, current_user: User, file_path: Path) -> FileResponse:
     """Validate admin authentication and 5-tier RBAC page authorization before serving any admin HTML file."""
+    from config import settings as _app_settings
     if not current_user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
-    if not current_user.is_admin:
+    is_admin_user = current_user.email == _app_settings.ADMIN_EMAIL or bool(current_user.is_admin)
+    if not is_admin_user:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
     import rbac
     if not rbac.can_access_admin_page(current_user, request.url.path):

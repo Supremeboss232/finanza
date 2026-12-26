@@ -1099,6 +1099,33 @@ def test_mfa_signin_audit_login_and_admin_page_403_handling(monkeypatch):
         tp_j = tp_status.json()
         assert "sca_step_up_threshold_usd" in tp_j and tp_j["kyc_approved"] is False
 
+        # 5. Send money out across all UI transfer types (P2P, FedNow, ACH, Domestic Wire, Intl Wire, Scheduled)
+        with SyncSessionLocal() as db:
+            cu = db.query(DBUser).filter(DBUser.email == cust_email).first()
+            cu.kyc_status = "approved"
+            from models import Account as DBAccount
+            from decimal import Decimal
+            acc = db.query(DBAccount).filter(DBAccount.owner_id == cu.id).first()
+            acc.balance = Decimal("5000.00")
+            db.commit()
+
+        u_hdr_trf = {"Authorization": f"Bearer {u_tok}"}
+        for ttype, extra in (
+            ("p2p_transfer", {"recipient_name": "Jane Doe", "recipient_account": "9988776655"}),
+            ("fednow_instant", {"recipient_name": "Jane Doe", "recipient_account": "1122334455", "routing_number": "021000021"}),
+            ("ach_transfer", {"recipient_name": "Jane Doe", "recipient_account": "1122334455", "routing_number": "021000021"}),
+            ("domestic_wire", {"recipient_name": "Jane Doe", "recipient_account": "1122334455", "routing_number": "021000021"}),
+            ("international_wire", {"recipient_name": "Hans Muller", "recipient_account": "DE89370400440532013000", "routing_number": "COBADEFFXXX", "country": "DE", "currency": "EUR", "save_recipient": True}),
+            ("scheduled_monthly_transfer", {"recipient_name": "Rent Landlord", "recipient_account": "4455667788"}),
+        ):
+            r_trf = client.post(
+                "/api/user/transfers",
+                headers=u_hdr_trf,
+                json={"transfer_type": ttype, "amount": 50.0, **extra},
+            )
+            assert r_trf.status_code == 200, f"{ttype} failed: {r_trf.status_code} {r_trf.text}"
+            assert r_trf.json().get("success") is True and r_trf.json().get("reference_number")
+
         with SyncSessionLocal() as db:
             au = db.query(DBUser).filter(DBUser.email == adm_email).first()
             au.mfa_enabled = False

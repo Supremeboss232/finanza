@@ -349,9 +349,29 @@ async def enforce_jurisdiction_policy(
         raise HTTPException(status_code=403, detail=profile.block_reason or "Jurisdiction blocked")
 
     rail_norm = rail.strip().lower()
-    # Map international_wire / external wire variants onto 'wire'
-    if "wire" in rail_norm:
+    # Map UI & protocol rail aliases onto canonical jurisdiction rails
+    if "wire" in rail_norm or "swift" in rail_norm:
         rail_check = "wire"
+    elif "ach" in rail_norm:
+        rail_check = "ach"
+    elif "fednow" in rail_norm:
+        rail_check = "fednow"
+    elif "rtp" in rail_norm:
+        rail_check = "rtp"
+    elif "p2p" in rail_norm:
+        rail_check = "p2p"
+    elif "sepa" in rail_norm:
+        rail_check = "sepa"
+    elif "fps" in rail_norm:
+        rail_check = "fps"
+    elif "eft" in rail_norm:
+        rail_check = "eft"
+    elif "bill" in rail_norm:
+        rail_check = "bill_pay"
+    elif "fx" in rail_norm or "currency" in rail_norm:
+        rail_check = "fx"
+    elif rail_norm.startswith("scheduled_") or "domestic" in rail_norm or rail_norm in ("internal", "external", "standard", "transfer"):
+        rail_check = "domestic_transfer"
     else:
         rail_check = rail_norm
 

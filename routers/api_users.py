@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 import hashlib
 import math
 from typing import List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, desc, func
 
@@ -32,6 +32,10 @@ from schemas import (
     Account as PydanticAccount,
     UserProfileUpdateRequest
 )
+
+import logging
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/user",
@@ -538,10 +542,10 @@ async def _record_ledger_entry(
         transaction_id=txn.id,
         source_user_id=source_user_id,
         destination_user_id=destination_user_id,
-        description=description,
-        reference_number=reference_number,
+        description=(description or "")[:250],
+        reference_number=(reference_number or "")[:95] if reference_number else None,
         status="posted",
-        posted_at=datetime.utcnow(),
+        posted_at=datetime.now(timezone.utc),
     )
     db_session.add(entry)
     return entry
@@ -1548,18 +1552,22 @@ async def add_saved_recipient(
 ):
     """Save a transfer recipient for quick reuse."""
     result = await db_session.execute(
-        select(UserSettings).where(UserSettings.user_id == current_user.id)
+        select(UserSettings).where(UserSettings.user_id == current_user.id).limit(1)
     )
-    settings_row = result.scalar_one_or_none()
+    settings_row = result.scalars().first()
     if settings_row is None:
         settings_row = UserSettings(user_id=current_user.id)
         db_session.add(settings_row)
     try:
         prefs = json.loads(settings_row.preferences) if settings_row.preferences else {}
+        if not isinstance(prefs, dict):
+            prefs = {}
     except Exception:
         prefs = {}
 
-    recipients = prefs.get("saved_recipients", [])
+    recipients = prefs.get("saved_recipients")
+    if not isinstance(recipients, list):
+        recipients = []
     new_rec = {
         "id": len(recipients) + 1,
         "name": (recipient_data.get("name") or recipient_data.get("recipient_name") or "Recipient").strip(),
@@ -1781,13 +1789,14 @@ async def execute_user_transfer(
         )
     try:
         from models import AccountHold
-        hold_res = await db_session.execute(
-            select(AccountHold).where(
-                AccountHold.account_id == source_account.id,
-                AccountHold.released_at == None,
+        async with db_session.begin_nested():
+            hold_res = await db_session.execute(
+                select(AccountHold).where(
+                    AccountHold.account_id == source_account.id,
+                    AccountHold.released_at == None,
+                )
             )
-        )
-        active_hold = hold_res.scalars().first()
+            active_hold = hold_res.scalars().first()
         if active_hold:
             raise HTTPException(
                 status_code=403,
@@ -1815,6 +1824,7 @@ async def execute_user_transfer(
         desc += f" ({recipient_account[-4:]})"
     if memo:
         desc += f" — {memo}"
+    desc = desc[:250]
 
     requires_compliance_review = (not getattr(current_user, "is_admin", False)) and (amount >= 10000.0)
     txn_status = "pending_compliance" if requires_compliance_review else "completed"
@@ -1824,7 +1834,7 @@ async def execute_user_transfer(
         account_id=source_account.id,
         recipient_user_id=internal_recipient_user.id if internal_recipient_user else None,
         amount=Decimal(str(total_debit)),
-        transaction_type=transfer_type,
+        transaction_type=transfer_type[:50],
         direction="debit",
         status=txn_status,
         description=desc,
@@ -1847,16 +1857,17 @@ async def execute_user_transfer(
     if requires_compliance_review:
         try:
             from models import FlaggedTransaction
-            db_session.add(FlaggedTransaction(
-                transaction_id=sender_txn.id,
-                user_id=current_user.id,
-                status="pending",
-                risk_level="high" if amount >= 25000.0 else "medium",
-                reason=(
-                    f"High-value {transfer_type} (${amount:,.2f}) flagged for CTR/AML compliance review"
-                    + (f" [dest_account_id={internal_recipient_account.id}]" if internal_recipient_account else "")
-                ),
-            ))
+            async with db_session.begin_nested():
+                db_session.add(FlaggedTransaction(
+                    transaction_id=sender_txn.id,
+                    user_id=current_user.id,
+                    status="pending",
+                    risk_level="high" if amount >= 25000.0 else "medium",
+                    reason=(
+                        f"High-value {transfer_type} (${amount:,.2f}) flagged for CTR/AML compliance review"
+                        + (f" [dest_account_id={internal_recipient_account.id}]" if internal_recipient_account else "")
+                    ),
+                ))
         except Exception:
             pass
 
@@ -1874,12 +1885,13 @@ async def execute_user_transfer(
             fx_rate = round(target_rate / base_rate, 6) if base_rate else 1.0
         try:
             from models import ExchangeRate
-            rate_res = await db_session.execute(
-                select(ExchangeRate)
-                .where(ExchangeRate.from_currency == from_currency, ExchangeRate.to_currency == currency)
-                .order_by(ExchangeRate.updated_at.desc())
-            )
-            db_rate = rate_res.scalars().first()
+            async with db_session.begin_nested():
+                rate_res = await db_session.execute(
+                    select(ExchangeRate)
+                    .where(ExchangeRate.from_currency == from_currency, ExchangeRate.to_currency == currency)
+                    .order_by(ExchangeRate.updated_at.desc())
+                )
+                db_rate = rate_res.scalars().first()
             if db_rate and getattr(db_rate, "rate", None):
                 fx_rate = float(db_rate.rate)
         except Exception:
@@ -1903,10 +1915,10 @@ async def execute_user_transfer(
             direction="credit",
             status="completed",
             description=(
-                f"FX Conversion Credited ({amount:,.2f} {from_currency} -> {credit_amt:,.2f} {currency})"
-                if is_fx_self
-                else f"Transfer from {current_user.full_name or current_user.email}" + (f" — {memo}" if memo else "")
-            ),
+                (f"FX Conversion Credited ({amount:,.2f} {from_currency} -> {credit_amt:,.2f} {currency})"
+                 if is_fx_self
+                 else f"Transfer from {current_user.full_name or current_user.email}" + (f" — {memo}" if memo else ""))
+            )[:250],
             reference_number=f"{ref_num}-CR",
             kyc_status_at_time=internal_recipient_user.kyc_status,
         )
@@ -1923,107 +1935,124 @@ async def execute_user_transfer(
             destination_user_id=internal_recipient_user.id,
         )
 
-    # Optionally save recipient to UserSettings
-    if save_recipient and recipient_name:
-        await add_saved_recipient(
-            {
-                "name": recipient_name,
-                "email": recipient_email,
-                "account_number": recipient_account,
-                "routing_number": routing_number,
-                "country": country,
-            },
-            db_session,
-            current_user,
-        )
-
-    # Push in-app notifications to sender and internal Finanza recipient
+    # Push in-app notifications to sender and internal Finanza recipient (savepoint-isolated)
     try:
         from models import Notification as DBNotification
-        db_session.add(DBNotification(
-            user_id=current_user.id,
-            title="Transfer Held for Compliance Review" if requires_compliance_review else "Transfer Sent",
-            message=(
-                f"Your ${total_debit:,.2f} transfer to {recipient_name} (Ref: {ref_num}) is held for high-value AML/CTR compliance review."
-                if requires_compliance_review
-                else f"${total_debit:,.2f} sent to {recipient_name} (Ref: {ref_num})."
-            ),
-            notification_type="alert" if requires_compliance_review else "transaction",
-            is_read=False,
-        ))
-        if not requires_compliance_review and internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
+        async with db_session.begin_nested():
             db_session.add(DBNotification(
-                user_id=internal_recipient_user.id,
-                title="Transfer Received",
-                message=f"You received ${amount:,.2f} from {current_user.full_name or current_user.email} (Ref: {ref_num}-CR).",
-                notification_type="transaction",
+                user_id=current_user.id,
+                title="Transfer Held for Compliance Review" if requires_compliance_review else "Transfer Sent",
+                message=(
+                    f"Your ${total_debit:,.2f} transfer to {recipient_name} (Ref: {ref_num}) is held for high-value AML/CTR compliance review."
+                    if requires_compliance_review
+                    else f"${total_debit:,.2f} sent to {recipient_name} (Ref: {ref_num})."
+                ),
+                notification_type="alert" if requires_compliance_review else "transaction",
                 is_read=False,
             ))
+            if not requires_compliance_review and internal_recipient_user and internal_recipient_account and internal_recipient_account.id != source_account.id:
+                db_session.add(DBNotification(
+                    user_id=internal_recipient_user.id,
+                    title="Transfer Received",
+                    message=f"You received ${amount:,.2f} from {current_user.full_name or current_user.email} (Ref: {ref_num}-CR).",
+                    notification_type="transaction",
+                    is_read=False,
+                ))
     except Exception:
         pass
 
     await db_session.commit()
     await db_session.refresh(sender_txn)
 
+    # Snapshot scalar values BEFORE optional post-commit sync/recipient saves (prevents MissingGreenlet if rollback occurs)
+    committed_txn_id = sender_txn.id
+    committed_txn_status = sender_txn.status
+    committed_new_balance = float(source_account.balance or 0)
+    committed_src_acct_id = source_account.id
+    committed_src_acct_num = source_account.account_number
+    committed_dest_acct_id = internal_recipient_account.id if internal_recipient_account else committed_src_acct_id
 
+    if save_recipient and recipient_name:
+        try:
+            await add_saved_recipient(
+                {
+                    "name": recipient_name,
+                    "email": recipient_email,
+                    "account_number": recipient_account,
+                    "routing_number": routing_number,
+                    "country": country,
+                },
+                db_session,
+                current_user,
+            )
+        except Exception as rec_err:
+            log.warning("Non-fatal saved recipient update skipped for ref=%s: %s", ref_num, rec_err)
+            try:
+                await db_session.rollback()
+            except Exception:
+                pass
 
     # Cross-portal sync: populate BillPayment / CurrencyTransfer tables for Admin consoles
     try:
-        if transfer_type == "bill_pay":
-            from models import Payee, BillPayment
-            payee_res = await db_session.execute(
-                select(Payee).where(
-                    Payee.account_id == source_account.id,
-                    Payee.payee_name == recipient_name,
+        async with db_session.begin_nested():
+            if transfer_type == "bill_pay":
+                from models import Payee, BillPayment
+                payee_res = await db_session.execute(
+                    select(Payee).where(
+                        Payee.account_id == committed_src_acct_id,
+                        Payee.payee_name == recipient_name,
+                    )
                 )
-            )
-            payee = payee_res.scalars().first()
-            if not payee:
-                payee = Payee(
-                    account_id=source_account.id,
-                    payee_name=recipient_name,
-                    payee_type="utility",
-                    account_number=recipient_account or f"BILL-{current_user.id}",
-                    status="active",
-                    last_payment_date=datetime.utcnow(),
+                payee = payee_res.scalars().first()
+                if not payee:
+                    payee = Payee(
+                        account_id=committed_src_acct_id,
+                        payee_name=recipient_name,
+                        payee_type="utility",
+                        account_number=recipient_account or f"BILL-{current_user.id}",
+                        status="active",
+                        last_payment_date=datetime.utcnow(),
+                        created_by=current_user.id,
+                    )
+                    db_session.add(payee)
+                    await db_session.flush()
+                else:
+                    payee.last_payment_date = datetime.utcnow()
+                bill_payment = BillPayment(
+                    account_id=committed_src_acct_id,
+                    payee_id=payee.id,
+                    amount=float(amount),
+                    payment_date=datetime.utcnow(),
+                    status="completed",
+                    memo=(memo or desc)[:250],
+                    processed_at=datetime.utcnow(),
+                    transaction_id=committed_txn_id,
                     created_by=current_user.id,
                 )
-                db_session.add(payee)
-                await db_session.flush()
-            else:
-                payee.last_payment_date = datetime.utcnow()
-            bill_payment = BillPayment(
-                account_id=source_account.id,
-                payee_id=payee.id,
-                amount=float(amount),
-                payment_date=datetime.utcnow(),
-                status="completed",
-                memo=memo or desc,
-                processed_at=datetime.utcnow(),
-                transaction_id=sender_txn.id,
-                created_by=current_user.id,
-            )
-            db_session.add(bill_payment)
-            await db_session.commit()
-        elif "fx" in transfer_type or "currency" in transfer_type or currency != "USD":
-            from models import CurrencyTransfer
-            fx_transfer = CurrencyTransfer(
-                from_account_id=source_account.id,
-                to_account_id=(internal_recipient_account.id if internal_recipient_account else source_account.id),
-                from_currency=from_currency,
-                to_currency=currency,
-                from_amount=float(amount),
-                to_amount=float(converted_amount),
-                exchange_rate=float(fx_rate),
-                fx_fee=float(fee),
-                fee_type="standard_fx",
-                from_transaction_id=sender_txn.id,
-                transfer_date=datetime.utcnow(),
-            )
-            db_session.add(fx_transfer)
-            await db_session.commit()
-    except Exception:
-        await db_session.rollback()
+                db_session.add(bill_payment)
+            elif "fx" in transfer_type or "currency" in transfer_type or currency != "USD":
+                from models import CurrencyTransfer
+                fx_transfer = CurrencyTransfer(
+                    from_account_id=committed_src_acct_id,
+                    to_account_id=committed_dest_acct_id,
+                    from_currency=from_currency[:10],
+                    to_currency=currency[:10],
+                    from_amount=float(amount),
+                    to_amount=float(converted_amount),
+                    exchange_rate=float(fx_rate),
+                    fx_fee=float(fee),
+                    fee_type="standard_fx",
+                    from_transaction_id=committed_txn_id,
+                    transfer_date=datetime.utcnow(),
+                )
+                db_session.add(fx_transfer)
+        await db_session.commit()
+    except Exception as sync_err:
+        log.warning("Non-fatal transfer auxiliary sync skipped for ref=%s: %s", ref_num, sync_err)
+        try:
+            await db_session.rollback()
+        except Exception:
+            pass
     rail_label = "Payrail FX & Cross-Border Switch" if "international" in transfer_type or currency != "USD" else (
         "Finanza Internal Book Transfer" if internal_recipient_user else "Payrail Interbank ACH / FedNow"
     )
@@ -2038,7 +2067,7 @@ async def execute_user_transfer(
             "step": 2,
             "name": "Sender Account & Liquidity Lock",
             "status": "completed",
-            "detail": f"Debited ${total_debit:,.2f} USD from account {source_account.account_number}",
+            "detail": f"Debited ${total_debit:,.2f} USD from account {committed_src_acct_num}",
         },
         {
             "step": 3,
@@ -2066,7 +2095,7 @@ async def execute_user_transfer(
             else f"Transfer of ${amount:,.2f} to {recipient_name} completed via {rail_label}."
         ),
         "reference_number": ref_num,
-        "transaction_id": sender_txn.id,
+        "transaction_id": committed_txn_id,
         "amount": amount,
         "fee": fee,
         "total_debited": total_debit,
@@ -2075,8 +2104,8 @@ async def execute_user_transfer(
         "converted_amount": converted_amount,
         "rail": rail_label,
         "settlement_steps": settlement_steps,
-        "new_balance": float(source_account.balance or 0),
-        "status": sender_txn.status,
+        "new_balance": committed_new_balance,
+        "status": committed_txn_status,
     }
     if idem_store_key:
         try:

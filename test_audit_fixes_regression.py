@@ -1122,7 +1122,7 @@ def test_mfa_signin_audit_login_and_admin_page_403_handling(monkeypatch):
             ("fednow_instant", {"recipient_name": "Jane Doe", "recipient_account": "1122334455", "routing_number": "021000021"}),
             ("ach_transfer", {"recipient_name": "Jane Doe", "recipient_account": "1122334455", "routing_number": "021000021"}),
             ("domestic_wire", {"recipient_name": "Jane Doe", "recipient_account": "1122334455", "routing_number": "021000021"}),
-            ("international_wire", {"recipient_name": "Hans Muller", "recipient_account": "DE89370400440532013000", "routing_number": "COBADEFFXXX", "country": "DE", "currency": "EUR", "save_recipient": True}),
+            ("international_wire", {"recipient_name": "Hans Muller", "recipient_account": "DE89370400440532013000", "routing_number": "COBADEFFXXX", "country": "DE", "currency": "EUR", "memo": "M" * 300, "save_recipient": True}),
             ("scheduled_monthly_transfer", {"recipient_name": "Rent Landlord", "recipient_account": "4455667788"}),
         ):
             r_trf = client.post(
@@ -1132,6 +1132,20 @@ def test_mfa_signin_audit_login_and_admin_page_403_handling(monkeypatch):
             )
             assert r_trf.status_code == 200, f"{ttype} failed: {r_trf.status_code} {r_trf.text}"
             assert r_trf.json().get("success") is True and r_trf.json().get("reference_number")
+
+        # Auxiliary post-commit CurrencyTransfer failure / rollback must NOT raise MissingGreenlet 500
+        import models as _models
+        _orig_ct = _models.CurrencyTransfer
+        def _broken_ct(*a, **kw):
+            raise RuntimeError("Simulated Postgres auxiliary schema mismatch")
+        monkeypatch.setattr(_models, "CurrencyTransfer", _broken_ct)
+        r_resilient = client.post(
+            "/api/user/transfers",
+            headers=u_hdr_trf,
+            json={"transfer_type": "international_wire", "amount": 25.0, "recipient_name": "Fallback Test", "recipient_account": "DE89370400440532013000", "currency": "EUR", "country": "DE", "save_recipient": True},
+        )
+        assert r_resilient.status_code == 200, r_resilient.text
+        monkeypatch.setattr(_models, "CurrencyTransfer", _orig_ct)
 
         with SyncSessionLocal() as db:
             au = db.query(DBUser).filter(DBUser.email == adm_email).first()

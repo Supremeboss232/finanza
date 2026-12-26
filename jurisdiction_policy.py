@@ -6,7 +6,7 @@ sanctions screening, and data residency differ by customer country and region.
 """
 
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import re
 from typing import Any, Dict, FrozenSet, Optional, Tuple
@@ -293,7 +293,7 @@ def screen_counterparty_sanctions(recipient_name: Optional[str], destination_cou
 async def _get_24h_outbound_total(db: Any, user_id: int) -> Decimal:
     from models import Transaction
 
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     stmt = select(func.coalesce(func.sum(func.abs(Transaction.amount)), 0)).where(
         Transaction.user_id == user_id,
         Transaction.direction == "debit",
@@ -323,23 +323,32 @@ async def enforce_jurisdiction_policy(
     if not is_admin_override:
         screen_counterparty_sanctions(recipient_name, destination_country)
 
-    # Check optional DB-level Region deactivation / compliance threshold override
+    # Check optional DB-level Region / RegionCompliance threshold override inside savepoint
     try:
         from models import Region, RegionCompliance
-        stmt = select(Region).where(Region.code == profile.region_code).limit(1)
-        reg = (await db.execute(stmt)).scalar_one_or_none() if isinstance(db, AsyncSession) else db.execute(stmt).scalar_one_or_none()
-        if reg is not None and not getattr(reg, "is_active", True) and not is_admin_override:
-            raise HTTPException(status_code=403, detail=f"Services are currently suspended for region {profile.region_code}")
-        if reg is not None:
-            comp_stmt = select(RegionCompliance).where(RegionCompliance.region_id == reg.id).limit(1)
-            comp = (await db.execute(comp_stmt)).scalar_one_or_none() if isinstance(db, AsyncSession) else db.execute(comp_stmt).scalar_one_or_none()
-            if comp and getattr(comp, "aml_threshold", None) and not allow_compliance_queue:
-                db_cap = Decimal(str(comp.aml_threshold))
-                if db_cap > 0 and amount_usd > db_cap and not is_admin_override:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Amount exceeds regional compliance limit (${db_cap:,.2f}) for {profile.region_code}",
-                    )
+
+        async def _check_region_rules():
+            reg_stmt = select(Region).where(Region.code == profile.region_code).limit(1)
+            reg = (await db.execute(reg_stmt)).scalar_one_or_none() if isinstance(db, AsyncSession) else db.execute(reg_stmt).scalar_one_or_none()
+            if reg is not None and not getattr(reg, "is_active", True) and not is_admin_override:
+                raise HTTPException(status_code=403, detail=f"Services are currently suspended for region {profile.region_code}")
+            if reg is not None:
+                comp_stmt = select(RegionCompliance).where(RegionCompliance.region_name == reg.name).limit(1)
+                comp = (await db.execute(comp_stmt)).scalar_one_or_none() if isinstance(db, AsyncSession) else db.execute(comp_stmt).scalar_one_or_none()
+                cap_raw = getattr(comp, "aml_threshold", None) or getattr(comp, "transaction_limit", None) if comp else None
+                if cap_raw and not allow_compliance_queue:
+                    db_cap = Decimal(str(cap_raw))
+                    if db_cap > 0 and amount_usd > db_cap and not is_admin_override:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Amount exceeds regional compliance limit (${db_cap:,.2f}) for {profile.region_code}",
+                        )
+
+        if isinstance(db, AsyncSession):
+            async with db.begin_nested():
+                await _check_region_rules()
+        else:
+            await _check_region_rules()
     except HTTPException:
         raise
     except Exception:

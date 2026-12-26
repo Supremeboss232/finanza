@@ -598,6 +598,78 @@ async def auto_migrate_columns():
 
         ],
 
+        "ledger": [
+
+            ("user_id",              "INTEGER"),
+
+            ("entry_type",           "VARCHAR(50)"),
+
+            ("amount",               "NUMERIC(12, 2) DEFAULT 0.0"),
+
+            ("transaction_id",       "INTEGER"),
+
+            ("related_entry_id",     "INTEGER"),
+
+            ("source_user_id",       "INTEGER"),
+
+            ("destination_user_id",  "INTEGER"),
+
+            ("description",          "TEXT"),
+
+            ("reference_number",     "VARCHAR(100)"),
+
+            ("status",               "VARCHAR(50) DEFAULT 'posted'"),
+
+            ("posted_at",            "TIMESTAMP WITH TIME ZONE"),
+
+            ("reversed_at",          "TIMESTAMP WITH TIME ZONE"),
+
+        ],
+
+        "currency_transfers": [
+
+            ("from_account_id",      "INTEGER"),
+
+            ("to_account_id",        "INTEGER"),
+
+            ("from_currency",        "VARCHAR(10)"),
+
+            ("to_currency",          "VARCHAR(10)"),
+
+            ("from_amount",          "NUMERIC(15, 2) DEFAULT 0.0"),
+
+            ("to_amount",            "NUMERIC(15, 2) DEFAULT 0.0"),
+
+            ("exchange_rate",        "NUMERIC(18, 8) DEFAULT 1.0"),
+
+            ("fx_fee",               "NUMERIC(15, 2) DEFAULT 0.0"),
+
+            ("fee_type",             "VARCHAR(50)"),
+
+            ("from_transaction_id",  "INTEGER"),
+
+            ("to_transaction_id",    "INTEGER"),
+
+            ("transfer_date",        "TIMESTAMP"),
+
+        ],
+
+        "notifications": [
+
+            ("user_id",              "INTEGER"),
+
+            ("title",                "VARCHAR(255)"),
+
+            ("message",              "TEXT"),
+
+            ("notification_type",    "VARCHAR(50)"),
+
+            ("is_read",              "BOOLEAN DEFAULT FALSE"),
+
+            ("created_at",           "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"),
+
+        ],
+
         "cards": [
 
             ("user_id",              "INTEGER"),

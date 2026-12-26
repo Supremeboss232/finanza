@@ -2178,8 +2178,16 @@ async def custom_http_exception_handler(request: Request, exc: HTTPException):
     sec_fetch_mode = (request.headers.get("sec-fetch-mode") or "").lower()
     detail_str = str(getattr(exc, "detail", ""))
 
+    is_factor_401 = exc.status_code == 401 and (
+        path.startswith(("/api/v1/auth/step-up", "/api/v1/auth/transfer-pin", "/api/v1/auth/biometric", "/api/v1/auth/mfa"))
+        or (
+            any(k in detail_str.lower() for k in ("transfer pin", "authenticator code", "step-up", "biometric", "backup code", "current password"))
+            and not any(k in detail_str.lower() for k in ("could not validate credentials", "not authenticated", "inactive user"))
+        )
+    )
+
     is_auth_error = (
-        exc.status_code == 401
+        (exc.status_code == 401 and not is_factor_401)
         or "Could not validate credentials" in detail_str
         or "Not authenticated" in detail_str
         or "Inactive user" in detail_str

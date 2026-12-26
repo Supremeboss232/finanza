@@ -532,7 +532,8 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
                 }
             }
             return originalFetch(resource, config).then(function (resp) {
-                if (isInternal && resp && resp.status === 401 && !urlStr.includes('/auth/login')) {
+                const isFactorUrl = /\/auth\/(login|mfa|step-up|transfer-pin|biometric)|\/2fa\/|\/change-password/i.test(urlStr);
+                if (isInternal && resp && resp.status === 401 && !isFactorUrl) {
                     clearStoredTokens();
                     localStorage.removeItem('is_admin');
                     if (!window.location.pathname.startsWith('/signin')) {

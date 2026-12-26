@@ -98,8 +98,14 @@
             try { data = await response.json(); } catch (_) { data = null; }
         }
         if (response.status === 401) {
-            window.location.href = '/signin';
-            throw new Error('Session expired. Redirecting to sign in...');
+            const detailMsg = String((data && (data.detail || data.message || data.error)) || '');
+            const isFactorVerification =
+                /\/auth\/(step-up|transfer-pin|biometric|mfa)|\/2fa\/|\/change-password/i.test(String(url)) ||
+                /transfer pin|authenticator code|step-up|biometric|backup code|current password/i.test(detailMsg);
+            if (!isFactorVerification || /could not validate credentials|not authenticated|inactive user|session revoked/i.test(detailMsg)) {
+                window.location.href = '/signin?session_expired=true&logged_out=1&next=' + encodeURIComponent(window.location.pathname || '/user/dashboard');
+                throw new Error('Session expired. Redirecting to sign in...');
+            }
         }
         if (!response.ok) {
             const msg = (data && (data.detail || data.message || data.error)) || `Request failed (HTTP ${response.status})`;

@@ -554,8 +554,15 @@ def test_transfer_pin_and_biometric_only_step_up(monkeypatch):
             r_bad = client.post("/api/v1/auth/step-up/verify", headers=pin_hdr, json={"action": "transfer", "pin": "9999"})
             if attempt < 4:
                 assert r_bad.status_code == 401
+                assert "x-auth-redirect" not in {k.lower(): v for k, v in r_bad.headers.items()}
             else:
                 assert r_bad.status_code == 429
+
+        from pathlib import Path as _Path
+        pwa_js = (_Path(__file__).resolve().parent / "static" / "js" / "pwa-init.js").read_text(encoding="utf-8")
+        shell_js = (_Path(__file__).resolve().parent / "static" / "js" / "user-shell.js").read_text(encoding="utf-8")
+        assert "/auth/step-up" in pwa_js and "/auth/transfer-pin" in pwa_js
+        assert "isFactorVerification" in shell_js
         assert client.post("/api/v1/auth/step-up/verify", headers=pin_hdr, json={"action": "transfer", "pin": "4829"}).status_code == 429
 
         # 5. Biometric-only user (no TOTP, no PIN) blocked >= $2,500 without step-up, allowed via WebAuthn assertion

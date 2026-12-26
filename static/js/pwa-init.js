@@ -136,9 +136,15 @@
             const response = await nativeFetch(resource, config);
 
             if (isInternal && response && response.status === 401) {
-                const isLoginEndpoint =
+                const isNonSession401Endpoint =
                     urlStr.includes('/auth/login') ||
                     urlStr.includes('/auth/token') ||
+                    urlStr.includes('/auth/mfa') ||
+                    urlStr.includes('/auth/step-up') ||
+                    urlStr.includes('/auth/transfer-pin') ||
+                    urlStr.includes('/auth/biometric') ||
+                    urlStr.includes('/2fa/') ||
+                    urlStr.includes('/change-password') ||
                     urlStr.includes('/audit/login') ||
                     urlStr.includes('/auth/csrf-token');
                 const onProtectedPage =
@@ -146,8 +152,21 @@
                     window.location.pathname.startsWith('/admin') ||
                     window.location.pathname.startsWith('/private');
 
-                if (!isLoginEndpoint && onProtectedPage) {
-                    window.redirectToSignInClean();
+                if (!isNonSession401Endpoint && onProtectedPage) {
+                    let isSessionFailure = true;
+                    try {
+                        const cloned = await response.clone().json();
+                        const detailMsg = String((cloned && (cloned.detail || cloned.message || cloned.error)) || '');
+                        if (
+                            /transfer pin|authenticator code|step-up|biometric|backup code|current password/i.test(detailMsg) &&
+                            !/could not validate credentials|not authenticated|inactive user|session revoked/i.test(detailMsg)
+                        ) {
+                            isSessionFailure = false;
+                        }
+                    } catch (_) {}
+                    if (isSessionFailure) {
+                        window.redirectToSignInClean();
+                    }
                 }
             }
 

@@ -367,6 +367,27 @@ def test_signup_biometrics_kyc_and_dual_control():
         assert ok_login.status_code == 200, ok_login.text
         assert ok_login.json()["access_token"]
 
+        # Discoverable (username-less / empty email) biometric login MUST work when signature verifies (and increment sign_count)
+        disc_opts_resp = client.post("/api/v1/auth/biometric/login/options", json={})
+        assert disc_opts_resp.status_code == 200, disc_opts_resp.text
+        disc_opts = disc_opts_resp.json()
+        assert disc_opts.get("discoverable") is True and disc_opts.get("allowCredentials") == []
+        disc_cd = json.dumps({
+            "type": "webauthn.get",
+            "challenge": disc_opts["challenge"],
+            "origin": f"https://{rp_id}",
+        }).encode("utf-8")
+        disc_auth_data = rp_hash + bytes([0x05]) + struct.pack(">I", 3)
+        disc_sig = priv.sign(disc_auth_data + hashlib.sha256(disc_cd).digest(), ec.ECDSA(hashes.SHA256()))
+        disc_ok = client.post("/api/v1/auth/biometric/login/verify", json={
+            "credential_id": cred_id,
+            "clientDataJSON": wa.b64url_encode(disc_cd),
+            "authenticatorData": wa.b64url_encode(disc_auth_data),
+            "signature": wa.b64url_encode(disc_sig),
+        })
+        assert disc_ok.status_code == 200, disc_ok.text
+        assert disc_ok.json().get("email") == "claire_sec@example.com" and disc_ok.json().get("access_token")
+
         # Step-up biometric verification
         su_opts = client.post("/api/v1/auth/step-up/options", headers=claire_hdrs, json={"action": "transfer"}).json()
         su_cd = json.dumps({
@@ -374,7 +395,7 @@ def test_signup_biometrics_kyc_and_dual_control():
             "challenge": su_opts["challenge"],
             "origin": f"https://{rp_id}",
         }).encode("utf-8")
-        su_auth = rp_hash + bytes([0x05]) + struct.pack(">I", 3)
+        su_auth = rp_hash + bytes([0x05]) + struct.pack(">I", 4)
         su_sig = priv.sign(su_auth + hashlib.sha256(su_cd).digest(), ec.ECDSA(hashes.SHA256()))
         su_ver = client.post("/api/v1/auth/step-up/verify", headers=claire_hdrs, json={
             "action": "transfer",

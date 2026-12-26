@@ -1277,10 +1277,6 @@
         if (bioBtn) {
             bioBtn.addEventListener('click', async () => {
                 const emailInput = document.getElementById('email')?.value?.trim() || '';
-                if (!emailInput) {
-                    showAlert('Please enter your email address first to sign in with biometrics.', 'warning');
-                    return;
-                }
                 if (!window.PublicKeyCredential || !navigator.credentials) {
                     showAlert('This browser/device does not support WebAuthn biometrics.', 'warning');
                     return;
@@ -1290,37 +1286,44 @@
                     const optRes = await fetch('/api/v1/auth/biometric/login/options', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ email: emailInput })
+                        body: JSON.stringify(emailInput ? { email: emailInput } : {})
                     });
                     const opts = await optRes.json();
                     if (!optRes.ok) {
                         showAlert(opts.detail || 'No biometric passkey enrolled for this account.', 'warning');
                         return;
                     }
-                    const assertion = await navigator.credentials.get({
-                        publicKey: {
-                            challenge: _waB64urlToBuf(opts.challenge),
-                            rpId: opts.rpId,
-                            timeout: opts.timeout || 60000,
-                            userVerification: 'required',
-                            allowCredentials: (opts.allowCredentials || []).map(c => ({
-                                type: c.type || 'public-key',
-                                id: _waB64urlToBuf(c.id),
-                                transports: c.transports || ['internal']
-                            }))
-                        }
-                    });
+                    const publicKeyOpts = {
+                        challenge: _waB64urlToBuf(opts.challenge),
+                        rpId: opts.rpId,
+                        timeout: opts.timeout || 60000,
+                        userVerification: 'required'
+                    };
+                    if (Array.isArray(opts.allowCredentials) && opts.allowCredentials.length > 0) {
+                        publicKeyOpts.allowCredentials = opts.allowCredentials.map(c => ({
+                            type: c.type || 'public-key',
+                            id: _waB64urlToBuf(c.id),
+                            transports: c.transports || ['internal']
+                        }));
+                    }
+                    const assertion = await navigator.credentials.get({ publicKey: publicKeyOpts });
+                    const verifyPayload = {
+                        credential_id: _waBufToB64url(assertion.rawId),
+                        clientDataJSON: _waBufToB64url(assertion.response.clientDataJSON),
+                        authenticatorData: _waBufToB64url(assertion.response.authenticatorData),
+                        signature: _waBufToB64url(assertion.response.signature)
+                    };
+                    if (emailInput) {
+                        verifyPayload.email = emailInput;
+                    }
+                    if (assertion.response.userHandle) {
+                        verifyPayload.userHandle = _waBufToB64url(assertion.response.userHandle);
+                    }
                     const verRes = await fetch('/api/v1/auth/biometric/login/verify', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         credentials: 'include',
-                        body: JSON.stringify({
-                            email: emailInput,
-                            credential_id: _waBufToB64url(assertion.rawId),
-                            clientDataJSON: _waBufToB64url(assertion.response.clientDataJSON),
-                            authenticatorData: _waBufToB64url(assertion.response.authenticatorData),
-                            signature: _waBufToB64url(assertion.response.signature)
-                        })
+                        body: JSON.stringify(verifyPayload)
                     });
                     const data = await verRes.json();
                     if (verRes.ok && data.success) {

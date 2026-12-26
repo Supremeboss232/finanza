@@ -1708,16 +1708,33 @@ async def biometric_login_options(
         email = decoded["sub"].lower()
         remember_me = bool(decoded.get("remember_me", True))
 
+    rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
+    challenge = _wa.b64url_encode(secrets.token_bytes(32))
+
+    # Discoverable passkey (username-less) flow when user clicks Biometric Sign-In without entering email
     if not email:
-        raise HTTPException(status_code=400, detail="Email is required for biometric verification.")
+        _wa.store_challenge(challenge, {
+            "user_id": None,
+            "email": None,
+            "discoverable": True,
+            "rp_id": rp_id,
+            "action": "login",
+            "remember_me": remember_me,
+        }, ttl_seconds=300)
+        return {
+            "challenge": challenge,
+            "rpId": rp_id,
+            "timeout": 60000,
+            "userVerification": "required",
+            "allowCredentials": [],
+            "discoverable": True,
+        }
 
     user = await get_user_by_email(db_session, email=email)
     creds = [c for c in await _get_user_biometric_credentials(db_session, user.id) if c.get("public_key_pem")] if user else []
     if not user or not creds:
         raise HTTPException(status_code=404, detail="No compliant biometric passkey available for this request.")
 
-    rp_id = ((request.headers.get("x-forwarded-host") or request.url.hostname or "localhost").split(",")[0].split(":")[0].strip().lower())
-    challenge = _wa.b64url_encode(secrets.token_bytes(32))
     _wa.store_challenge(challenge, {
         "user_id": user.id,
         "email": user.email,
@@ -1735,6 +1752,51 @@ async def biometric_login_options(
             for c in creds if c.get("credential_id")
         ],
     }
+
+
+async def _find_user_by_biometric_credential(
+    db_session: SessionDep, credential_id: str, user_handle_b64: str = ""
+):
+    """Resolve user for discoverable WebAuthn assertions via userHandle hint or credential_id scan."""
+    if user_handle_b64:
+        try:
+            uid_str = _wa.b64url_decode(user_handle_b64).decode("utf-8").strip()
+            if uid_str.isdigit():
+                u_res = await db_session.execute(select(User).where(User.id == int(uid_str)).limit(1))
+                cand_user = u_res.scalars().first()
+                if cand_user:
+                    creds = await _get_user_biometric_credentials(db_session, cand_user.id)
+                    matched = next(
+                        (c for c in creds if c.get("credential_id") == credential_id and c.get("public_key_pem")),
+                        None,
+                    )
+                    if matched:
+                        return cand_user, creds, matched
+        except Exception:
+            pass
+
+    from models import UserSettings
+    rows_res = await db_session.execute(
+        select(UserSettings).where(UserSettings.preferences.contains("webauthn_credentials"))
+    )
+    for s in rows_res.scalars().all():
+        try:
+            prefs = _json.loads(s.preferences or "{}")
+            creds = prefs.get("webauthn_credentials") if isinstance(prefs, dict) else None
+            if not isinstance(creds, list):
+                continue
+            matched = next(
+                (c for c in creds if c.get("credential_id") == credential_id and c.get("public_key_pem")),
+                None,
+            )
+            if matched:
+                u_res = await db_session.execute(select(User).where(User.id == s.user_id).limit(1))
+                cand_user = u_res.scalars().first()
+                if cand_user:
+                    return cand_user, creds, matched
+        except Exception:
+            continue
+    return None, [], None
 
 
 @auth_v1_router.post("/biometric/login/verify")
@@ -1784,16 +1846,23 @@ async def biometric_login_verify(
             detail="Device biometric / screenlock verification failed (User Verification flag missing).",
         )
 
-    user = await get_user_by_email(db_session, email=rec["email"])
-    if not user:
-        raise HTTPException(status_code=401, detail="Account not found.")
+    if rec.get("email"):
+        user = await get_user_by_email(db_session, email=rec["email"])
+        if not user:
+            raise HTTPException(status_code=401, detail="Account not found.")
+        creds = await _get_user_biometric_credentials(db_session, user.id)
+        matched = next((c for c in creds if c.get("credential_id") == credential_id), None)
+    else:
+        user, creds, matched = await _find_user_by_biometric_credential(
+            db_session, credential_id, (payload.get("userHandle") or "").strip()
+        )
+        if not user:
+            raise HTTPException(status_code=401, detail="Unrecognized or legacy biometric credential.")
 
     is_admin = user.email == "admin@admin.com" or bool(user.is_admin)
     if not is_admin and (not getattr(user, "is_active", True) or getattr(user, "is_suspended", False)):
         raise HTTPException(status_code=403, detail="Account is suspended or deactivated.")
 
-    creds = await _get_user_biometric_credentials(db_session, user.id)
-    matched = next((c for c in creds if c.get("credential_id") == credential_id), None)
     if not matched or not matched.get("public_key_pem"):
         await _record_auth_audit(db_session, user.id, "BIOMETRIC_LOGIN_FAILED", status_val="failed")
         raise HTTPException(status_code=401, detail="Unrecognized or legacy biometric credential.")

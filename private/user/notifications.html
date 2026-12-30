@@ -16,19 +16,163 @@
 <body data-page-title="Notifications & Security Alerts" data-page-subtitle="Real-time ledger confirmations, compliance updates & security alerts">
 
 <div id="bank-page-content" style="display:none;">
-    <div class="fb-card">
-        <div class="fb-card-header">
-            <h2 class="fb-card-title"><i class="fas fa-bell text-primary"></i> Activity & Alert Feed</h2>
-            <div class="d-flex gap-2">
-                <a href="/user/settings" class="btn btn-sm btn-outline-secondary">
-                    <i class="fas fa-sliders me-1"></i> Alert Preferences
-                </a>
-                <button type="button" class="btn btn-sm btn-outline-danger" onclick="clearAllNotifications()">
-                    <i class="fas fa-trash-can me-1"></i> Clear All
-                </button>
-            </div>
+    <style>
+        .fb-notif-toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 14px 16px;
+            background: var(--fb-surface);
+            border: 1px solid var(--fb-border);
+            border-radius: 16px;
+            box-shadow: var(--fb-shadow-sm);
+            margin-bottom: 16px;
+        }
+        .fb-pill-strip {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            overflow-x: auto;
+            scrollbar-width: none;
+            -webkit-overflow-scrolling: touch;
+            padding-bottom: 2px;
+        }
+        .fb-pill-strip::-webkit-scrollbar { display: none; }
+        .fb-filter-chip {
+            border: 1px solid var(--fb-border);
+            background: var(--fb-surface-alt);
+            color: var(--fb-text-secondary);
+            border-radius: 999px;
+            padding: 6px 14px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .fb-filter-chip:hover {
+            border-color: var(--fb-primary);
+            color: var(--fb-primary);
+        }
+        .fb-filter-chip.active {
+            background: var(--fb-navy-900);
+            border-color: var(--fb-navy-900);
+            color: #ffffff;
+            box-shadow: 0 2px 8px rgba(10, 19, 36, 0.22);
+        }
+        .fb-chip-count {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 18px;
+            height: 18px;
+            padding: 0 5px;
+            border-radius: 999px;
+            font-size: 0.7rem;
+            font-weight: 700;
+            background: #ef4444;
+            color: #fff;
+        }
+        .fb-notif-group-label {
+            font-size: 0.72rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--fb-text-muted);
+            padding: 12px 16px 6px;
+        }
+        .fb-notif-item {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 14px 16px;
+            border-bottom: 1px solid var(--fb-border);
+            transition: background 0.15s ease;
+            position: relative;
+        }
+        .fb-notif-item:last-child { border-bottom: none; }
+        .fb-notif-item:hover { background: var(--fb-surface-alt); }
+        .fb-notif-item.unread {
+            background: linear-gradient(90deg, rgba(37, 99, 235, 0.06) 0%, rgba(255, 255, 255, 0) 65%);
+        }
+        .fb-notif-item.unread::before {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 12px;
+            bottom: 12px;
+            width: 3px;
+            border-radius: 0 3px 3px 0;
+            background: var(--fb-primary);
+        }
+        .fb-notif-icon {
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            font-size: 0.95rem;
+        }
+        .fb-notif-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--fb-primary);
+            display: inline-block;
+            margin-left: 6px;
+            vertical-align: middle;
+        }
+        @media (max-width: 575.98px) {
+            .fb-notif-toolbar { padding: 12px; }
+            .fb-notif-actions { width: 100%; justify-content: space-between; }
+            .fb-notif-item { flex-direction: column; gap: 10px; }
+            .fb-notif-item-actions { width: 100%; display: flex; justify-content: flex-end; }
+        }
+    </style>
+
+    <!-- Sleek Filter & Action Bar -->
+    <div class="fb-notif-toolbar">
+        <div class="fb-pill-strip" id="notifFilterStrip">
+            <button type="button" class="fb-filter-chip active" data-filter="all" onclick="setNotifFilter('all', this)">
+                All <span class="text-muted fw-normal" id="notifAllCount"></span>
+            </button>
+            <button type="button" class="fb-filter-chip" data-filter="unread" onclick="setNotifFilter('unread', this)">
+                Unread <span class="fb-chip-count d-none" id="notifUnreadBadge">0</span>
+            </button>
+            <button type="button" class="fb-filter-chip" data-filter="transaction" onclick="setNotifFilter('transaction', this)">
+                <i class="fas fa-arrow-right-arrow-left"></i> Transfers
+            </button>
+            <button type="button" class="fb-filter-chip" data-filter="security" onclick="setNotifFilter('security', this)">
+                <i class="fas fa-shield-halved"></i> Security
+            </button>
+            <button type="button" class="fb-filter-chip" data-filter="alert" onclick="setNotifFilter('alert', this)">
+                <i class="fas fa-headset"></i> Alerts &amp; Support
+            </button>
         </div>
-        <div class="fb-card-body" id="notificationsFeedContainer">
+
+        <div class="fb-notif-actions d-flex align-items-center gap-2">
+            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3" id="markAllReadBtn" onclick="markAllNotificationsRead()">
+                <i class="fas fa-check-double me-1"></i> Mark All Read
+            </button>
+            <a href="/user/settings" class="btn btn-sm btn-light border rounded-pill px-3" title="Alert Preferences">
+                <i class="fas fa-sliders"></i>
+            </a>
+            <button type="button" class="btn btn-sm btn-outline-danger rounded-pill px-3" onclick="clearAllNotifications()" title="Clear All">
+                <i class="fas fa-trash-can"></i>
+            </button>
+        </div>
+    </div>
+
+    <div class="fb-card overflow-hidden">
+        <div class="fb-card-body p-0" id="notificationsFeedContainer">
             <div class="text-center py-5 text-muted">
                 <i class="fas fa-spinner fa-spin me-2"></i>Loading notifications...
             </div>
@@ -39,42 +183,131 @@
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script src="/static/js/user-shell.js"></script>
 <script>
+let allNotifications = [];
+let activeNotifFilter = 'all';
+
+function escNotif(v) {
+    const d = document.createElement('div');
+    d.textContent = v == null ? '' : String(v);
+    return d.innerHTML;
+}
+
+function getNotifStyle(n) {
+    const t = String(n.notification_type || n.type || '').toLowerCase();
+    const title = String(n.title || '').toLowerCase();
+    if (t.includes('security') || title.includes('biometric') || title.includes('pin') || title.includes('password') || title.includes('mfa') || title.includes('login')) {
+        return { bg: 'rgba(124,58,237,0.12)', color: '#7c3aed', icon: 'fa-shield-halved', cat: 'security', label: 'Security' };
+    }
+    if (title.includes('support') || title.includes('ticket') || title.includes('complaint')) {
+        return { bg: 'rgba(14,165,233,0.12)', color: '#0284c7', icon: 'fa-headset', cat: 'alert', label: 'Support' };
+    }
+    if (t.includes('transaction') || title.includes('transfer') || title.includes('deposit') || title.includes('wire') || title.includes('card')) {
+        return { bg: 'rgba(5,150,105,0.12)', color: '#059669', icon: 'fa-arrow-right-arrow-left', cat: 'transaction', label: 'Activity' };
+    }
+    if (t.includes('alert') || title.includes('review') || title.includes('hold') || title.includes('kyc')) {
+        return { bg: 'rgba(217,119,6,0.12)', color: '#d97706', icon: 'fa-triangle-exclamation', cat: 'alert', label: 'Alert' };
+    }
+    return { bg: 'var(--fb-primary-soft)', color: 'var(--fb-primary)', icon: 'fa-bell', cat: 'alert', label: 'Notice' };
+}
+
+function getDateBucket(isoStr) {
+    if (!isoStr) return 'Earlier';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return 'Earlier';
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const itemDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diffDays = Math.round((today - itemDay) / 86400000);
+    if (diffDays <= 0) return 'Today';
+    if (diffDays === 1) return 'Yesterday';
+    return 'Earlier';
+}
+
+function setNotifFilter(filter, btnEl) {
+    activeNotifFilter = filter;
+    document.querySelectorAll('#notifFilterStrip .fb-filter-chip').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    renderNotificationsFeed();
+}
+
+function renderNotificationsFeed() {
+    const box = document.getElementById('notificationsFeedContainer');
+    const unreadCount = allNotifications.filter(n => !n.is_read).length;
+    const allCountEl = document.getElementById('notifAllCount');
+    const unreadBadge = document.getElementById('notifUnreadBadge');
+    const markAllBtn = document.getElementById('markAllReadBtn');
+    if (allCountEl) allCountEl.textContent = allNotifications.length ? `(${allNotifications.length})` : '';
+    if (unreadBadge) {
+        unreadBadge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+        unreadBadge.classList.toggle('d-none', unreadCount === 0);
+    }
+    if (markAllBtn) markAllBtn.disabled = unreadCount === 0;
+
+    const filtered = allNotifications.filter(n => {
+        if (activeNotifFilter === 'unread') return !n.is_read;
+        if (activeNotifFilter === 'all') return true;
+        return getNotifStyle(n).cat === activeNotifFilter;
+    });
+
+    if (!filtered.length) {
+        box.innerHTML = `
+            <div class="text-center py-5 px-3">
+                <div class="fb-kpi-icon mx-auto mb-3" style="background:var(--fb-primary-soft);color:var(--fb-primary);">
+                    <i class="far fa-bell-slash"></i>
+                </div>
+                <h5 class="fw-bold mb-1">${activeNotifFilter === 'all' ? "You're All Caught Up" : 'No Matching Alerts'}</h5>
+                <p class="text-muted small mb-0">${activeNotifFilter === 'all'
+                    ? 'New transfer confirmations, card alerts, security notices, and support replies will appear here.'
+                    : 'Try switching to another filter pill above.'}</p>
+            </div>
+        `;
+        return;
+    }
+
+    const groups = { Today: [], Yesterday: [], Earlier: [] };
+    filtered.forEach(n => groups[getDateBucket(n.created_at)].push(n));
+
+    let html = '';
+    for (const [label, items] of Object.entries(groups)) {
+        if (!items.length) continue;
+        html += `<div class="fb-notif-group-label">${label}</div>`;
+        html += items.map(n => {
+            const st = getNotifStyle(n);
+            const isSupport = st.label === 'Support';
+            return `
+                <div class="fb-notif-item ${n.is_read ? '' : 'unread'}">
+                    <div class="d-flex align-items-start gap-3 flex-grow-1 min-w-0">
+                        <span class="fb-notif-icon" style="background:${st.bg};color:${st.color};">
+                            <i class="fas ${st.icon}"></i>
+                        </span>
+                        <div class="min-w-0">
+                            <div class="d-flex align-items-center flex-wrap gap-2">
+                                <span class="fw-bold text-dark">${escNotif(n.title || 'Banking Alert')}</span>
+                                ${!n.is_read ? '<span class="fb-notif-dot" title="Unread"></span>' : ''}
+                                <span class="badge rounded-pill" style="background:${st.bg};color:${st.color};font-weight:600;font-size:0.68rem;">${st.label}</span>
+                            </div>
+                            <div class="small text-secondary my-1">${escNotif(n.message || '')}</div>
+                            <small class="text-muted">${escNotif(FinanzaShell.fmtDate(n.created_at, true))}</small>
+                        </div>
+                    </div>
+                    <div class="fb-notif-item-actions d-flex align-items-center gap-2 flex-shrink-0">
+                        ${isSupport ? `<a href="/user/contact" class="btn btn-sm btn-outline-primary rounded-pill px-3">View Ticket</a>` : ''}
+                        ${!n.is_read ? `
+                            <button type="button" class="btn btn-sm btn-light border rounded-pill px-3" onclick="markNotificationRead(${n.id})">Mark Read</button>
+                        ` : '<span class="fb-badge fb-badge-neutral">Read</span>'}
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+    box.innerHTML = html;
+}
+
 async function loadNotificationsFeed() {
     try {
         const list = await FinanzaShell.api('/api/user/notifications');
-        const box = document.getElementById('notificationsFeedContainer');
-        if (!Array.isArray(list) || !list.length) {
-            box.innerHTML = `
-                <div class="text-center py-5">
-                    <div class="fb-kpi-icon mx-auto mb-3" style="background:var(--fb-primary-soft);color:var(--fb-primary);">
-                        <i class="far fa-bell-slash"></i>
-                    </div>
-                    <h5 class="fw-bold">You're All Caught Up</h5>
-                    <p class="text-muted small mb-0">New transfer confirmations, card alerts, and security notices will appear here.</p>
-                </div>
-            `;
-            return;
-        }
-
-        box.innerHTML = list.map(n => `
-            <div class="d-flex align-items-start justify-content-between gap-3 p-3 rounded-3 mb-2 border ${n.is_read ? 'bg-white' : 'bg-light border-primary-subtle'}">
-                <div class="d-flex align-items-start gap-3">
-                    <span class="fb-kpi-icon" style="background:var(--fb-primary-soft);color:var(--fb-primary);">
-                        <i class="fas fa-bell"></i>
-                    </span>
-                    <div>
-                        <div class="fw-bold">${n.title || 'Banking Alert'}</div>
-                        <div class="small text-secondary my-1">${n.message || ''}</div>
-                        <small class="text-muted">${FinanzaShell.fmtDate(n.created_at, true)}</small>
-                    </div>
-                </div>
-                <div>
-                    ${!n.is_read ? `
-                        <button class="btn btn-sm btn-outline-primary" onclick="markNotificationRead(${n.id})">Mark Read</button>
-                    ` : '<span class="fb-badge fb-badge-neutral">Read</span>'}
-                </div>
-            </div>
-        `).join('');
+        allNotifications = Array.isArray(list) ? list : [];
+        renderNotificationsFeed();
     } catch (err) {
         console.error('[Notifications] Error:', err);
     }
@@ -83,8 +316,28 @@ async function loadNotificationsFeed() {
 async function markNotificationRead(id) {
     try {
         await FinanzaShell.api(`/api/user/notifications/${id}/read`, { method: 'POST' });
+        const item = allNotifications.find(n => n.id === id);
+        if (item) item.is_read = true;
+        renderNotificationsFeed();
         await FinanzaShell.refreshUserContext();
-        await loadNotificationsFeed();
+    } catch (err) {
+        FinanzaShell.toast(err.message, 'error');
+    }
+}
+
+async function markAllNotificationsRead() {
+    const unread = allNotifications.filter(n => !n.is_read);
+    if (!unread.length) return;
+    const btn = document.getElementById('markAllReadBtn');
+    if (btn) btn.disabled = true;
+    try {
+        await Promise.allSettled(
+            unread.map(n => FinanzaShell.api(`/api/user/notifications/${n.id}/read`, { method: 'POST' }))
+        );
+        allNotifications.forEach(n => { n.is_read = true; });
+        renderNotificationsFeed();
+        await FinanzaShell.refreshUserContext();
+        FinanzaShell.toast('All notifications marked as read.', 'success');
     } catch (err) {
         FinanzaShell.toast(err.message, 'error');
     }
@@ -93,9 +346,10 @@ async function markNotificationRead(id) {
 async function clearAllNotifications() {
     try {
         await FinanzaShell.api('/api/user/notifications', { method: 'DELETE' });
+        allNotifications = [];
+        renderNotificationsFeed();
         FinanzaShell.toast('All notifications cleared.', 'info');
         await FinanzaShell.refreshUserContext();
-        await loadNotificationsFeed();
     } catch (err) {
         FinanzaShell.toast(err.message, 'error');
     }

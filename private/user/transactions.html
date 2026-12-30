@@ -16,113 +16,250 @@
 <body data-page-title="Ledger Activity" data-page-subtitle="Complete audit trail of credits, debits, wires & receipts">
 
 <div id="bank-page-content" style="display:none;">
+    <style>
+        .fb-ledger-bar {
+            background: var(--fb-surface);
+            border: 1px solid var(--fb-border);
+            border-radius: 16px;
+            box-shadow: var(--fb-shadow-sm);
+            padding: 14px 16px;
+            margin-bottom: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .fb-ledger-top {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .fb-search-pill {
+            position: relative;
+            flex: 1;
+            min-width: 220px;
+        }
+        .fb-search-pill i.fa-search {
+            position: absolute;
+            left: 14px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: var(--fb-text-muted);
+            font-size: 0.85rem;
+            pointer-events: none;
+        }
+        .fb-search-pill input {
+            width: 100%;
+            border-radius: 999px;
+            padding: 9px 36px 9px 38px;
+            border: 1px solid var(--fb-border);
+            background: var(--fb-surface-alt);
+            font-size: 0.88rem;
+            transition: all 0.15s ease;
+        }
+        .fb-search-pill input:focus {
+            background: #ffffff;
+            border-color: var(--fb-primary);
+            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+            outline: none;
+        }
+        .fb-search-clear {
+            position: absolute;
+            right: 10px;
+            top: 50%;
+            transform: translateY(-50%);
+            border: none;
+            background: transparent;
+            color: var(--fb-text-muted);
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+        }
+        .fb-search-clear:hover { background: var(--fb-border); color: var(--fb-text); }
+        .fb-pill-strip {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            overflow-x: auto;
+            scrollbar-width: none;
+            -webkit-overflow-scrolling: touch;
+            padding-bottom: 2px;
+        }
+        .fb-pill-strip::-webkit-scrollbar { display: none; }
+        .fb-ledger-chip {
+            border: 1px solid var(--fb-border);
+            background: var(--fb-surface-alt);
+            color: var(--fb-text-secondary);
+            border-radius: 999px;
+            padding: 6px 13px;
+            font-size: 0.79rem;
+            font-weight: 600;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .fb-ledger-chip:hover { border-color: var(--fb-primary); color: var(--fb-primary); }
+        .fb-ledger-chip.active {
+            background: var(--fb-navy-900);
+            border-color: var(--fb-navy-900);
+            color: #ffffff;
+            box-shadow: 0 2px 8px rgba(10, 19, 36, 0.22);
+        }
+        .fb-txn-mobile-list { display: none; }
+        .fb-txn-row-card {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 13px 16px;
+            border-bottom: 1px solid var(--fb-border);
+            cursor: pointer;
+            transition: background 0.15s ease;
+        }
+        .fb-txn-row-card:last-child { border-bottom: none; }
+        .fb-txn-row-card:active, .fb-txn-row-card:hover { background: var(--fb-surface-alt); }
+        .fb-txn-icon {
+            width: 38px;
+            height: 38px;
+            border-radius: 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            font-size: 0.9rem;
+        }
+        .fb-status-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 4px;
+            vertical-align: middle;
+        }
+        @media (max-width: 767.98px) {
+            .fb-ledger-desktop-table { display: none; }
+            .fb-txn-mobile-list { display: block; }
+            .fb-ledger-bar { padding: 12px; }
+        }
+    </style>
+
     <!-- Summary KPIs -->
-    <div class="row g-3 mb-4">
+    <div class="row g-3 mb-3">
         <div class="col-md-3 col-6">
             <div class="fb-kpi-card">
-                <div class="fb-kpi-label">Total Credits (Inflow)</div>
+                <div class="fb-kpi-label">Total Credits</div>
                 <div class="fb-kpi-value text-success" id="txnKpiInflow">$0.00</div>
                 <div class="fb-kpi-sub" id="txnKpiInflowCount">0 credit entries</div>
             </div>
         </div>
         <div class="col-md-3 col-6">
             <div class="fb-kpi-card">
-                <div class="fb-kpi-label">Total Debits (Outflow)</div>
+                <div class="fb-kpi-label">Total Debits</div>
                 <div class="fb-kpi-value text-dark" id="txnKpiOutflow">$0.00</div>
                 <div class="fb-kpi-sub" id="txnKpiOutflowCount">0 debit entries</div>
             </div>
         </div>
         <div class="col-md-3 col-6">
             <div class="fb-kpi-card">
-                <div class="fb-kpi-label">Net Cash Movement</div>
+                <div class="fb-kpi-label">Net Movement</div>
                 <div class="fb-kpi-value text-primary" id="txnKpiNet">$0.00</div>
-                <div class="fb-kpi-sub">Across filtered activity</div>
+                <div class="fb-kpi-sub">Filtered activity</div>
             </div>
         </div>
         <div class="col-md-3 col-6">
             <div class="fb-kpi-card">
-                <div class="fb-kpi-label">Pending Settlement</div>
+                <div class="fb-kpi-label">Pending Clearing</div>
                 <div class="fb-kpi-value text-warning" id="txnKpiPending">0</div>
-                <div class="fb-kpi-sub">Awaiting clearing</div>
+                <div class="fb-kpi-sub">Awaiting settlement</div>
             </div>
         </div>
     </div>
 
-    <!-- Filter & Search Bar -->
-    <div class="fb-card mb-4">
-        <div class="fb-card-body">
-            <div class="row g-3 align-items-end">
-                <div class="col-lg-4 col-md-6">
-                    <label class="form-label">Search Reference or Description</label>
-                    <div class="input-group">
-                        <span class="input-group-text bg-white"><i class="fas fa-search text-muted"></i></span>
-                        <input type="text" class="form-control" id="txnSearchInput" placeholder="Search TXN-#, recipient, memo..." oninput="applyTxnFilters()">
-                    </div>
-                </div>
-                <div class="col-lg-2 col-md-3 col-6">
-                    <label class="form-label">Direction</label>
-                    <select class="form-select" id="txnDirFilter" onchange="applyTxnFilters()">
-                        <option value="all">All Entries</option>
-                        <option value="credit">Credits (+)</option>
-                        <option value="debit">Debits (-)</option>
-                    </select>
-                </div>
-                <div class="col-lg-2 col-md-3 col-6">
-                    <label class="form-label">Status</label>
-                    <select class="form-select" id="txnStatusFilter" onchange="applyTxnFilters()">
-                        <option value="all">All Statuses</option>
-                        <option value="completed">Completed</option>
-                        <option value="pending">Pending</option>
-                        <option value="failed">Failed</option>
-                    </select>
-                </div>
-                <div class="col-lg-2 col-md-6 col-6">
-                    <label class="form-label">Category</label>
-                    <select class="form-select" id="txnTypeFilter" onchange="applyTxnFilters()">
-                        <option value="all">All Types</option>
-                        <option value="transfer">Transfers & Wires</option>
-                        <option value="deposit">Deposits & Vaults</option>
-                        <option value="bill">Bill Payments</option>
-                        <option value="loan">Loans</option>
-                        <option value="investment">Investments</option>
-                    </select>
-                </div>
-                <div class="col-lg-2 col-md-6 col-6 d-flex gap-2">
-                    <button type="button" class="btn btn-outline-primary flex-fill" onclick="exportLedgerCSV()" title="Export CSV">
-                        <i class="fas fa-file-csv me-1"></i> CSV
-                    </button>
-                    <a href="/api/user/statements/official?days=30&autoprint=1" target="_blank" class="btn btn-primary flex-fill" title="Download Official Certified PDF Statement">
-                        <i class="fas fa-file-pdf me-1"></i> PDF
-                    </a>
-                </div>
+    <!-- Modern Pill Search & Quick-Filter Activity Bar -->
+    <div class="fb-ledger-bar">
+        <div class="fb-ledger-top">
+            <div class="fb-search-pill">
+                <i class="fas fa-search"></i>
+                <input type="text" id="txnSearchInput" placeholder="Search recipient, reference #, memo, or amount..." oninput="onLedgerSearchInput()">
+                <button type="button" class="fb-search-clear" id="txnSearchClear" onclick="clearLedgerSearch()" aria-label="Clear search">
+                    <i class="fas fa-times"></i>
+                </button>
             </div>
+            <div class="d-flex align-items-center gap-2">
+                <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3" onclick="exportLedgerCSV()" title="Export CSV">
+                    <i class="fas fa-file-csv me-1"></i> CSV
+                </button>
+                <a href="/api/user/statements/official?days=30&autoprint=1" target="_blank" class="btn btn-sm btn-primary rounded-pill px-3" title="Download Official Certified PDF Statement">
+                    <i class="fas fa-file-pdf me-1"></i> Statement
+                </a>
+            </div>
+        </div>
+
+        <div class="fb-pill-strip" id="ledgerQuickChips">
+            <button type="button" class="fb-ledger-chip active" data-mode="all" onclick="setLedgerChip('all', this)">All Activity</button>
+            <button type="button" class="fb-ledger-chip" data-mode="dir:credit" onclick="setLedgerChip('dir:credit', this)">
+                <i class="fas fa-arrow-down-left text-success"></i> Money In
+            </button>
+            <button type="button" class="fb-ledger-chip" data-mode="dir:debit" onclick="setLedgerChip('dir:debit', this)">
+                <i class="fas fa-arrow-up-right text-danger"></i> Money Out
+            </button>
+            <button type="button" class="fb-ledger-chip" data-mode="status:pending" onclick="setLedgerChip('status:pending', this)">
+                <i class="fas fa-clock text-warning"></i> Pending
+            </button>
+            <button type="button" class="fb-ledger-chip" data-mode="cat:transfer" onclick="setLedgerChip('cat:transfer', this)">
+                <i class="fas fa-paper-plane"></i> Transfers &amp; Wires
+            </button>
+            <button type="button" class="fb-ledger-chip" data-mode="cat:deposit" onclick="setLedgerChip('cat:deposit', this)">
+                <i class="fas fa-vault"></i> Deposits
+            </button>
+            <button type="button" class="fb-ledger-chip" data-mode="cat:bill" onclick="setLedgerChip('cat:bill', this)">
+                <i class="fas fa-file-invoice-dollar"></i> Bills
+            </button>
+            <button type="button" class="fb-ledger-chip" data-mode="cat:loan" onclick="setLedgerChip('cat:loan', this)">
+                <i class="fas fa-hand-holding-dollar"></i> Loans
+            </button>
+            <button type="button" class="fb-ledger-chip" data-mode="cat:investment" onclick="setLedgerChip('cat:investment', this)">
+                <i class="fas fa-arrow-trend-up"></i> Investments
+            </button>
         </div>
     </div>
 
-    <!-- Ledger Table -->
-    <div class="fb-card">
+    <!-- Electronic Transaction Ledger -->
+    <div class="fb-card overflow-hidden">
         <div class="fb-card-header">
-            <h2 class="fb-card-title"><i class="fas fa-book text-primary"></i> Electronic Transaction Ledger</h2>
-            <span class="small text-muted" id="txnShowingCount">Showing 0 entries</span>
+            <h2 class="fb-card-title"><i class="fas fa-receipt text-primary"></i> Electronic Ledger</h2>
+            <span class="small text-muted fw-semibold" id="txnShowingCount">Showing 0 entries</span>
         </div>
-        <div class="table-responsive">
+
+        <!-- Desktop Table -->
+        <div class="table-responsive fb-ledger-desktop-table">
             <table class="fb-table">
                 <thead>
                     <tr>
-                        <th>Date & Time</th>
+                        <th>Activity</th>
                         <th>Reference #</th>
-                        <th>Description / Counterparty</th>
-                        <th>Category</th>
-                        <th>Direction</th>
+                        <th>Date &amp; Time</th>
                         <th>Status</th>
                         <th class="text-end">Amount</th>
                         <th class="text-end">Receipt</th>
                     </tr>
                 </thead>
                 <tbody id="ledgerTableBody">
-                    <tr><td colspan="8" class="text-center py-5 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading ledger...</td></tr>
+                    <tr><td colspan="6" class="text-center py-5 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading ledger...</td></tr>
                 </tbody>
             </table>
+        </div>
+
+        <!-- Mobile Native-Style Transaction Feed -->
+        <div class="fb-txn-mobile-list" id="ledgerMobileList">
+            <div class="text-center py-5 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading ledger...</div>
         </div>
     </div>
 </div>
@@ -132,6 +269,13 @@
 <script>
 let rawLedger = [];
 let filteredLedger = [];
+let activeLedgerMode = 'all';
+
+function escTxn(v) {
+    const d = document.createElement('div');
+    d.textContent = v == null ? '' : String(v);
+    return d.innerHTML;
+}
 
 function isCreditEntry(t) {
     if (window.FinanzaShell && typeof FinanzaShell.isCreditTxn === 'function') {
@@ -144,30 +288,61 @@ function isCreditEntry(t) {
     return ['deposit', 'external_deposit', 'mobile_deposit', 'credit', 'transfer_received', 'deposit_withdrawal', 'loan_disbursement', 'investment_liquidation', 'admin_fund', 'bulk_fund'].includes(tp);
 }
 
+function getTxnVisual(t, credit) {
+    const tp = String(t.transaction_type || t.type || '').toLowerCase();
+    if (tp.includes('deposit')) return { bg: 'rgba(5,150,105,0.12)', color: '#059669', icon: 'fa-vault' };
+    if (tp.includes('bill')) return { bg: 'rgba(217,119,6,0.12)', color: '#d97706', icon: 'fa-file-invoice-dollar' };
+    if (tp.includes('loan')) return { bg: 'rgba(124,58,237,0.12)', color: '#7c3aed', icon: 'fa-hand-holding-dollar' };
+    if (tp.includes('invest')) return { bg: 'rgba(14,165,233,0.12)', color: '#0284c7', icon: 'fa-arrow-trend-up' };
+    if (credit) return { bg: 'rgba(5,150,105,0.12)', color: '#059669', icon: 'fa-arrow-down-left' };
+    return { bg: 'rgba(37,99,235,0.10)', color: '#2563eb', icon: 'fa-paper-plane' };
+}
+
+function onLedgerSearchInput() {
+    const val = document.getElementById('txnSearchInput').value || '';
+    const clr = document.getElementById('txnSearchClear');
+    if (clr) clr.style.display = val ? 'inline-flex' : 'none';
+    applyTxnFilters();
+}
+
+function clearLedgerSearch() {
+    const inp = document.getElementById('txnSearchInput');
+    if (inp) inp.value = '';
+    onLedgerSearchInput();
+}
+
+function setLedgerChip(mode, btnEl) {
+    activeLedgerMode = mode;
+    document.querySelectorAll('#ledgerQuickChips .fb-ledger-chip').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    applyTxnFilters();
+}
+
 async function loadLedgerPage() {
     try {
         const res = await FinanzaShell.api('/api/user/transactions?limit=250');
         rawLedger = Array.isArray(res) ? res : (res.transactions || []);
         applyTxnFilters();
     } catch (err) {
-        document.getElementById('ledgerTableBody').innerHTML = `<tr><td colspan="8" class="text-center py-4 text-danger">${err.message}</td></tr>`;
+        const errHtml = `<div class="text-center py-4 text-danger">${escTxn(err.message)}</div>`;
+        document.getElementById('ledgerTableBody').innerHTML = `<tr><td colspan="6">${errHtml}</td></tr>`;
+        document.getElementById('ledgerMobileList').innerHTML = errHtml;
     }
 }
 
 function applyTxnFilters() {
     const q = (document.getElementById('txnSearchInput').value || '').toLowerCase().trim();
-    const dir = document.getElementById('txnDirFilter').value;
-    const st = document.getElementById('txnStatusFilter').value;
-    const cat = document.getElementById('txnTypeFilter').value;
+    const [mKey, mVal] = activeLedgerMode.includes(':') ? activeLedgerMode.split(':') : ['all', ''];
 
     filteredLedger = rawLedger.filter(t => {
         const credit = isCreditEntry(t);
-        if (dir === 'credit' && !credit) return false;
-        if (dir === 'debit' && credit) return false;
-        if (st !== 'all' && (t.status || 'completed').toLowerCase() !== st) return false;
-
+        const st = (t.status || 'completed').toLowerCase();
         const tp = (t.transaction_type || t.type || '').toLowerCase();
-        if (cat !== 'all' && !tp.includes(cat)) return false;
+
+        if (mKey === 'dir' && mVal === 'credit' && !credit) return false;
+        if (mKey === 'dir' && mVal === 'debit' && credit) return false;
+        if (mKey === 'status' && !st.includes(mVal)) return false;
+        if (mKey === 'cat' && !tp.includes(mVal)) return false;
 
         if (q) {
             const hay = `${t.reference_number || ''} ${t.description || ''} ${tp} ${t.amount || ''}`.toLowerCase();
@@ -180,7 +355,7 @@ function applyTxnFilters() {
     let inflow = 0, inflowCnt = 0, outflow = 0, outflowCnt = 0, pendingCnt = 0;
     filteredLedger.forEach(t => {
         const amt = Number(t.amount || 0);
-        if ((t.status || '').toLowerCase() === 'pending') pendingCnt++;
+        if ((t.status || '').toLowerCase().includes('pending')) pendingCnt++;
         if (isCreditEntry(t)) { inflow += amt; inflowCnt++; }
         else { outflow += amt; outflowCnt++; }
     });
@@ -194,32 +369,80 @@ function applyTxnFilters() {
     document.getElementById('txnShowingCount').textContent = `Showing ${filteredLedger.length} of ${rawLedger.length} entries`;
 
     const tbody = document.getElementById('ledgerTableBody');
+    const mobileList = document.getElementById('ledgerMobileList');
     if (!filteredLedger.length) {
-        tbody.innerHTML = `<tr><td colspan="8" class="text-center py-5 text-muted">No matching ledger transactions found.</td></tr>`;
+        const empty = `
+            <div class="text-center py-5 px-3">
+                <div class="fb-kpi-icon mx-auto mb-3" style="background:var(--fb-primary-soft);color:var(--fb-primary);">
+                    <i class="fas fa-magnifying-glass"></i>
+                </div>
+                <h6 class="fw-bold mb-1">No Matching Transactions</h6>
+                <p class="text-muted small mb-0">Try clearing your search or selecting "All Activity".</p>
+            </div>
+        `;
+        tbody.innerHTML = `<tr><td colspan="6">${empty}</td></tr>`;
+        mobileList.innerHTML = empty;
         return;
     }
 
     tbody.innerHTML = filteredLedger.map((t, idx) => {
         const credit = isCreditEntry(t);
+        const vis = getTxnVisual(t, credit);
         const status = (t.status || 'completed').toLowerCase();
-        const badge = status === 'completed' ? 'fb-badge-success' : (status === 'pending' ? 'fb-badge-warning' : 'fb-badge-danger');
+        const badge = status === 'completed' ? 'fb-badge-success' : (status.includes('pending') ? 'fb-badge-warning' : 'fb-badge-danger');
+        const dotColor = status === 'completed' ? '#059669' : (status.includes('pending') ? '#d97706' : '#e11d48');
+        const catLabel = String(t.transaction_type || t.type || 'transfer').replace(/_/g, ' ');
         return `
             <tr>
-                <td class="text-nowrap">${FinanzaShell.fmtDate(t.created_at || t.date, true)}</td>
-                <td><code class="bank-code">${t.reference_number || ('TXN-' + t.id)}</code></td>
-                <td class="fw-semibold">${t.description || 'Ledger Entry'}</td>
-                <td class="text-capitalize">${String(t.transaction_type || t.type || 'transfer').replace(/_/g, ' ')}</td>
-                <td><span class="fb-badge ${credit ? 'fb-badge-success' : 'fb-badge-neutral'}">${credit ? 'CREDIT' : 'DEBIT'}</span></td>
-                <td><span class="fb-badge ${badge}">${status}</span></td>
+                <td>
+                    <div class="d-flex align-items-center gap-3">
+                        <span class="fb-txn-icon" style="background:${vis.bg};color:${vis.color};">
+                            <i class="fas ${vis.icon}"></i>
+                        </span>
+                        <div>
+                            <div class="fw-semibold text-dark">${escTxn(t.description || 'Ledger Entry')}</div>
+                            <div class="small text-muted text-capitalize">${escTxn(catLabel)}</div>
+                        </div>
+                    </div>
+                </td>
+                <td><code class="bank-code">${escTxn(t.reference_number || ('TXN-' + t.id))}</code></td>
+                <td class="text-nowrap small text-muted">${escTxn(FinanzaShell.fmtDate(t.created_at || t.date, true))}</td>
+                <td><span class="fb-badge ${badge}"><span class="fb-status-dot" style="background:${dotColor};"></span>${escTxn(status)}</span></td>
                 <td class="text-end tabular-nums fw-bold ${credit ? 'text-success' : 'text-dark'}">
-                    ${credit ? '+' : '-'}${FinanzaShell.fmt(t.amount)}
+                    ${credit ? '+' : '-'}${escTxn(FinanzaShell.fmt(t.amount))}
                 </td>
                 <td class="text-end">
-                    <button type="button" class="btn btn-sm btn-light border" onclick="FinanzaShell.showReceipt(filteredLedger[${idx}])" title="Print Official Receipt">
+                    <button type="button" class="btn btn-sm btn-light border rounded-pill px-3" onclick="FinanzaShell.showReceipt(filteredLedger[${idx}])" title="Print Official Receipt">
                         <i class="fas fa-receipt me-1"></i>Receipt
                     </button>
                 </td>
             </tr>
+        `;
+    }).join('');
+
+    mobileList.innerHTML = filteredLedger.map((t, idx) => {
+        const credit = isCreditEntry(t);
+        const vis = getTxnVisual(t, credit);
+        const status = (t.status || 'completed').toLowerCase();
+        const dotColor = status === 'completed' ? '#059669' : (status.includes('pending') ? '#d97706' : '#e11d48');
+        return `
+            <div class="fb-txn-row-card" onclick="FinanzaShell.showReceipt(filteredLedger[${idx}])">
+                <div class="d-flex align-items-center gap-3 min-w-0">
+                    <span class="fb-txn-icon" style="background:${vis.bg};color:${vis.color};">
+                        <i class="fas ${vis.icon}"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <div class="fw-semibold text-dark text-truncate" style="max-width:52vw;">${escTxn(t.description || 'Ledger Entry')}</div>
+                        <div class="small text-muted">
+                            <span class="fb-status-dot" style="background:${dotColor};"></span>${escTxn(FinanzaShell.fmtDate(t.created_at || t.date, false))}
+                        </div>
+                    </div>
+                </div>
+                <div class="text-end flex-shrink-0">
+                    <div class="tabular-nums fw-bold ${credit ? 'text-success' : 'text-dark'}">${credit ? '+' : '-'}${escTxn(FinanzaShell.fmt(t.amount))}</div>
+                    <div class="small text-muted" style="font-size:0.7rem;">Tap receipt</div>
+                </div>
+            </div>
         `;
     }).join('');
 }

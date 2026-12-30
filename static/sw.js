@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanza-pwa-v3';
+const CACHE_NAME = 'finanza-pwa-v4';
 const AUTH_PAGE_PATHS = new Set([
   '/signin',
   '/signin.html',
@@ -13,8 +13,10 @@ const AUTH_PAGE_PATHS = new Set([
 ]);
 const STATIC_ASSETS = [
   '/manifest.json',
+  '/static/css/user-portal.css',
   '/static/css/mobile.css',
   '/static/css/admin-portal.css',
+  '/static/js/user-shell.js',
   '/static/js/admin-guard.js?v=3',
   '/static/js/admin-shell.js?v=3',
   '/static/js/toast-utils.js',
@@ -166,7 +168,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: network-first with cache fallback
+  // Static assets: stale-while-revalidate for instant native-like startup
   if (
     url.pathname.startsWith('/static/') ||
     url.pathname.startsWith('/css/') ||
@@ -174,16 +176,22 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/img/') ||
     url.pathname === '/manifest.json'
   ) {
+    // Never cache user-uploaded profile pics with stale-while-revalidate
+    if (url.pathname.startsWith('/static/uploads/')) return;
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
-          }
-          return res;
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          const networkFetch = fetch(req)
+            .then((res) => {
+              if (res && res.ok) {
+                cache.put(req, res.clone()).catch(() => {});
+              }
+              return res;
+            })
+            .catch(() => cached || Response.error());
+          return cached || networkFetch;
         })
-        .catch(() => caches.match(req).then((cached) => cached || Response.error()))
+      )
     );
   }
 });

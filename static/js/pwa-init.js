@@ -201,11 +201,17 @@
 
         ensureLink('manifest', '/manifest.json');
         ensureLink('apple-touch-icon', '/static/img/apple-touch-icon.png');
-        ensureMeta('theme-color', '#667eea');
+        ensureMeta('theme-color', '#0a1324');
         ensureMeta('mobile-web-app-capable', 'yes');
         ensureMeta('apple-mobile-web-app-capable', 'yes');
         ensureMeta('apple-mobile-web-app-status-bar-style', 'black-translucent');
         ensureMeta('apple-mobile-web-app-title', 'Finanza');
+
+        // Ensure viewport-fit=cover so safe-area insets work on notched phones
+        const vp = head.querySelector('meta[name="viewport"]');
+        if (vp && vp.content && !vp.content.includes('viewport-fit')) {
+            vp.content = vp.content + ', viewport-fit=cover';
+        }
     }
 
     function isStandaloneApp() {

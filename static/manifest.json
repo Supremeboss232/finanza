@@ -7,12 +7,16 @@
   "scope": "/",
   "display": "standalone",
   "display_override": [
+    "window-controls-overlay",
     "standalone",
     "minimal-ui"
   ],
+  "launch_handler": {
+    "client_mode": "focus-existing"
+  },
   "orientation": "portrait-primary",
-  "background_color": "#0f172a",
-  "theme_color": "#667eea",
+  "background_color": "#060c18",
+  "theme_color": "#0a1324",
   "categories": [
     "finance",
     "business",

@@ -193,7 +193,7 @@
                 ${sec.items.map(item => {
                     const isActive = item.match.some(m => currentPath === m || currentPath.startsWith(m + '/'));
                     return `
-                        <a href="${item.href}" class="fb-nav-link ${isActive ? 'active' : ''}">
+                        <a href="${item.href}" class="fb-nav-link ${isActive ? 'active' : ''}" data-match="${item.match.join(',')}">
                             <i class="fas ${item.icon}"></i>
                             <span>${item.label}</span>
                         </a>
@@ -201,6 +201,13 @@
                 }).join('')}
             </div>
         `).join('');
+
+        if (!document.getElementById('fbNavProgress')) {
+            const bar = document.createElement('div');
+            bar.id = 'fbNavProgress';
+            bar.className = 'fb-nav-progress';
+            document.body.prepend(bar);
+        }
 
         const shell = document.createElement('div');
         shell.className = 'fb-app-shell';
@@ -711,6 +718,13 @@
             }
 
             state.ready = true;
+            try {
+                sessionStorage.setItem('fb_shell_cache_v1', JSON.stringify({
+                    user: state.user,
+                    primaryAccount: state.primaryAccount,
+                    totalBalance: state.totalBalance
+                }));
+            } catch (_) {}
             updateHeaderUI();
             window.dispatchEvent(new CustomEvent('finanza:context-ready', { detail: state }));
             return state;
@@ -832,9 +846,305 @@
 
     window.handleLogout = logout;
 
+    // ==================== APP-SHELL SPA ROUTER (No Full-Page Reloads) ====================
+    let _navAbortCtrl = null;
+    let _navSeq = 0;
+
+    function hydrateShellFromCache() {
+        try {
+            const raw = sessionStorage.getItem('fb_shell_cache_v1');
+            if (!raw) return;
+            const cached = JSON.parse(raw);
+            if (cached && cached.user) {
+                state.user = cached.user;
+                state.primaryAccount = cached.primaryAccount || null;
+                state.totalBalance = Number(cached.totalBalance || 0);
+                updateHeaderUI();
+            }
+        } catch (_) {}
+    }
+
+    function _setNavProgress(pct, show) {
+        const bar = document.getElementById('fbNavProgress');
+        if (!bar) return;
+        if (show) {
+            bar.classList.add('active');
+            bar.style.width = `${pct}%`;
+        } else {
+            bar.style.width = '100%';
+            setTimeout(() => {
+                bar.classList.remove('active');
+                setTimeout(() => { bar.style.width = '0%'; }, 180);
+            }, 140);
+        }
+    }
+
+    function _updateActiveNav(pathname) {
+        const clean = String(pathname || '').replace(/\.html$/, '').split('?')[0].split('#')[0];
+        document.querySelectorAll('.fb-sidebar-nav .fb-nav-link').forEach(link => {
+            const matches = (link.dataset.match || link.getAttribute('href') || '').split(',').filter(Boolean);
+            const active = matches.some(m => clean === m || clean.startsWith(m + '/'));
+            link.classList.toggle('active', active);
+        });
+        document.querySelectorAll('.fb-mobile-bottom-bar .fb-mobile-nav-item[href^="/user/"]').forEach(link => {
+            const href = link.getAttribute('href') || '';
+            const active =
+                (href === '/user/dashboard' && clean === '/user/dashboard') ||
+                (href === '/user/transfers' && clean.includes('transfer')) ||
+                (href === '/user/cards' && clean.includes('cards')) ||
+                (href === '/user/transactions' && clean.includes('transactions'));
+            link.classList.toggle('active', active);
+        });
+    }
+
+    function _closeMobileSidebar() {
+        const sb = document.getElementById('fbSidebar');
+        const bd = document.getElementById('fbSidebarBackdrop');
+        if (sb) sb.classList.remove('open');
+        if (bd) bd.classList.remove('open');
+    }
+
+    function _isSpaEligibleLink(anchor, event) {
+        if (!anchor || event.defaultPrevented) return false;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return false;
+        if (anchor.hasAttribute('download') || anchor.getAttribute('target') === '_blank') return false;
+        if (anchor.getAttribute('onclick') || anchor.dataset.noSpa === '1') return false;
+        const rawHref = anchor.getAttribute('href') || '';
+        if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:') || rawHref.startsWith('mailto:') || rawHref.startsWith('tel:')) return false;
+        let parsed;
+        try {
+            parsed = new URL(rawHref, window.location.origin);
+        } catch (_) {
+            return false;
+        }
+        if (parsed.origin !== window.location.origin) return false;
+        const p = parsed.pathname;
+        if (!p.startsWith('/user/')) return false;
+        if (p.startsWith('/user/admin') || p === '/user/logout') return false;
+        return true;
+    }
+
+    function _extractGlobalFnNames(code) {
+        const names = new Set();
+        const rx = /(?:^|\n)\s*(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g;
+        let m;
+        while ((m = rx.exec(code)) !== null) {
+            names.add(m[1]);
+        }
+        return Array.from(names);
+    }
+
+    function _runPageScripts(scripts) {
+        const pendingReady = [];
+        const origAddListener = document.addEventListener.bind(document);
+        document.addEventListener = function (type, listener, options) {
+            if (type === 'DOMContentLoaded' && typeof listener === 'function') {
+                pendingReady.push(listener);
+                return;
+            }
+            return origAddListener(type, listener, options);
+        };
+        try {
+            for (const srcScript of scripts) {
+                const src = srcScript.getAttribute('src');
+                if (src) {
+                    // Shared shell/vendor libraries already loaded globally
+                    if (/user-shell\.js|pwa-init\.js|bootstrap\.bundle|jquery|chart\.js/i.test(src)) continue;
+                    const already = Array.from(document.scripts).some(s => s.getAttribute('src') === src);
+                    if (!already) {
+                        const sEl = document.createElement('script');
+                        sEl.src = src;
+                        document.body.appendChild(sEl);
+                    }
+                    continue;
+                }
+                const code = srcScript.textContent || '';
+                if (!code.trim()) continue;
+                const fnNames = _extractGlobalFnNames(code);
+                const exportsLine = fnNames.length
+                    ? '\n' + fnNames.map(n => `try { if (typeof ${n} === 'function') window.${n} = ${n}; } catch (_) {}`).join('\n')
+                    : '';
+                // Wrap inline page script in an isolated block so top-level let/const never collide across SPA visits
+                try {
+                    const runner = new Function(`"use strict";\n${code}\n${exportsLine}`);
+                    runner();
+                } catch (err) {
+                    console.warn('[FinanzaAppShell] Page script error, falling back to full load:', err);
+                    return false;
+                }
+            }
+        } finally {
+            document.addEventListener = origAddListener;
+        }
+        for (const fn of pendingReady) {
+            try { fn(); } catch (err) { console.warn('[FinanzaAppShell] DOMContentLoaded callback error:', err); }
+        }
+        return true;
+    }
+
+    async function navigate(url, pushHistory = true) {
+        let target;
+        try {
+            target = new URL(url, window.location.origin);
+        } catch (_) {
+            window.location.href = url;
+            return;
+        }
+        const fullTarget = target.pathname + target.search + target.hash;
+        if (fullTarget === (window.location.pathname + window.location.search + window.location.hash) && pushHistory) {
+            _closeMobileSidebar();
+            return;
+        }
+
+        const mount = document.getElementById('fbWorkspaceMount');
+        if (!mount) {
+            window.location.href = fullTarget;
+            return;
+        }
+
+        _closeMobileSidebar();
+        const mySeq = ++_navSeq;
+        if (_navAbortCtrl) {
+            try { _navAbortCtrl.abort(); } catch (_) {}
+        }
+        _navAbortCtrl = new AbortController();
+        _setNavProgress(32, true);
+
+        const skeletonTimer = setTimeout(() => {
+            if (mySeq === _navSeq) {
+                mount.innerHTML = `
+                    <div class="fb-skeleton-wrap">
+                        <div class="fb-skeleton-row">
+                            <div class="fb-skeleton fb-skeleton-card"></div>
+                            <div class="fb-skeleton fb-skeleton-card"></div>
+                            <div class="fb-skeleton fb-skeleton-card"></div>
+                        </div>
+                        <div class="fb-skeleton fb-skeleton-panel"></div>
+                    </div>
+                `;
+            }
+        }, 120);
+
+        try {
+            const resp = await fetch(fullTarget, {
+                method: 'GET',
+                credentials: 'include',
+                signal: _navAbortCtrl.signal,
+                headers: { 'X-Requested-With': 'FinanzaAppShell', 'Accept': 'text/html' }
+            });
+            clearTimeout(skeletonTimer);
+            if (mySeq !== _navSeq) return;
+
+            if (resp.status === 401 || (resp.redirected && resp.url.includes('/signin'))) {
+                window.location.replace('/signin?session_expired=true&logged_out=1&next=' + encodeURIComponent(target.pathname));
+                return;
+            }
+            if (!resp.ok) {
+                window.location.href = fullTarget;
+                return;
+            }
+
+            _setNavProgress(78, true);
+            const htmlText = await resp.text();
+            const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+            const newContent = doc.getElementById('bank-page-content');
+            if (!newContent) {
+                window.location.href = fullTarget;
+                return;
+            }
+
+            // Dismiss any open Bootstrap modals from previous view
+            document.querySelectorAll('.modal.show').forEach(m => {
+                try {
+                    const inst = window.bootstrap && bootstrap.Modal.getInstance(m);
+                    if (inst) inst.hide();
+                } catch (_) {}
+            });
+            document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+            document.body.classList.remove('modal-open');
+            document.body.style.removeProperty('overflow');
+            document.body.style.removeProperty('padding-right');
+
+            // Remove previous SPA-injected page modals
+            document.querySelectorAll('[data-fb-spa-modal="1"]').forEach(el => el.remove());
+
+            // Inject any new page-level styles not already loaded
+            doc.querySelectorAll('head style').forEach(st => {
+                const txt = st.textContent || '';
+                if (!txt.trim()) return;
+                if (!Array.from(document.head.querySelectorAll('style')).some(s => s.textContent === txt)) {
+                    const copy = document.createElement('style');
+                    copy.setAttribute('data-fb-spa-style', '1');
+                    copy.textContent = txt;
+                    document.head.appendChild(copy);
+                }
+            });
+
+            // Swap workspace content smoothly
+            newContent.style.display = 'block';
+            newContent.classList.add('fb-view-enter');
+            mount.innerHTML = '';
+            mount.appendChild(newContent);
+
+            // Bring over page-specific Bootstrap modals defined outside #bank-page-content
+            doc.querySelectorAll('body > .modal').forEach(modalEl => {
+                if (modalEl.id === 'fbAddMoneyModal' || modalEl.id === 'fbReceiptModal') return;
+                modalEl.setAttribute('data-fb-spa-modal', '1');
+                document.body.appendChild(modalEl);
+            });
+
+            // Update header title, subtitle, document title, and active nav highlights
+            const newTitle = doc.body.dataset.pageTitle || doc.title.replace(' - Finanza Bank', '') || 'Online Banking';
+            const newSub = doc.body.dataset.pageSubtitle || 'Finanza Private & Commercial Digital Banking';
+            const titleEl = document.querySelector('.fb-page-title');
+            const subEl = document.querySelector('.fb-page-subtitle');
+            if (titleEl) titleEl.textContent = newTitle;
+            if (subEl) subEl.textContent = newSub;
+            if (doc.title) document.title = doc.title;
+
+            if (pushHistory) {
+                window.history.pushState({ fbSpa: true, url: fullTarget }, '', fullTarget);
+            }
+            _updateActiveNav(target.pathname);
+            window.scrollTo({ top: 0, behavior: 'instant' });
+
+            // Execute page scripts in isolated scope
+            const scripts = Array.from(doc.querySelectorAll('body script'));
+            const ok = _runPageScripts(scripts);
+            if (!ok) {
+                window.location.href = fullTarget;
+                return;
+            }
+            updateHeaderUI();
+            _setNavProgress(100, false);
+        } catch (err) {
+            clearTimeout(skeletonTimer);
+            if (err && err.name === 'AbortError') return;
+            console.warn('[FinanzaAppShell] Navigation fallback:', err);
+            window.location.href = fullTarget;
+        }
+    }
+
+    function bindSpaNavigation() {
+        document.addEventListener('click', (e) => {
+            const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+            if (_isSpaEligibleLink(anchor, e)) {
+                e.preventDefault();
+                navigate(anchor.getAttribute('href'), true);
+            }
+        });
+        window.addEventListener('popstate', () => {
+            if (window.location.pathname.startsWith('/user/') && !window.location.pathname.startsWith('/user/admin')) {
+                navigate(window.location.pathname + window.location.search + window.location.hash, false);
+            }
+        });
+    }
+
     // Initialize Shell as soon as DOM is ready
     document.addEventListener('DOMContentLoaded', () => {
         buildShellDOM();
+        hydrateShellFromCache();
+        bindSpaNavigation();
         refreshUserContext();
     });
 
@@ -845,6 +1155,7 @@
         fmtDate,
         toast,
         copyText,
+        navigate,
         refreshUserContext,
         openAddMoneyModal,
         switchAddMoneyTab,

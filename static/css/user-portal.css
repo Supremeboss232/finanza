@@ -1080,3 +1080,112 @@ html, body {
         background: #ffffff !important;
     }
 }
+
+/* ==========================================================================
+   APP-SHELL PWA POLISH (Smooth SPA transitions, Safe Areas, Skeleton Loader)
+   ========================================================================== */
+
+html, body {
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.fb-sidebar,
+.fb-topbar,
+.fb-mobile-bottom-bar,
+.fb-nav-link,
+.fb-mobile-nav-item,
+.fb-icon-btn,
+button {
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.fb-mobile-nav-item:active,
+.fb-nav-link:active,
+.fb-icon-btn:active {
+    transform: scale(0.95);
+}
+
+.fb-topbar {
+    padding-top: env(safe-area-inset-top, 0px);
+}
+
+.fb-mobile-bottom-bar {
+    padding-bottom: max(6px, env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 991.98px) {
+    .fb-workspace {
+        padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    }
+}
+
+/* Instant top progress indicator for in-app SPA navigation */
+.fb-nav-progress {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 3px;
+    width: 0%;
+    z-index: 99999;
+    background: linear-gradient(90deg, #3b82f6 0%, #60a5fa 50%, #10b981 100%);
+    box-shadow: 0 0 10px rgba(59, 130, 246, 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: width 0.25s ease, opacity 0.2s ease;
+}
+
+.fb-nav-progress.active {
+    opacity: 1;
+}
+
+/* Smooth view entrance on SPA swaps */
+@keyframes fbViewEnter {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.fb-view-enter {
+    animation: fbViewEnter 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Skeleton loading cards shown only on slow network transitions */
+@keyframes fbShimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+}
+
+.fb-skeleton {
+    background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+    background-size: 200% 100%;
+    animation: fbShimmer 1.2s ease-in-out infinite;
+    border-radius: 10px;
+}
+
+.fb-skeleton-wrap {
+    display: grid;
+    gap: 16px;
+}
+
+.fb-skeleton-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+}
+
+.fb-skeleton-card {
+    height: 112px;
+    border-radius: 14px;
+}
+
+.fb-skeleton-panel {
+    height: 260px;
+    border-radius: 14px;
+}

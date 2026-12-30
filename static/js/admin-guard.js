@@ -512,21 +512,29 @@ window.checkAdminAccessWithRole = async function (requiredRole) {
                 const needsCsrf = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && csrfToken;
                 if (config.headers instanceof Headers) {
                     const currentAuth = config.headers.get('Authorization') || config.headers.get('authorization');
-                    if (currentAuth && (currentAuth.includes('cookie-session') || currentAuth.includes('null') || currentAuth.includes('undefined'))) {
-                        config.headers.delete('Authorization');
-                        config.headers.delete('authorization');
+                    if (currentAuth) {
+                        const bearerVal = currentAuth.replace(/^Bearer\s*/i, '').trim();
+                        if (!bearerVal || currentAuth.includes('cookie-session') || currentAuth.includes('null') || currentAuth.includes('undefined')) {
+                            config.headers.delete('Authorization');
+                            config.headers.delete('authorization');
+                        }
                     }
-                    if (needsCsrf && !config.headers.has('X-CSRF-Token')) {
+                    if (needsCsrf) {
+                        // Always prefer the real csrf_token cookie over legacy client-generated placeholders
                         config.headers.set('X-CSRF-Token', csrfToken);
                     }
                 } else {
                     config.headers = Object.assign({}, config.headers || {});
                     const currentAuth = config.headers['Authorization'] || config.headers['authorization'];
-                    if (currentAuth && (String(currentAuth).includes('cookie-session') || String(currentAuth).includes('null') || String(currentAuth).includes('undefined'))) {
-                        delete config.headers['Authorization'];
-                        delete config.headers['authorization'];
+                    if (currentAuth !== undefined) {
+                        const bearerVal = String(currentAuth).replace(/^Bearer\s*/i, '').trim();
+                        if (!bearerVal || String(currentAuth).includes('cookie-session') || String(currentAuth).includes('null') || String(currentAuth).includes('undefined')) {
+                            delete config.headers['Authorization'];
+                            delete config.headers['authorization'];
+                        }
                     }
-                    if (needsCsrf && !config.headers['X-CSRF-Token'] && !config.headers['x-csrf-token']) {
+                    if (needsCsrf) {
+                        delete config.headers['x-csrf-token'];
                         config.headers['X-CSRF-Token'] = csrfToken;
                     }
                 }

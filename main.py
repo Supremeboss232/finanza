@@ -1575,7 +1575,7 @@ async def csrf_protection_middleware(request: Request, call_next):
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         path = request.url.path or ""
         auth_hdr = request.headers.get("authorization", "")
-        has_bearer = auth_hdr.lower().startswith("bearer ")
+        has_bearer = auth_hdr.lower().startswith("bearer ") and bool(auth_hdr[7:].strip())
         has_session_cookie = bool(request.cookies.get("access_token") or request.cookies.get("token"))
 
         csrf_exempt = (

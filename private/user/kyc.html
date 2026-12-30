@@ -331,15 +331,6 @@ document.getElementById('kycSubmitForm').addEventListener('submit', async (e) =>
     e.preventDefault();
     const btn = document.getElementById('kycSubmitBtn');
     const orig = btn.innerHTML;
-    let errBox = document.getElementById('kycInlineError');
-    if (!errBox) {
-        errBox = document.createElement('div');
-        errBox.id = 'kycInlineError';
-        errBox.className = 'alert alert-danger small py-2 mt-3 d-none';
-        btn.parentElement.insertAdjacentElement('beforebegin', errBox);
-    }
-    errBox.classList.add('d-none');
-    errBox.textContent = '';
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Encrypting & Uploading...';
     try {
@@ -352,13 +343,7 @@ document.getElementById('kycSubmitForm').addEventListener('submit', async (e) =>
         await FinanzaShell.refreshUserContext();
         await loadKycCenter();
     } catch (err) {
-        const msg = err.message || 'Failed to submit KYC verification';
-        errBox.textContent = msg;
-        errBox.classList.remove('d-none');
-        FinanzaShell.toast(msg, 'error');
-        if (/liveness|challenge/i.test(msg)) {
-            await initLivenessChallenge();
-        }
+        FinanzaShell.toast(err.message || 'Failed to submit KYC verification', 'error');
     } finally {
         btn.disabled = false;
         btn.innerHTML = orig;

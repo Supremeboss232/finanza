@@ -415,9 +415,8 @@
             }
 
             generateCSRFToken() {
-                const token = 'csrf_' + Math.random().toString(36).substr(2, 9);
-                sessionStorage.setItem('csrf_token', token);
-                return token;
+                const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/);
+                return m ? decodeURIComponent(m[1]) : '';
             }
 
             generateIdempotencyKey() {
@@ -445,11 +444,17 @@
 
             getSecureHeaders(method = 'GET') {
                 const headers = {
-                    'Authorization': `Bearer ${localStorage.getItem('access_token') || ''}`,
                     'Content-Type': 'application/json',
-                    'X-CSRF-Token': this.csrfToken,
                     'X-Idempotency-Key': this.generateIdempotencyKey()
                 };
+                const csrfMatch = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/);
+                if (csrfMatch && csrfMatch[1]) {
+                    headers['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]);
+                }
+                const tok = (localStorage.getItem('access_token') || '').trim();
+                if (tok && tok !== 'null' && tok !== 'undefined' && tok !== 'cookie-session') {
+                    headers['Authorization'] = `Bearer ${tok}`;
+                }
                 if (method === 'GET') delete headers['X-Idempotency-Key'];
                 return headers;
             }
@@ -566,7 +571,9 @@
                 });
                 
                 if (!response.ok) {
-                    throw new Error(`API Error: ${response.status} ${response.statusText}`);
+                    const errBody = await response.json().catch(() => ({}));
+                    const detail = errBody && (errBody.detail || errBody.message);
+                    throw new Error(detail ? `${response.status}: ${detail}` : `API Error: ${response.status} ${response.statusText}`);
                 }
                 
                 return await response.json();

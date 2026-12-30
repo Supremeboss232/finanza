@@ -996,6 +996,13 @@ def test_mfa_signin_audit_login_and_admin_page_403_handling(monkeypatch):
             json={"username": "admin@admin.com", "success": False, "mfa_required": True},
         )
         assert al.status_code == 200, al.text
+        # /api/v1/auth/verify-email must not fail CSRF 403 when access_token + csrf_token cookies exist
+        ve_csrf = client.post(
+            "/api/v1/auth/verify-email",
+            json={"email": "nobody@example.com", "code": "000000"},
+        )
+        assert ve_csrf.status_code != 403, ve_csrf.text
+        assert "Invalid or missing CSRF token" not in ve_csrf.text
         client.cookies.clear()
 
         # Protected audit endpoints must remain strictly protected

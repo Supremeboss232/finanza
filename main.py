@@ -1591,6 +1591,7 @@ async def csrf_protection_middleware(request: Request, call_next):
                 "/api/v1/auth/signup",
                 "/api/v1/auth/forgot-password",
                 "/api/v1/auth/reset-password",
+                "/api/v1/auth/verify-email",
                 "/api/v1/auth/resend-verification-code",
                 "/api/v1/auth/biometric/login/options",
                 "/api/v1/auth/biometric/login/verify",

@@ -145,6 +145,23 @@
                 <div class="modal-body p-4">
                     <p class="mb-2">You are about to execute the following batch operation across the core database:</p>
                     <div class="p-3 bg-light rounded border fw-bold text-primary mb-3" id="modalOpLabel">-</div>
+                    <div class="p-3 rounded border border-warning bg-warning bg-opacity-10 mb-3" id="stepUpSection">
+                        <label class="form-label small fw-bold text-dark mb-2" for="stepUpSecret">
+                            <i class="fas fa-key me-1 text-warning"></i>Step-Up Verification (Required when MFA is enabled)
+                        </label>
+                        <div class="row g-2">
+                            <div class="col-5">
+                                <select class="form-select form-select-sm" id="stepUpMethod">
+                                    <option value="totp">Authenticator Code (TOTP)</option>
+                                    <option value="pin">Transfer PIN</option>
+                                </select>
+                            </div>
+                            <div class="col-7">
+                                <input type="password" inputmode="numeric" autocomplete="one-time-code" class="form-control form-control-sm" id="stepUpSecret" placeholder="Enter 6-digit code">
+                            </div>
+                        </div>
+                        <div class="small text-danger mt-2 d-none" id="stepUpError"></div>
+                    </div>
                     <p class="small text-muted mb-0">This action will be recorded in the immutable Admin Activity Audit Log.</p>
                 </div>
                 <div class="modal-footer">
@@ -183,22 +200,83 @@
         function showAlert(message, type = 'info') {
             const alert = document.getElementById('bulkAlert');
             alert.className = `alert alert-${type} d-block`;
-            alert.innerHTML = `<i class="fas fa-info-circle me-2"></i>${message}`;
+            alert.textContent = '';
+            const icon = document.createElement('i');
+            icon.className = 'fas fa-info-circle me-2';
+            alert.appendChild(icon);
+            alert.appendChild(document.createTextNode(String(message || '')));
             setTimeout(() => alert.classList.add('d-none'), 5000);
         }
 
-        function openConfirmModal(opType, label) {
+        const bulkModalEl = document.getElementById('bulkConfirmModal');
+        bulkModalEl.addEventListener('hide.bs.modal', () => {
+            if (document.activeElement && bulkModalEl.contains(document.activeElement)) {
+                document.activeElement.blur();
+            }
+        });
+
+        document.getElementById('stepUpMethod').addEventListener('change', function() {
+            const inp = document.getElementById('stepUpSecret');
+            inp.placeholder = this.value === 'pin' ? 'Enter Transfer PIN' : 'Enter 6-digit code';
+            inp.value = '';
+        });
+
+        function openConfirmModal(opType, label, errorMsg = '') {
             pendingOpType = opType;
-            document.getElementById('modalOpLabel').textContent = label;
+            document.getElementById('modalOpLabel').textContent = label || opType.replace(/_/g, ' ');
+            const errEl = document.getElementById('stepUpError');
+            if (errorMsg) {
+                errEl.textContent = errorMsg;
+                errEl.classList.remove('d-none');
+            } else {
+                errEl.textContent = '';
+                errEl.classList.add('d-none');
+            }
             if (!bulkModal) {
-                bulkModal = new bootstrap.Modal(document.getElementById('bulkConfirmModal'));
+                bulkModal = new bootstrap.Modal(bulkModalEl);
             }
             bulkModal.show();
         }
 
-        document.getElementById('confirmRunBtn').addEventListener('click', function() {
-            if (bulkModal) bulkModal.hide();
-            if (pendingOpType) runOperation(pendingOpType);
+        async function obtainStepUpToken() {
+            const secret = (document.getElementById('stepUpSecret').value || '').trim();
+            if (!secret) return null;
+            const method = document.getElementById('stepUpMethod').value;
+            const body = method === 'pin'
+                ? { action: 'bulk_admin', pin: secret }
+                : { action: 'bulk_admin', code: secret };
+            const res = await fetch('/api/v1/auth/step-up/verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(body)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.step_up_token) {
+                throw new Error(data.detail || `Step-up verification failed (HTTP ${res.status})`);
+            }
+            document.getElementById('stepUpSecret').value = '';
+            return data.step_up_token;
+        }
+
+        document.getElementById('confirmRunBtn').addEventListener('click', async function() {
+            const btn = this;
+            btn.blur();
+            const errEl = document.getElementById('stepUpError');
+            errEl.classList.add('d-none');
+            errEl.textContent = '';
+            btn.disabled = true;
+            try {
+                const stepUpToken = await obtainStepUpToken();
+                if (bulkModal) bulkModal.hide();
+                if (pendingOpType) await runOperation(pendingOpType, stepUpToken);
+            } catch (err) {
+                errEl.textContent = err.message || 'Invalid verification code.';
+                errEl.classList.remove('d-none');
+                log(`Step-up failed: ${err.message}`, 'error');
+            } finally {
+                btn.disabled = false;
+            }
         });
 
         async function previewOperation(opType) {
@@ -216,7 +294,7 @@
             }
         }
 
-        async function runOperation(opType) {
+        async function runOperation(opType, stepUpToken = null) {
             log(`Executing batch operation: ${opType}...`, 'info');
             showAlert(`Running ${opType.replace(/_/g, ' ')}...`, 'info');
 
@@ -225,11 +303,15 @@
                 inactive_days: parseInt(document.getElementById('inactiveDays')?.value || 180),
                 hold_hours: parseInt(document.getElementById('holdHours')?.value || 48),
             };
+            const reqHeaders = { 'Content-Type': 'application/json' };
+            if (stepUpToken) {
+                reqHeaders['X-Step-Up-Token'] = stepUpToken;
+            }
 
             try {
                 const response = await fetch(`/api/v1/admin/bulk/${opType}`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: reqHeaders,
                     credentials: 'include',
                     body: JSON.stringify(params)
                 });
@@ -241,9 +323,14 @@
                     addToHistory(opType, 'success', data.affected_count || 0);
                 } else {
                     const err = await response.json().catch(() => ({}));
-                    log(`Operation failed: ${err.detail || response.statusText}`, 'error');
-                    showAlert(`Operation failed: ${err.detail || 'Error'}`, 'danger');
+                    const detail = err.detail || response.statusText || 'Error';
+                    log(`Operation failed: ${detail}`, 'error');
+                    showAlert(`Operation failed: ${detail}`, 'danger');
                     addToHistory(opType, 'failed', 0);
+                    if (response.status === 403 && /step-up/i.test(detail)) {
+                        openConfirmModal(opType, document.getElementById('modalOpLabel').textContent, 'Enter your Authenticator (TOTP) code or Transfer PIN below to authorize this bulk action.');
+                        setTimeout(() => document.getElementById('stepUpSecret')?.focus(), 200);
+                    }
                 }
             } catch (e) {
                 log(`Network error: ${e.message}`, 'error');

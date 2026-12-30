@@ -3509,6 +3509,7 @@ async def handle_unified_kyc_submission(
     back_url = None
     selfie_url = None
     liveness_verified = False
+    liveness_key_to_consume = None
 
     content_type = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
@@ -3552,13 +3553,14 @@ async def handle_unified_kyc_submission(
                 if not ok_s:
                     raise HTTPException(status_code=400, detail=f"Selfie liveness image rejected: {err_s}")
                 if liveness_token:
-                    l_raw = _otp_svc._get(f"finanza:liveness:{liveness_token}")
+                    l_key = f"finanza:liveness:{liveness_token}"
+                    l_raw = _otp_svc._get(l_key)
                     if not l_raw:
                         raise HTTPException(status_code=400, detail="Liveness challenge expired. Please recapture selfie.")
                     l_rec = json.loads(l_raw)
                     if l_rec.get("user_id") != current_user.id:
                         raise HTTPException(status_code=403, detail="Invalid liveness challenge token.")
-                    _otp_svc._delete(f"finanza:liveness:{liveness_token}")
+                    liveness_key_to_consume = l_key
                     liveness_verified = True
                 fname = f"kyc_u{current_user.id}_selfie_{ts}_{_ksec.token_hex(4)}{ext_s}"
                 (upload_dir / fname).write_bytes(clean_s)
@@ -3711,6 +3713,11 @@ async def handle_unified_kyc_submission(
     db_session.add(notif)
 
     await db_session.commit()
+    if liveness_key_to_consume:
+        try:
+            _otp_svc._delete(liveness_key_to_consume)
+        except Exception:
+            pass
     await db_session.refresh(kyc_info)
     await db_session.refresh(kyc_sub)
 

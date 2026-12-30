@@ -351,11 +351,18 @@ function applyTxnFilters() {
         return true;
     });
 
-    // Update KPIs
+    // Update KPIs — only count settled/completed entries in totals so pending/rejected checks don't double-count
     let inflow = 0, inflowCnt = 0, outflow = 0, outflowCnt = 0, pendingCnt = 0;
     filteredLedger.forEach(t => {
         const amt = Number(t.amount || 0);
-        if ((t.status || '').toLowerCase().includes('pending')) pendingCnt++;
+        const st = (t.status || 'completed').toLowerCase();
+        if (st.includes('pending')) {
+            pendingCnt++;
+            return;
+        }
+        if (st.includes('fail') || st.includes('reject') || st.includes('cancel') || st.includes('void') || st.includes('supersed')) {
+            return;
+        }
         if (isCreditEntry(t)) { inflow += amt; inflowCnt++; }
         else { outflow += amt; outflowCnt++; }
     });

@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -230,6 +231,47 @@ async def get_mobile_deposit_details(
     return {"success": True, **data, "deposit": data}
 
 
+async def _find_pending_deposit_txn(
+    db: SessionDep,
+    deposit: MobileDeposit,
+    account_id: Optional[int],
+    amt: Decimal,
+) -> Optional[Transaction]:
+    """Locate the original pending Transaction created by /api/user/accounts/fund (if any)."""
+    notes_txt = str(deposit.review_notes or "")
+    m = re.search(r"REF:(FND-[A-Z0-9]+)", notes_txt)
+    if m:
+        exact = (await db.execute(
+            select(Transaction)
+            .where(
+                Transaction.reference_number == m.group(1),
+                Transaction.user_id == deposit.user_id,
+            )
+            .with_for_update()
+        )).scalar_one_or_none()
+        if exact:
+            return exact
+
+    q = select(Transaction).where(
+        Transaction.user_id == deposit.user_id,
+        Transaction.direction == "credit",
+        Transaction.status == "pending",
+        Transaction.transaction_type.in_(("external_deposit", "mobile_deposit")),
+        Transaction.amount == amt,
+    )
+    if account_id:
+        q = q.where(Transaction.account_id == account_id)
+    candidates = (await db.execute(q.order_by(Transaction.created_at.asc()).with_for_update())).scalars().all()
+    if not candidates:
+        return None
+    chk = str(deposit.check_number or "").strip()
+    if chk:
+        for cand in candidates:
+            if f"#{chk}" in str(cand.description or ""):
+                return cand
+    return candidates[0]
+
+
 @router.post("/deposits/{deposit_id}/approve")
 async def approve_mobile_deposit(
     deposit_id: int,
@@ -261,6 +303,8 @@ async def approve_mobile_deposit(
     if amt <= 0:
         raise HTTPException(status_code=400, detail="Deposit amount must be positive")
 
+    existing_tx = await _find_pending_deposit_txn(db, deposit, account.id, amt)
+
     account.balance = Decimal(str(round(float(account.balance or 0) + float(amt), 2)))
     deposit.account_id = account.id
     deposit.status = "approved"
@@ -269,19 +313,34 @@ async def approve_mobile_deposit(
     deposit.processed_at = datetime.utcnow()
     deposit.updated_at = datetime.utcnow()
 
-    ref_num = f"MDEP-{deposit.id}-{int(datetime.utcnow().timestamp())}"
-    tx = Transaction(
-        user_id=deposit.user_id,
-        account_id=account.id,
-        amount=amt,
-        transaction_type="mobile_deposit",
-        direction="credit",
-        status="completed",
-        description=f"Mobile check deposit #{deposit.id} approved",
-        reference_number=ref_num,
-    )
-    db.add(tx)
-    await db.flush()
+    check_label = f"#{deposit.check_number}" if deposit.check_number else f"#{deposit.id}"
+    issuer_suffix = f" — {deposit.issuer_name}" if deposit.issuer_name else ""
+    approved_desc = f"Mobile Check Deposit {check_label} Approved{issuer_suffix}"
+
+    if existing_tx:
+        tx = existing_tx
+        ref_num = tx.reference_number or f"MDEP-{deposit.id}-{int(datetime.utcnow().timestamp())}"
+        tx.account_id = account.id
+        tx.transaction_type = "mobile_deposit"
+        tx.status = "completed"
+        tx.description = approved_desc
+        tx.reference_number = ref_num
+        db.add(tx)
+        await db.flush()
+    else:
+        ref_num = f"MDEP-{deposit.id}-{int(datetime.utcnow().timestamp())}"
+        tx = Transaction(
+            user_id=deposit.user_id,
+            account_id=account.id,
+            amount=amt,
+            transaction_type="mobile_deposit",
+            direction="credit",
+            status="completed",
+            description=approved_desc,
+            reference_number=ref_num,
+        )
+        db.add(tx)
+        await db.flush()
     db.add(Ledger(
         user_id=deposit.user_id,
         entry_type="credit",
@@ -353,12 +412,21 @@ async def reject_mobile_deposit(
         raise HTTPException(status_code=400, detail="Cannot reject an already approved deposit")
 
     reason = ((payload or {}).get("reason") or (payload or {}).get("notes") or "Rejected during admin review").strip()
+    amt_dec = Decimal(str(round(float(deposit.amount or 0), 2)))
+    existing_tx = await _find_pending_deposit_txn(db, deposit, deposit.account_id, amt_dec)
+
     deposit.status = "rejected"
     deposit.reviewer_id = current_admin.id
     deposit.review_notes = reason
     deposit.processed_at = datetime.utcnow()
     deposit.updated_at = datetime.utcnow()
     db.add(deposit)
+
+    if existing_tx:
+        check_label = f"#{deposit.check_number}" if deposit.check_number else f"#{deposit.id}"
+        existing_tx.status = "rejected"
+        existing_tx.description = f"Mobile Check Deposit {check_label} Rejected — {reason}"
+        db.add(existing_tx)
 
     holds = (await db.execute(
         select(DepositHold).where(DepositHold.deposit_id == deposit.id, DepositHold.status == "active")

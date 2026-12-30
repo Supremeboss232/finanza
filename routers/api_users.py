@@ -2659,6 +2659,7 @@ async def initiate_account_funding(
             check_number=check_number or None,
             issuer_name=notes or None,
             status="pending_review",
+            review_notes=f"REF:{ref_num}",
         )
         db_session.add(mobile_dep)
 

@@ -154,31 +154,35 @@
     </div>
 </div>
 
-<!-- Ticket Detail & Follow-Up Reply Modal -->
+<!-- Ticket Detail & Live Support Chat Modal -->
 <div class="modal fade" id="ticketDetailModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-lg">
-        <div class="modal-content border-0 shadow-lg">
-            <div class="modal-header">
-                <h5 class="modal-title fw-bold" id="detailModalTitle">Ticket Details</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        <div class="modal-content border-0 shadow-lg" style="border-radius:16px;overflow:hidden;">
+            <div class="modal-header border-bottom bg-white">
+                <div>
+                    <h5 class="modal-title fw-bold mb-0" id="detailModalTitle">Ticket Details</h5>
+                    <div class="d-flex flex-wrap align-items-center gap-2 mt-1 small" id="detailMetaBadges"></div>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <span class="badge rounded-pill bg-success-subtle text-success border border-success-subtle" id="chatLiveBadge" style="font-size:11px;">
+                        <i class="fas fa-circle me-1" style="font-size:7px;"></i>Auto-sync
+                    </span>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
             </div>
-            <div class="modal-body">
-                <div class="d-flex flex-wrap gap-2 mb-3 small" id="detailMetaBadges"></div>
-                <div class="mb-3">
-                    <div class="small text-muted fw-semibold mb-1">Your Submission &amp; Follow-Ups</div>
-                    <div class="p-3 bg-light rounded border small" id="detailMessageBody" style="white-space:pre-wrap;max-height:220px;overflow-y:auto;"></div>
-                </div>
-                <div class="mb-3" id="detailAdminRespWrap">
-                    <div class="small text-muted fw-semibold mb-1">Customer Care / Compliance Response</div>
-                    <div class="p-3 bg-white rounded border border-primary-subtle small" id="detailAdminResponse" style="white-space:pre-wrap;max-height:220px;overflow-y:auto;"></div>
-                </div>
-                <form id="ticketReplyForm">
+            <div class="modal-body p-0 d-flex flex-column" style="background:#f8fafc;">
+                <div id="supportChatThread" style="padding:18px;max-height:380px;min-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;"></div>
+                <form id="ticketReplyForm" class="p-3 bg-white border-top">
                     <input type="hidden" id="replyTicketDbId">
-                    <label class="form-label small fw-semibold" for="replyMessageInput">Add Follow-Up Note</label>
-                    <textarea class="form-control mb-2" id="replyMessageInput" rows="3" placeholder="Provide additional details or respond to Customer Care..." required></textarea>
-                    <button type="submit" class="btn btn-primary btn-sm" id="replySubmitBtn">
-                        <i class="fas fa-reply me-1"></i> Send Follow-Up
-                    </button>
+                    <div class="d-flex gap-2 align-items-end">
+                        <textarea class="form-control" id="replyMessageInput" rows="2" placeholder="Write a message to Customer Care... (Enter to send)" style="border-radius:12px;resize:none;" required></textarea>
+                        <button type="submit" class="btn btn-primary px-3" id="replySubmitBtn" style="border-radius:12px;height:52px;white-space:nowrap;">
+                            <i class="fas fa-paper-plane"></i>
+                        </button>
+                    </div>
+                    <div class="small text-muted mt-1" style="font-size:11px;">
+                        <i class="fas fa-envelope-open-text me-1"></i>Replies from Support appear here live and notify your email.
+                    </div>
                 </form>
             </div>
         </div>
@@ -242,9 +246,100 @@ function renderTickets() {
     }).join('');
 }
 
+let activeTicketDbId = null;
+let supportWs = null;
+let supportPollTimer = null;
+
+function parseChatMessages(t) {
+    const msgs = [];
+    const rawUser = String(t.message || '').trim();
+    if (rawUser) {
+        const parts = rawUser.split(/\n{2,}(?=\[Customer Follow-up [^\]]+\]:)/g);
+        parts.forEach((p, idx) => {
+            const m = p.match(/^\[Customer Follow-up ([^\]]+)\]:\s*([\s\S]*)$/);
+            if (m) {
+                msgs.push({ role: 'user', sender: 'You', stamp: m[1], text: m[2].trim(), order: idx * 2 + 1 });
+            } else {
+                msgs.push({ role: 'user', sender: 'You', stamp: t.created_at ? FinanzaShell.fmtDate(t.created_at) : 'Initial message', text: p.trim(), order: idx * 2 });
+            }
+        });
+    }
+    const rawAdmin = String(t.admin_response || '').trim();
+    if (rawAdmin) {
+        const parts = rawAdmin.split(/\n{2,}(?=\[[^\]]+— Support Desk\]:)/g);
+        parts.forEach((p, idx) => {
+            const m = p.match(/^\[([^\]]+)\s—\sSupport Desk\]:\s*([\s\S]*)$/);
+            if (m) {
+                msgs.push({ role: 'admin', sender: 'Finanza Support', stamp: m[1], text: m[2].trim(), order: 100 + idx });
+            } else {
+                msgs.push({ role: 'admin', sender: 'Finanza Support', stamp: 'Official response', text: p.trim(), order: 100 + idx });
+            }
+        });
+    }
+    return msgs;
+}
+
+function renderChatThread(t) {
+    const thread = document.getElementById('supportChatThread');
+    if (!thread) return;
+    const msgs = parseChatMessages(t);
+    if (!msgs.length) {
+        thread.innerHTML = '<div class="text-center text-muted small py-4">No messages yet.</div>';
+        return;
+    }
+    const html = msgs.map(m => {
+        const isUser = m.role === 'user';
+        return `
+            <div style="display:flex;flex-direction:column;align-items:${isUser ? 'flex-end' : 'flex-start'};">
+                <div style="font-size:11px;color:#64748b;margin-bottom:3px;">
+                    <strong>${esc(m.sender)}</strong> &bull; ${esc(m.stamp || '')}
+                </div>
+                <div style="max-width:82%;padding:10px 14px;border-radius:${isUser ? '14px 14px 4px 14px' : '14px 14px 14px 4px'};background:${isUser ? '#2563eb' : '#ffffff'};color:${isUser ? '#ffffff' : '#0f172a'};border:${isUser ? 'none' : '1px solid #e2e8f0'};white-space:pre-wrap;font-size:13.5px;line-height:1.45;box-shadow:0 1px 2px rgba(15,23,42,0.06);">${esc(m.text)}</div>
+            </div>
+        `;
+    }).join('');
+    const waiting = !t.admin_response ? '<div class="text-center text-muted small py-2"><i class="fas fa-clock me-1"></i>Awaiting Customer Care response...</div>' : '';
+    thread.innerHTML = html + waiting;
+    thread.scrollTop = thread.scrollHeight;
+}
+
+function setLiveBadge(live) {
+    const el = document.getElementById('chatLiveBadge');
+    if (!el) return;
+    el.className = live
+        ? 'badge rounded-pill bg-success-subtle text-success border border-success-subtle'
+        : 'badge rounded-pill bg-light text-muted border';
+    el.innerHTML = live
+        ? '<i class="fas fa-circle me-1" style="font-size:7px;"></i>Live'
+        : '<i class="fas fa-sync me-1" style="font-size:9px;"></i>Auto-sync';
+}
+
+function connectSupportWs() {
+    if (supportWs && (supportWs.readyState === WebSocket.OPEN || supportWs.readyState === WebSocket.CONNECTING)) return;
+    try {
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        supportWs = new WebSocket(`${proto}//${location.host}/api/v1/fund/ws/updates`);
+        supportWs.onopen = () => setLiveBadge(true);
+        supportWs.onclose = () => { setLiveBadge(false); supportWs = null; };
+        supportWs.onerror = () => setLiveBadge(false);
+        supportWs.onmessage = async (ev) => {
+            try {
+                const msg = JSON.parse(ev.data || '{}');
+                const evName = msg.event || msg.type || '';
+                if (evName === 'support:reply' || evName === 'support:updated') {
+                    await loadSupportPage(true);
+                }
+            } catch (_) {}
+        };
+    } catch (_) {
+        setLiveBadge(false);
+    }
+}
+
 function openTicketDetail(idx) {
     const t = allTickets[idx];
     if (!t) return;
+    activeTicketDbId = t.db_id || null;
     document.getElementById('detailModalTitle').textContent = `${t.id} — ${t.subject}`;
     document.getElementById('detailMetaBadges').innerHTML = `
         <span class="badge bg-secondary text-uppercase">${esc(t.status)}</span>
@@ -252,33 +347,52 @@ function openTicketDetail(idx) {
         <span class="badge bg-warning text-dark text-uppercase">${esc(t.priority || 'normal')}</span>
         ${t.transaction_ref ? `<span class="badge bg-light text-dark border font-mono">Ref: ${esc(t.transaction_ref)}</span>` : ''}
     `;
-    document.getElementById('detailMessageBody').textContent = t.message || '';
-    document.getElementById('detailAdminResponse').textContent = t.admin_response || 'Awaiting Customer Care response.';
+    renderChatThread(t);
     document.getElementById('replyTicketDbId').value = t.db_id || '';
     document.getElementById('ticketReplyForm').style.display = t.db_id ? 'block' : 'none';
     document.getElementById('replyMessageInput').value = '';
     bootstrap.Modal.getOrCreateInstance(document.getElementById('ticketDetailModal')).show();
+    connectSupportWs();
+    if (!supportPollTimer) {
+        supportPollTimer = setInterval(() => {
+            if (activeTicketDbId) loadSupportPage(true);
+        }, 8000);
+    }
 }
 
-async function loadSupportPage() {
+async function loadSupportPage(keepModalOpen = false) {
     try {
         const [list, txns] = await Promise.all([
             FinanzaShell.api('/api/user/support-tickets'),
-            FinanzaShell.api('/api/user/transactions?limit=25').catch(() => [])
+            keepModalOpen ? Promise.resolve(null) : FinanzaShell.api('/api/user/transactions?limit=25').catch(() => [])
         ]);
         allTickets = Array.isArray(list) ? list : [];
         document.getElementById('kpiSupportActive').textContent = allTickets.filter(t => ['open','in_progress','escalated'].includes((t.status||'').toLowerCase())).length;
         document.getElementById('kpiSupportComplaints').textContent = allTickets.filter(t => ['complaint','transaction_dispute','fraud_security'].includes((t.category||'').toLowerCase())).length;
         document.getElementById('kpiSupportResolved').textContent = allTickets.filter(t => ['resolved','closed'].includes((t.status||'').toLowerCase())).length;
-        const txnList = Array.isArray(txns) ? txns : (txns.transactions || []);
-        const sel = document.getElementById('tktRecentTxnSelect');
-        if (sel && txnList.length) {
-            sel.innerHTML = '<option value="">— Optional: pick a recent ledger transaction —</option>' + txnList.map(tx => {
-                const ref = tx.reference_number || ('TXN-' + tx.id);
-                return `<option value="${esc(ref)}">${esc(ref)} &bull; $${Number(tx.amount||0).toFixed(2)} (${esc(tx.transaction_type || 'transfer')})</option>`;
-            }).join('');
+        if (txns !== null) {
+            const txnList = Array.isArray(txns) ? txns : (txns.transactions || []);
+            const sel = document.getElementById('tktRecentTxnSelect');
+            if (sel && txnList.length) {
+                sel.innerHTML = '<option value="">— Optional: pick a recent ledger transaction —</option>' + txnList.map(tx => {
+                    const ref = tx.reference_number || ('TXN-' + tx.id);
+                    return `<option value="${esc(ref)}">${esc(ref)} &bull; $${Number(tx.amount||0).toFixed(2)} (${esc(tx.transaction_type || 'transfer')})</option>`;
+                }).join('');
+            }
         }
         renderTickets();
+        if (activeTicketDbId) {
+            const updated = allTickets.find(t => String(t.db_id) === String(activeTicketDbId));
+            if (updated) {
+                document.getElementById('detailMetaBadges').innerHTML = `
+                    <span class="badge bg-secondary text-uppercase">${esc(updated.status)}</span>
+                    <span class="badge bg-info text-dark text-capitalize">${esc(String(updated.category || 'general').replace(/_/g, ' '))}</span>
+                    <span class="badge bg-warning text-dark text-uppercase">${esc(updated.priority || 'normal')}</span>
+                    ${updated.transaction_ref ? `<span class="badge bg-light text-dark border font-mono">Ref: ${esc(updated.transaction_ref)}</span>` : ''}
+                `;
+                renderChatThread(updated);
+            }
+        }
     } catch (err) {
         console.error('[Support] Error:', err);
     }
@@ -315,17 +429,19 @@ document.getElementById('supportTicketForm').addEventListener('submit', async (e
 document.getElementById('ticketReplyForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const dbId = document.getElementById('replyTicketDbId').value;
-    if (!dbId) return;
+    const msgEl = document.getElementById('replyMessageInput');
+    const text = msgEl.value.trim();
+    if (!dbId || !text) return;
     const btn = document.getElementById('replySubmitBtn');
     btn.disabled = true;
     try {
         await FinanzaShell.api(`/api/v1/support/${dbId}/reply`, {
             method: 'POST',
-            body: { message: document.getElementById('replyMessageInput').value.trim() }
+            body: { message: text }
         });
-        FinanzaShell.toast('Follow-up sent to Customer Care.', 'success');
-        bootstrap.Modal.getOrCreateInstance(document.getElementById('ticketDetailModal')).hide();
-        await loadSupportPage();
+        msgEl.value = '';
+        FinanzaShell.toast('Message sent to Customer Care.', 'success');
+        await loadSupportPage(true);
     } catch (err) {
         FinanzaShell.toast(err.message || 'Could not send reply.', 'error');
     } finally {
@@ -333,7 +449,21 @@ document.getElementById('ticketReplyForm').addEventListener('submit', async (e) 
     }
 });
 
-document.addEventListener('DOMContentLoaded', loadSupportPage);
+document.getElementById('replyMessageInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        document.getElementById('ticketReplyForm').requestSubmit();
+    }
+});
+
+document.getElementById('ticketDetailModal').addEventListener('hidden.bs.modal', () => {
+    activeTicketDbId = null;
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+    loadSupportPage();
+    connectSupportWs();
+});
 </script>
 </body>
 </html>

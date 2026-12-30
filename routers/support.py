@@ -1,8 +1,12 @@
 """Support Ticket & Customer Complaint API endpoints (public + user + admin)."""
 
+import asyncio
 from datetime import datetime
 import hashlib
 import hmac
+import html as html_lib
+import json
+import logging
 import re
 import secrets
 from typing import List, Optional
@@ -19,9 +23,13 @@ from crud import (
     update_support_ticket,
 )
 from deps import SessionDep, get_current_admin_user, get_current_user, get_optional_current_user
+from email_utils import send_email
 from models import Notification as DBNotification, SupportTicket as DBSupportTicket, User
 from rbac import require_permission
 from schemas import SupportTicket, SupportTicketCreate
+from ws_manager import manager as ws_manager
+
+log = logging.getLogger(__name__)
 
 ALLOWED_CATEGORIES = frozenset({
     "general",
@@ -78,6 +86,82 @@ def _normalize_priority(raw: Optional[str], category: str) -> str:
 
 def _hash_guest_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+async def _broadcast_support_event(
+    event: str,
+    ticket: DBSupportTicket,
+    by_admin: bool,
+    preview: str = "",
+) -> None:
+    """Push a privacy-scoped real-time event to the ticket owner and connected admins."""
+    try:
+        payload = {
+            "event": event,
+            "type": event,
+            "ticket_id": ticket.id,
+            "ticket_number": ticket.ticket_number,
+            "user_id": ticket.user_id,
+            "status": ticket.status,
+            "subject": ticket.subject,
+            "by_admin": by_admin,
+            "preview": (preview or "")[:200],
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+        }
+        await ws_manager.broadcast(json.dumps(payload))
+    except Exception as exc:
+        log.debug("Support WS broadcast skipped: %s", exc)
+
+
+def _schedule_support_reply_email(
+    recipient: Optional[str],
+    ticket_number: str,
+    subject: str,
+    new_status: str,
+    reply_text: str,
+) -> None:
+    """Fire-and-forget email notification when Customer Care responds to a ticket."""
+    addr = (recipient or "").strip()
+    if not addr or not _EMAIL_RX.match(addr):
+        return
+
+    safe_num = html_lib.escape(ticket_number or "")
+    safe_subj = html_lib.escape(subject or "Support Inquiry")
+    safe_status = html_lib.escape((new_status or "in_progress").replace("_", " ").upper())
+    safe_body = html_lib.escape(reply_text or "").replace("\n", "<br>")
+
+    email_html = f"""
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+      <div style="background:#0f172a;color:#fff;padding:18px 24px;">
+        <div style="font-size:12px;opacity:.8;letter-spacing:.08em;text-transform:uppercase;">Finanza Private Bank &bull; Support Desk</div>
+        <div style="font-size:18px;font-weight:700;margin-top:4px;">New Reply on {safe_num}</div>
+      </div>
+      <div style="padding:20px 24px;color:#0f172a;line-height:1.55;">
+        <p style="margin:0 0 10px;font-size:14px;"><strong>Subject:</strong> {safe_subj}</p>
+        <p style="margin:0 0 14px;font-size:13px;color:#475569;"><strong>Status:</strong> {safe_status}</p>
+        <div style="background:#f8fafc;border-left:3px solid #2563eb;padding:12px 14px;border-radius:6px;font-size:14px;color:#1e293b;">
+          {safe_body}
+        </div>
+        <p style="margin:18px 0 0;font-size:13px;color:#64748b;">Sign in to your Finanza portal and open <strong>24/7 Concierge</strong> to continue the conversation.</p>
+      </div>
+    </div>
+    """
+
+    async def _send() -> None:
+        try:
+            await send_email(
+                subject=f"[{ticket_number}] New reply from Finanza Support",
+                recipients=[addr],
+                body=email_html,
+                subtype="html",
+            )
+        except Exception as exc:
+            log.info("Support reply email skipped/failed for %s: %s", ticket_number, exc)
+
+    try:
+        asyncio.create_task(_send())
+    except RuntimeError:
+        pass
 
 
 @router.post("/public", status_code=status.HTTP_201_CREATED)
@@ -397,6 +481,21 @@ async def reply_to_ticket(
     db_session.add(ticket)
     await db_session.commit()
     await db_session.refresh(ticket)
+
+    await _broadcast_support_event("support:reply", ticket, by_admin=is_admin, preview=reply_text)
+    if is_admin:
+        recipient = ticket.contact_email
+        if not recipient and ticket.user_id:
+            owner = await db_session.get(User, ticket.user_id)
+            recipient = owner.email if owner else None
+        _schedule_support_reply_email(
+            recipient=recipient,
+            ticket_number=ticket.ticket_number,
+            subject=ticket.subject,
+            new_status=ticket.status,
+            reply_text=reply_text,
+        )
+
     try:
         await AuditService.log_action(
             db_session,
@@ -456,6 +555,25 @@ async def update_ticket(
             await db_session.commit()
         except Exception:
             pass
+    if updated:
+        await _broadcast_support_event(
+            "support:updated",
+            updated,
+            by_admin=True,
+            preview=filtered_data.get("admin_response") or f"Status updated to {updated.status}",
+        )
+        if "admin_response" in filtered_data and filtered_data["admin_response"]:
+            recipient = updated.contact_email
+            if not recipient and updated.user_id:
+                owner = await db_session.get(User, updated.user_id)
+                recipient = owner.email if owner else None
+            _schedule_support_reply_email(
+                recipient=recipient,
+                ticket_number=updated.ticket_number,
+                subject=updated.subject,
+                new_status=updated.status,
+                reply_text=filtered_data["admin_response"],
+            )
     return updated
 
 

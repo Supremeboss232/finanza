@@ -165,8 +165,11 @@
                     <input type="hidden" id="manageTicketId">
                     <div class="mb-3 p-2 bg-light border rounded small text-muted" id="modalTicketMeta"></div>
                     <div class="mb-3">
-                        <label class="form-label fw-bold small">Customer Narrative &amp; Correspondence</label>
-                        <div class="p-3 bg-light border rounded small" id="modalTicketMsg" style="white-space:pre-wrap;max-height:220px;overflow-y:auto;"></div>
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label class="form-label fw-bold small mb-0">Live Conversation Thread</label>
+                            <span class="badge bg-light text-muted border" id="adminChatLiveBadge" style="font-size:10px;">Auto-sync</span>
+                        </div>
+                        <div class="p-3 border rounded" id="adminChatThread" style="background:#f8fafc;max-height:260px;min-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;"></div>
                     </div>
                     <div class="row g-3 mb-3">
                         <div class="col-md-4">
@@ -204,9 +207,14 @@
                         <label class="form-label fw-bold small" for="manageResponse">Official Response / Resolution Note</label>
                         <textarea class="form-control" id="manageResponse" rows="5" placeholder="Write response visible to the customer &amp; public tracking portal..."></textarea>
                     </div>
-                    <div class="d-flex justify-content-between align-items-center">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
                         <small class="text-muted"><i class="fas fa-lock me-1"></i>Complaint records are immutable (audit-retained).</small>
-                        <button type="button" class="btn btn-primary" onclick="saveTicketUpdate()">Save &amp; Notify Customer</button>
+                        <div class="d-flex gap-2">
+                            <button type="button" class="btn btn-outline-primary" onclick="sendQuickSupportReply()">
+                                <i class="fas fa-paper-plane me-1"></i>Send Chat Reply + Email
+                            </button>
+                            <button type="button" class="btn btn-primary" onclick="saveTicketUpdate()">Save Status &amp; Notes</button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -410,11 +418,80 @@
 
             renderCharts();
             renderTicketsTable();
+            if (activeAdminTicketId) {
+                const cur = ticketsCache.find(x => String(x.id) === String(activeAdminTicketId));
+                if (cur) renderAdminChatThread(cur);
+            }
+        }
+
+        let activeAdminTicketId = null;
+        let adminSupportWs = null;
+
+        function renderAdminChatThread(t) {
+            const box = document.getElementById('adminChatThread');
+            if (!box) return;
+            const msgs = [];
+            const rawUser = String(t.message || '').trim();
+            if (rawUser) {
+                rawUser.split(/\n{2,}(?=\[Customer Follow-up [^\]]+\]:)/g).forEach(p => {
+                    const m = p.match(/^\[Customer Follow-up ([^\]]+)\]:\s*([\s\S]*)$/);
+                    if (m) msgs.push({ role: 'user', sender: t.contact_name || 'Customer', stamp: m[1], text: m[2].trim() });
+                    else msgs.push({ role: 'user', sender: t.contact_name || 'Customer', stamp: t.created_at ? new Date(t.created_at).toLocaleString() : 'Initial message', text: p.trim() });
+                });
+            }
+            const rawAdmin = String(t.admin_response || '').trim();
+            if (rawAdmin) {
+                rawAdmin.split(/\n{2,}(?=\[[^\]]+— Support Desk\]:)/g).forEach(p => {
+                    const m = p.match(/^\[([^\]]+)\s—\sSupport Desk\]:\s*([\s\S]*)$/);
+                    if (m) msgs.push({ role: 'admin', sender: 'Support Desk', stamp: m[1], text: m[2].trim() });
+                    else msgs.push({ role: 'admin', sender: 'Support Desk', stamp: 'Official response', text: p.trim() });
+                });
+            }
+            if (!msgs.length) {
+                box.innerHTML = '<div class="text-muted small text-center py-3">No messages yet.</div>';
+                return;
+            }
+            box.innerHTML = msgs.map(m => {
+                const isAdmin = m.role === 'admin';
+                return `
+                    <div style="display:flex;flex-direction:column;align-items:${isAdmin ? 'flex-end' : 'flex-start'};">
+                        <div style="font-size:10.5px;color:#64748b;margin-bottom:2px;"><strong>${esc(m.sender)}</strong> &bull; ${esc(m.stamp)}</div>
+                        <div style="max-width:85%;padding:8px 12px;border-radius:12px;background:${isAdmin ? '#2563eb' : '#ffffff'};color:${isAdmin ? '#fff' : '#0f172a'};border:${isAdmin ? 'none' : '1px solid #e2e8f0'};white-space:pre-wrap;font-size:13px;">${esc(m.text)}</div>
+                    </div>`;
+            }).join('');
+            box.scrollTop = box.scrollHeight;
+        }
+
+        function connectAdminSupportWs() {
+            if (adminSupportWs && (adminSupportWs.readyState === WebSocket.OPEN || adminSupportWs.readyState === WebSocket.CONNECTING)) return;
+            try {
+                const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+                adminSupportWs = new WebSocket(`${proto}//${location.host}/api/v1/fund/ws/updates`);
+                adminSupportWs.onopen = () => {
+                    const b = document.getElementById('adminChatLiveBadge');
+                    if (b) { b.className = 'badge bg-success-subtle text-success border border-success-subtle'; b.textContent = 'Live'; }
+                };
+                adminSupportWs.onclose = () => {
+                    adminSupportWs = null;
+                    const b = document.getElementById('adminChatLiveBadge');
+                    if (b) { b.className = 'badge bg-light text-muted border'; b.textContent = 'Auto-sync'; }
+                };
+                adminSupportWs.onmessage = async (ev) => {
+                    try {
+                        const msg = JSON.parse(ev.data || '{}');
+                        const evName = msg.event || msg.type || '';
+                        if (evName === 'support:reply' || evName === 'support:updated') {
+                            await loadAdminTickets();
+                        }
+                    } catch (_) {}
+                };
+            } catch (_) {}
         }
 
         function openManageModal(idx) {
             const t = ticketsCache[idx];
             if (!t) return;
+            activeAdminTicketId = t.id;
             document.getElementById('manageTicketId').value = t.id;
             document.getElementById('modalTicketTitle').textContent = `${t.ticket_number} — ${t.subject}`;
             const bits = [
@@ -425,24 +502,49 @@
                 `Source: ${t.source || 'portal'}`
             ].filter(Boolean);
             document.getElementById('modalTicketMeta').textContent = bits.join('  |  ');
-            document.getElementById('modalTicketMsg').textContent = t.message || '';
+            renderAdminChatThread(t);
             document.getElementById('manageStatus').value = t.status || 'open';
             document.getElementById('managePriority').value = t.priority || 'normal';
-            document.getElementById('manageResponse').value = t.admin_response || '';
+            document.getElementById('manageResponse').value = '';
             bootstrap.Modal.getOrCreateInstance(document.getElementById('manageTicketModal')).show();
+            connectAdminSupportWs();
+        }
+
+        async function sendQuickSupportReply() {
+            const id = document.getElementById('manageTicketId').value;
+            const message = document.getElementById('manageResponse').value.trim();
+            if (!message) { notify('Enter a reply message first.', 'warning'); return; }
+            const res = await fetch(`/api/v1/support/${id}/reply`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message, status: document.getElementById('manageStatus').value })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok) {
+                document.getElementById('manageResponse').value = '';
+                notify('Reply posted live & emailed to customer.', 'success');
+                await loadAdminTickets();
+                const updated = ticketsCache.find(x => String(x.id) === String(id));
+                if (updated) renderAdminChatThread(updated);
+            } else {
+                notify(d.detail || 'Failed to send reply.', 'danger');
+            }
         }
 
         async function saveTicketUpdate() {
             const id = document.getElementById('manageTicketId').value;
+            const payload = {
+                status: document.getElementById('manageStatus').value,
+                priority: document.getElementById('managePriority').value
+            };
+            const respText = document.getElementById('manageResponse').value.trim();
+            if (respText) payload.admin_response = respText;
             const res = await fetch(`/api/v1/support/${id}`, {
                 method: 'PUT',
                 credentials: 'include',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    status: document.getElementById('manageStatus').value,
-                    priority: document.getElementById('managePriority').value,
-                    admin_response: document.getElementById('manageResponse').value
-                })
+                body: JSON.stringify(payload)
             });
             const d = await res.json().catch(() => ({}));
             if (res.ok) {
@@ -471,6 +573,10 @@
 
         document.addEventListener('DOMContentLoaded', () => {
             loadAdminTickets();
+            connectAdminSupportWs();
+            document.getElementById('manageTicketModal').addEventListener('hidden.bs.modal', () => {
+                activeAdminTicketId = null;
+            });
             setInterval(() => {
                 countdown--;
                 if (countdown <= 0) loadAdminTickets();

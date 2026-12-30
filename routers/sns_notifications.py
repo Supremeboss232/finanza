@@ -102,7 +102,9 @@ async def send_sms(
     request: SendSMSRequest,
     current_user: User = Depends(get_current_user)
 ):
-    """Send SMS notification"""
+    """Send SMS notification (admin only)"""
+    if not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin access required")
     result = await sns_service.send_sms(
         phone_number=request.phone_number,
         message=request.message,

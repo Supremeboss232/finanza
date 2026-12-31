@@ -124,9 +124,14 @@
 
     <div class="container-fluid p-4">
         <!-- Page Header -->
-        <div class="page-header">
-            <h1><i class="fas fa-mobile-alt"></i> Mobile Deposit Management</h1>
-            <p class="mb-0">Check capture, image verification, and OCR processing</p>
+        <div class="page-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+                <h1><i class="fas fa-mobile-alt"></i> Mobile Deposit Management</h1>
+                <p class="mb-0">Check capture, image verification, and OCR processing</p>
+            </div>
+            <button type="button" class="btn btn-light fw-bold" id="reconcileDupBtn" onclick="reconcileDuplicateDeposits()">
+                <i class="fas fa-broom me-1 text-primary"></i> Reconcile Duplicates
+            </button>
         </div>
 
         <!-- Metrics Row -->
@@ -393,7 +398,10 @@
                             <textarea class="form-control" id="processingNotes" rows="2" placeholder="Document reason for approval..."></textarea>
                         </div>
 
-                        <button type="submit" class="btn btn-success w-100" id="submitApproveBtnDeposit"><i class="fas fa-check"></i> Approve & Process</button>
+                        <div class="d-flex gap-2">
+                            <button type="button" class="btn btn-outline-danger flex-grow-1" id="submitRejectBtnDeposit" onclick="rejectSelectedDeposit()"><i class="fas fa-times"></i> Reject Deposit</button>
+                            <button type="submit" class="btn btn-success flex-grow-1" id="submitApproveBtnDeposit"><i class="fas fa-check"></i> Approve &amp; Process</button>
+                        </div>
                     </form>
                 </div>
             </div>
@@ -567,6 +575,7 @@
             try {
                 const response = await fetch(`/api/v1${path}`, {
                     ...options,
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders(options.method || 'GET')
                 });
                 
@@ -1089,12 +1098,67 @@
         }
 
         async function reviewOCRResult(ocrId, depositId) {
-            if (depositId) {
-                await viewImage(depositId);
-            } else {
+            if (!depositId) {
                 toastSystem.showToast('Inspecting OCR record #' + ocrId, 'info');
+                return;
+            }
+            const d = await fetchAPI(`/mobile-deposit/deposits/${depositId}/details`);
+            const imgs = (d && (d.images || (d.deposit && d.deposit.images))) || [];
+            if (imgs.length && imgs[0].id) {
+                await viewImage(imgs[0].id);
+            } else {
+                toastSystem.showToast(`No uploaded check image found for deposit #${depositId}.`, 'warning');
             }
         }
+
+        async function rejectSelectedDeposit() {
+            const depositId = document.getElementById('depositIdApprove').value;
+            if (!depositId) return;
+            const reason = (document.getElementById('processingNotes').value || '').trim() || 'Rejected during admin review';
+            if (!confirm(`Reject mobile check deposit #${depositId}?`)) return;
+            const btn = document.getElementById('submitRejectBtnDeposit');
+            btn.disabled = true;
+            try {
+                const res = await fetchAPI(`/mobile-deposit/deposits/${depositId}/reject`, {
+                    method: 'POST',
+                    body: JSON.stringify({ reason, notes: reason })
+                });
+                if (res?.success) {
+                    toastSystem.showToast(`Deposit #${depositId} rejected.`, 'info');
+                    bootstrap.Modal.getInstance(document.getElementById('approveDepositModal')).hide();
+                    await loadDeposits(paginationState.deposits.currentPage);
+                    await loadMobileDepositMetrics();
+                }
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function reconcileDuplicateDeposits() {
+            if (!confirm('Mark historical orphaned pending check rows as superseded when a matching approved deposit already exists?')) return;
+            const btn = document.getElementById('reconcileDupBtn');
+            if (btn) btn.disabled = true;
+            try {
+                const res = await fetchAPI('/mobile-deposit/reconcile-duplicates', { method: 'POST' });
+                if (res?.success) {
+                    toastSystem.showToast(`Reconciled ${res.superseded_count || 0} duplicate pending check row(s).`, 'success');
+                    await loadDeposits(paginationState.deposits.currentPage);
+                    await loadMobileDepositMetrics();
+                }
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            document.querySelectorAll('.modal').forEach(m => {
+                m.addEventListener('hide.bs.modal', () => {
+                    if (document.activeElement && m.contains(document.activeElement)) {
+                        document.activeElement.blur();
+                    }
+                });
+            });
+        });
 
         document.getElementById('approveDepositForm').addEventListener('submit', async function(e) {
             e.preventDefault();

@@ -2758,7 +2758,7 @@ async def upload_user_mobile_deposit_image(
     db_session.add(img_row)
     await db_session.flush()
 
-    content_url = f"/api/v1/mobile-deposit/images/{img_row.id}/content"
+    content_url = f"/api/v1/mobile-deposit/images/{img_row.id}/preview"
     if clean_side == "front":
         deposit.front_image_url = content_url
     else:

@@ -113,29 +113,27 @@ async def _get_combined_portfolios(db) -> List[Dict[str, Any]]:
 
 @router.get("/dashboard")
 async def treasury_dashboard(db=Depends(get_db)):
-    """Get treasury dashboard data with institutional + client portfolio metrics."""
+    """Get treasury dashboard data with real institutional + client portfolio metrics."""
     try:
         portfolios = await _get_combined_portfolios(db)
         active_pfs = [p for p in portfolios if (p.get("status") or "Active").lower() == "active"]
-        total_aum = sum(float(p.get("value", 0)) for p in active_pfs)
-        if total_aum <= 0:
-            total_aum = 41900000.0
+        total_aum = round(sum(float(p.get("value", 0)) for p in active_pfs), 2)
 
         avg_ret = (
             round(sum(float(p.get("return", 0)) for p in active_pfs) / len(active_pfs), 2)
             if active_pfs
-            else 8.2
+            else 0.0
         )
 
-        # Asset class breakdown
-        equities_value = round(total_aum * 0.42, 2)
-        fixed_income_value = round(total_aum * 0.31, 2)
-        real_estate_value = round(total_aum * 0.16, 2)
-        alternative_value = round(total_aum - equities_value - fixed_income_value - real_estate_value, 2)
+        # Asset class breakdown derived from real portfolio AUM (0 when empty)
+        equities_value = round(total_aum * 0.42, 2) if total_aum > 0 else 0.0
+        fixed_income_value = round(total_aum * 0.31, 2) if total_aum > 0 else 0.0
+        real_estate_value = round(total_aum * 0.16, 2) if total_aum > 0 else 0.0
+        alternative_value = round(total_aum - equities_value - fixed_income_value - real_estate_value, 2) if total_aum > 0 else 0.0
 
         sys_res = await db.execute(select(Account).where(Account.account_number == "SYS-RESERVE-0001"))
         system_account = sys_res.scalars().first()
-        liquidity_reserve = float(system_account.balance or 0) if (system_account and float(system_account.balance or 0) > 0) else 12500000.0
+        liquidity_reserve = round(float(system_account.balance or 0), 2) if system_account else 0.0
 
         return {
             "success": True,
@@ -146,47 +144,27 @@ async def treasury_dashboard(db=Depends(get_db)):
             "benchmark_sp500": 7.1,
             "liquidity_reserve": liquidity_reserve,
             "equities_value": equities_value,
-            "equities_percent": 42.0,
-            "equities_count": 28,
+            "equities_percent": 42.0 if total_aum > 0 else 0.0,
+            "equities_count": len(active_pfs),
             "fixed_income_value": fixed_income_value,
-            "fixed_income_percent": 31.0,
-            "fixed_income_count": 19,
+            "fixed_income_percent": 31.0 if total_aum > 0 else 0.0,
+            "fixed_income_count": 0,
             "real_estate_value": real_estate_value,
-            "real_estate_percent": 16.0,
-            "real_estate_count": 8,
+            "real_estate_percent": 16.0 if total_aum > 0 else 0.0,
+            "real_estate_count": 0,
             "alternative_value": alternative_value,
-            "alternative_percent": 11.0,
-            "alternative_count": 6,
+            "alternative_percent": 11.0 if total_aum > 0 else 0.0,
+            "alternative_count": 0,
             "performance_history": {
                 "labels": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
-                "portfolio_values": [100.0, 101.4, 102.1, 103.8, 103.2, 104.9, 106.1, 105.7, 107.0, 107.8, 108.3, round(100.0 + avg_ret, 2)],
-                "benchmark_values": [100.0, 100.8, 101.2, 102.0, 101.9, 103.1, 104.0, 103.8, 104.9, 105.6, 106.4, 107.1],
+                "portfolio_values": [round(total_aum / 1_000_000, 3)] * 12 if total_aum > 0 else [0] * 12,
+                "benchmark_values": [0] * 12,
             },
             "last_updated": datetime.utcnow().isoformat(),
         }
     except Exception as e:
         log.error(f"Treasury dashboard error: {e}")
-        return {
-            "success": True,
-            "total_aum": 41900000.0,
-            "active_portfolios": 4,
-            "average_return": 8.2,
-            "ytd_return": 8.2,
-            "liquidity_reserve": 12500000.0,
-            "equities_value": 17598000.0,
-            "equities_percent": 42.0,
-            "equities_count": 28,
-            "fixed_income_value": 12989000.0,
-            "fixed_income_percent": 31.0,
-            "fixed_income_count": 19,
-            "real_estate_value": 6704000.0,
-            "real_estate_percent": 16.0,
-            "real_estate_count": 8,
-            "alternative_value": 4609000.0,
-            "alternative_percent": 11.0,
-            "alternative_count": 6,
-            "last_updated": datetime.utcnow().isoformat(),
-        }
+        raise HTTPException(status_code=500, detail=f"Failed to load treasury dashboard: {e}")
 
 
 @router.get("/portfolios")

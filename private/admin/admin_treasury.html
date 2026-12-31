@@ -744,10 +744,16 @@
 
             static getSecureHeaders() {
                 const headers = {
-                    'Authorization': `Bearer ${state.token}`,
-                    'Content-Type': 'application/json'
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest'
                 };
-                if (state.csrfToken) {
+                if (state.token && state.token !== 'cookie-session' && state.token !== 'null' && state.token !== 'undefined') {
+                    headers['Authorization'] = `Bearer ${state.token}`;
+                }
+                const csrfMatch = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+                if (csrfMatch) {
+                    headers['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]);
+                } else if (state.csrfToken) {
                     headers['X-CSRF-Token'] = state.csrfToken;
                 }
                 return headers;
@@ -856,12 +862,17 @@
 
                 updateAllocationChart({
                     labels: ['Equities', 'Fixed Income', 'Real Estate', 'Alternative'],
-                    data: [data.equities_value || 40, data.fixed_income_value || 30, data.real_estate_value || 20, data.alternative_value || 10]
+                    data: [data.equities_value || 0, data.fixed_income_value || 0, data.real_estate_value || 0, data.alternative_value || 0]
                 });
 
                 if (data.performance_history && performanceChart) {
-                    performanceChart.data.labels = data.performance_history.map(p => p.month);
-                    performanceChart.data.datasets[0].data = data.performance_history.map(p => p.value);
+                    if (Array.isArray(data.performance_history)) {
+                        performanceChart.data.labels = data.performance_history.map(p => p.month);
+                        performanceChart.data.datasets[0].data = data.performance_history.map(p => p.value);
+                    } else if (Array.isArray(data.performance_history.labels)) {
+                        performanceChart.data.labels = data.performance_history.labels;
+                        performanceChart.data.datasets[0].data = data.performance_history.portfolio_values || [];
+                    }
                     performanceChart.update('none');
                 }
             } catch (error) {
@@ -1408,7 +1419,7 @@
                     data: {
                         labels: ['Equities', 'Fixed Income', 'Real Estate', 'Alternative'],
                         datasets: [{
-                            data: [40, 30, 20, 10],
+                            data: [0, 0, 0, 0],
                             backgroundColor: ['#667eea', '#764ba2', '#f093fb', '#4facfe']
                         }]
                     },
@@ -1436,10 +1447,10 @@
                 performanceChart = new Chart(performanceCtx.getContext('2d'), {
                     type: 'line',
                     data: {
-                        labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov'],
+                        labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
                         datasets: [{
                             label: 'Portfolio Value ($M)',
-                            data: [38.2, 38.7, 39.1, 39.0, 39.6, 40.1, 40.4, 40.9, 41.2, 41.5, 41.9],
+                            data: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                             borderColor: '#667eea',
                             backgroundColor: 'rgba(102, 126, 234, 0.1)',
                             tension: 0.4,
@@ -1480,6 +1491,13 @@
         }
 
         document.addEventListener('DOMContentLoaded', async function() {
+            document.querySelectorAll('.modal').forEach(m => {
+                m.addEventListener('hide.bs.modal', () => {
+                    if (document.activeElement && m.contains(document.activeElement)) {
+                        document.activeElement.blur();
+                    }
+                });
+            });
             if (!SecurityManager.validateToken()) return;
             await SecurityManager.validateSession();
 

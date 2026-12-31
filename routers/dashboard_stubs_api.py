@@ -4005,20 +4005,23 @@ async def currency_exchange_metrics(db: Session = Depends(get_db)):
     fx_fees = await _load_fx_fees(db)
     total_vol = sum(float(t.get("amount", 0)) for t in fx_txns)
     total_fees = sum(float(t.get("fee", 0)) for t in fx_txns)
+    today_date = datetime.utcnow().date().isoformat()
+    today_txns = [t for t in fx_txns if str(t.get("timestamp") or "").startswith(today_date)]
     return {
         "success": True,
         "total_volume": round(total_vol, 2),
+        "total_volume_24h": round(total_vol, 2),
         "total_amount": round(total_vol, 2),
-        "volume_trend": "+14.2% vs yesterday",
+        "volume_trend": f"{len(today_txns)} conversion(s) today",
         "active_pairs": len(fx_rates),
         "currencies_traded": len(fx_rates),
-        "today_transactions": len(fx_txns),
+        "today_transactions": len(today_txns),
         "total_transactions": len(fx_txns),
         "today_fees": round(total_fees, 2),
         "standard_fee": fx_fees["standard_fee"],
         "premium_fee": fx_fees["premium_fee"],
         "vip_fee": fx_fees["vip_fee"],
-        "feed_status": "Live",
+        "feed_status": "Live" if fx_rates else "Unconfigured",
         "last_updated": datetime.utcnow().isoformat(),
     }
 
@@ -4177,7 +4180,11 @@ async def currency_exchange_rate_history(
 # ==================== CURRENCY EXCHANGE OPERATIONS (POST) ====================
 
 @router.api_route("/api/v1/currency-exchange/rate/update", methods=["POST", "PUT"])
-async def update_exchange_rate(data: dict = Body(default={}), db: Session = Depends(get_db)):
+async def update_exchange_rate(
+    data: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
     """Update exchange rate and spreads in DB-backed SystemSetting."""
     pair = (data.get("pair") or "USD/EUR").strip().upper()
     new_rate = float(data.get("new_rate") or 0.9215)
@@ -4216,8 +4223,8 @@ async def update_exchange_rate(data: dict = Body(default={}), db: Session = Depe
     try:
         from models import AuditLog
         db.add(AuditLog(
-            admin_id=1,
-            user_id=1,
+            admin_id=current_admin.id,
+            user_id=current_admin.id,
             action_type="FX_RATE_UPDATED",
             details=f"Updated FX rate for {pair} to {new_rate}",
         ))
@@ -4236,7 +4243,11 @@ async def update_exchange_rate(data: dict = Body(default={}), db: Session = Depe
 
 
 @router.api_route("/api/v1/currency-exchange/fee/update", methods=["POST", "PUT"])
-async def update_exchange_fee(data: dict = Body(default={}), db: Session = Depends(get_db)):
+async def update_exchange_fee(
+    data: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
     """Update exchange fee tiers (Standard & Premium %)."""
     fx_fees = await _load_fx_fees(db)
     if "standard_fee" in data and data["standard_fee"] is not None:
@@ -4250,8 +4261,8 @@ async def update_exchange_fee(data: dict = Body(default={}), db: Session = Depen
     try:
         from models import AuditLog
         db.add(AuditLog(
-            admin_id=1,
-            user_id=1,
+            admin_id=current_admin.id,
+            user_id=current_admin.id,
             action_type="FX_FEES_UPDATED",
             details=f"Updated FX fees: standard={fx_fees['standard_fee']}%, premium={fx_fees['premium_fee']}%",
         ))
@@ -4269,9 +4280,52 @@ async def update_exchange_fee(data: dict = Body(default={}), db: Session = Depen
 
 
 @router.api_route("/api/v1/currency-exchange/audit-log", methods=["GET", "POST"])
-async def currency_exchange_audit_log(data: dict = Body(default={}), db: Session = Depends(get_db)):
-    """Log currency exchange action to audit trail."""
-    return {"success": True, "logged": True, "timestamp": data.get("timestamp") or datetime.utcnow().isoformat()}
+async def currency_exchange_audit_log(
+    request: Request,
+    data: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Read or persist currency exchange action in SQL AuditLog."""
+    from sqlalchemy import select
+    if request.method == "POST":
+        try:
+            action = str(data.get("action") or "EVENT").upper()
+            db.add(
+                AuditLog(
+                    admin_id=current_admin.id,
+                    user_id=current_admin.id,
+                    action_type=f"FX_{action}"[:100],
+                    details=str(data.get("details") or data)[:2000],
+                    status="success",
+                )
+            )
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            log.warning("FX audit log write failed: %s", exc)
+        return {"success": True, "logged": True, "timestamp": data.get("timestamp") or datetime.utcnow().isoformat()}
+
+    res = await db.execute(
+        select(AuditLog)
+        .where(AuditLog.action_type.ilike("FX_%"))
+        .order_by(AuditLog.created_at.desc())
+        .limit(100)
+    )
+    rows = res.scalars().all()
+    return {
+        "success": True,
+        "logs": [
+            {
+                "id": r.id,
+                "admin_id": r.admin_id,
+                "action": r.action_type,
+                "details": r.details,
+                "timestamp": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
 
 
 @router.api_route("/api/v1/currency-exchange/export", methods=["GET", "POST"])

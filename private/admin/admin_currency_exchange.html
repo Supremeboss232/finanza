@@ -468,25 +468,28 @@
 
         class SecurityManager {
             constructor() {
-                this.sessionToken = localStorage.getItem('token') || 'cookie-session';
-                this.csrfToken = localStorage.getItem('csrf_token') || this.generateCSRFToken();
+                this.sessionToken = localStorage.getItem('token') || '';
                 this.idempotencyKey = null;
                 this.sessionCheckInterval = null;
             }
 
-            generateCSRFToken() {
-                const token = 'csrf_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now();
-                localStorage.setItem('csrf_token', token);
-                return token;
+            getCsrfCookie() {
+                const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+                return m ? decodeURIComponent(m[1]) : '';
             }
 
             getSecureHeaders(method = 'GET') {
                 const headers = {
-                    'Authorization': `Bearer ${this.sessionToken}`,
                     'Content-Type': 'application/json',
-                    'X-CSRF-Token': this.csrfToken,
                     'X-Requested-With': 'XMLHttpRequest'
                 };
+                if (this.sessionToken && this.sessionToken !== 'cookie-session' && this.sessionToken !== 'null' && this.sessionToken !== 'undefined') {
+                    headers['Authorization'] = `Bearer ${this.sessionToken}`;
+                }
+                const csrf = this.getCsrfCookie();
+                if (csrf && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method).toUpperCase())) {
+                    headers['X-CSRF-Token'] = csrf;
+                }
                 if (method === 'POST' || method === 'PUT') {
                     this.idempotencyKey = 'idempotent_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
                     headers['X-Idempotency-Key'] = this.idempotencyKey;
@@ -571,8 +574,8 @@
                 if (!response.ok) return;
                 const data = await response.json();
                 if (data.success) {
-                    document.getElementById('totalVolume').textContent = '$' + Number(data.total_volume_24h || 0).toLocaleString('en-US', {maximumFractionDigits: 0});
-                    document.getElementById('volumeTrend').textContent = data.volume_trend || '+14.2% vs yesterday';
+                    document.getElementById('totalVolume').textContent = '$' + Number(data.total_volume_24h ?? data.total_volume ?? 0).toLocaleString('en-US', {maximumFractionDigits: 0});
+                    document.getElementById('volumeTrend').textContent = data.volume_trend || '0 conversions today';
                     document.getElementById('activePairs').textContent = data.active_pairs || 0;
                     document.getElementById('todayTransactions').textContent = data.today_transactions || 0;
                     document.getElementById('todayFees').textContent = 'Fees: $' + Number(data.today_fees || 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -673,6 +676,16 @@
             document.getElementById('effectiveFrom').value = new Date().toISOString().slice(0, 16);
             new bootstrap.Modal(document.getElementById('updateRateModal')).show();
         }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            document.querySelectorAll('.modal').forEach(m => {
+                m.addEventListener('hide.bs.modal', () => {
+                    if (document.activeElement && m.contains(document.activeElement)) {
+                        document.activeElement.blur();
+                    }
+                });
+            });
+        });
 
         function updateFeedStatus() {
             const staleThreshold = CONFIG.STALE_RATE_THRESHOLD;

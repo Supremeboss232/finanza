@@ -4329,12 +4329,13 @@ async def reporting_kyc_submissions(limit: int = Query(50, ge=1, le=100), skip: 
 
 @router.get("/api/v1/blockchain/dashboard")
 async def blockchain_dashboard(db: Session = Depends(get_db)):
-    """Blockchain metrics dashboard with network-level breakdown."""
+    """Blockchain metrics dashboard with real network-level breakdown."""
     bc_nets = await _load_stub_list(db, _BC_NETS_DB_KEY)
     bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
-    total_wallets = sum(int(n.get("wallets", 0)) for n in bc_nets)
+    total_wallets = sum(int(n.get("wallets") or n.get("active_wallets") or 0) for n in bc_nets)
     total_value = sum(float(n.get("total_value_usd", 0)) for n in bc_nets)
     pending_cnt = len([s for s in bc_stls if s.get("status") == "pending"])
+    max_block = max((int(n.get("block_height") or 0) for n in bc_nets), default=0)
     return {
         "success": True,
         "total_wallets": total_wallets,
@@ -4343,8 +4344,8 @@ async def blockchain_dashboard(db: Session = Depends(get_db)):
         "pending_settlements": pending_cnt,
         "total_settlements": len(bc_stls),
         "total_value": total_value,
-        "network_status": "connected",
-        "block_height": 20841920,
+        "network_status": "connected" if bc_nets else "unconfigured",
+        "block_height": max_block,
         "networks": bc_nets,
     }
 
@@ -4482,9 +4483,54 @@ async def get_explorer_urls(chain: str = Query("ethereum"), tx_hash: str = Query
 
 @router.api_route("/api/v1/blockchain/settlement/audit-log", methods=["GET", "POST"])
 @router.api_route("/api/v1/blockchain/settlement/{settlement_id}/audit-log", methods=["GET", "POST"])
-async def blockchain_audit_log(settlement_id: Optional[str] = None, data: dict = Body(default={}), db: Session = Depends(get_db)):
-    """Log blockchain settlement action to audit trail."""
-    return {"success": True, "settlement_id": settlement_id, "logged": True, "timestamp": data.get("timestamp") or datetime.utcnow().isoformat()}
+async def blockchain_audit_log(
+    request: Request,
+    settlement_id: Optional[str] = None,
+    data: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Read or persist blockchain settlement audit trail in SQL AuditLog."""
+    from sqlalchemy import select
+    if request.method == "POST":
+        try:
+            action = str(data.get("action") or "EVENT").upper()
+            db.add(
+                AuditLog(
+                    admin_id=current_admin.id,
+                    user_id=current_admin.id,
+                    action_type=f"BLOCKCHAIN_{action}"[:100],
+                    details=str(data.get("details") or data)[:2000],
+                    status="success",
+                )
+            )
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            log.warning("Blockchain audit log write failed: %s", exc)
+        return {"success": True, "settlement_id": settlement_id, "logged": True, "timestamp": data.get("timestamp") or datetime.utcnow().isoformat()}
+
+    res = await db.execute(
+        select(AuditLog)
+        .where(AuditLog.action_type.ilike("BLOCKCHAIN%"))
+        .order_by(AuditLog.created_at.desc())
+        .limit(100)
+    )
+    rows = res.scalars().all()
+    return {
+        "success": True,
+        "settlement_id": settlement_id,
+        "logs": [
+            {
+                "id": r.id,
+                "admin_id": r.admin_id,
+                "action": r.action_type,
+                "details": r.details,
+                "timestamp": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
 
 
 @router.get("/api/v1/blockchain/settlement/{settlement_id}/details")
@@ -4492,28 +4538,9 @@ async def settlement_details(settlement_id: str, db: Session = Depends(get_db)):
     """Get detailed information about a specific settlement."""
     bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
     target = next((s for s in bc_stls if str(s.get("id")) == str(settlement_id)), None)
-    if target:
-        return {"success": True, **target}
-    return {
-        "success": True,
-        "id": settlement_id,
-        "settlement_id": settlement_id,
-        "user_id": 101,
-        "user_name": "Institutional Custody Vault",
-        "chain": "ethereum",
-        "amount": 100000.0,
-        "status": "confirmed",
-        "confirmations": 12,
-        "tx_hash": "0x8a94f21c7e4b09d123a48c6f9b2e5a1d7c8f3b4a",
-        "from_address": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
-        "to_address": "0x95222290DD7278Aa3Ddd389Cc1E1d165CC4BAfe5",
-        "gas_used": 21000,
-        "gas_price": 4.20,
-        "created_at": datetime.utcnow().isoformat(),
-        "updated_at": datetime.utcnow().isoformat(),
-        "monitoring_enabled": True,
-        "approval_status": "approved",
-    }
+    if not target:
+        raise HTTPException(status_code=404, detail=f"Blockchain settlement '{settlement_id}' not found")
+    return {"success": True, **target}
 
 
 @router.api_route("/api/v1/blockchain/settlement/{settlement_id}/{action}", methods=["POST", "PUT"])
@@ -4522,6 +4549,7 @@ async def perform_blockchain_settlement_action(
     action: str,
     data: dict = Body(default={}),
     db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
 ):
     """Execute an action (retry, approve, confirm, cancel, monitor) on a blockchain settlement."""
     act = (action or "").lower()
@@ -4529,26 +4557,28 @@ async def perform_blockchain_settlement_action(
 
     bc_stls = await _load_stub_list(db, _BC_STLS_DB_KEY)
     target = next((s for s in bc_stls if str(s.get("id")) == str(settlement_id)), None)
-    if target:
-        chain = target.get("chain", "ethereum")
-        req_conf = thresholds.get(chain, 12)
-        if act in ("retry", "approve", "confirm"):
-            target["status"] = "confirmed"
-            target["confirmations"] = req_conf
-            target["approval_status"] = "approved"
-        elif act == "cancel":
-            target["status"] = "failed"
-            target["approval_status"] = "cancelled"
-        elif act == "monitor":
-            target["monitoring_enabled"] = True
-        target["updated_at"] = datetime.utcnow().isoformat()
-        await _save_stub_list(db, _BC_STLS_DB_KEY, bc_stls)
+    if not target:
+        raise HTTPException(status_code=404, detail=f"Blockchain settlement '{settlement_id}' not found")
+
+    chain = target.get("chain", "ethereum")
+    req_conf = thresholds.get(chain, 12)
+    if act in ("retry", "approve", "confirm"):
+        target["status"] = "confirmed"
+        target["confirmations"] = req_conf
+        target["approval_status"] = "approved"
+    elif act == "cancel":
+        target["status"] = "failed"
+        target["approval_status"] = "cancelled"
+    elif act == "monitor":
+        target["monitoring_enabled"] = True
+    target["updated_at"] = datetime.utcnow().isoformat()
+    await _save_stub_list(db, _BC_STLS_DB_KEY, bc_stls)
 
     try:
         from models import AuditLog
         db.add(AuditLog(
-            admin_id=1,
-            user_id=1,
+            admin_id=current_admin.id,
+            user_id=current_admin.id,
             action_type=f"BLOCKCHAIN_SETTLEMENT_{act.upper()}",
             details=f"Settlement {settlement_id} action '{act}' executed. Reason: {data.get('reason', 'Admin operation')}",
         ))

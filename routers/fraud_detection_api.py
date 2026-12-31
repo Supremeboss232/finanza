@@ -15,13 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession as Session
 
 from admin_settings_service import AdminSettingsService
 from deps import get_current_admin_user, get_db
+from rbac import require_permission
 from fraud_detection_service import (
     BehavioralAnalyzer,
     FraudDetectionEngine,
     RiskScorer,
     TransactionValidator,
 )
-from models import AuditLog, FlaggedTransaction, Transaction, User
+from models import AuditLog, DeviceFingerprint, FlaggedTransaction, Transaction, User
 
 log = logging.getLogger(__name__)
 router = APIRouter(
@@ -120,6 +121,50 @@ async def _load_merged_blocked(db: Session) -> List[Dict[str, Any]]:
     return merged
 
 
+async def _load_merged_devices(db: Session) -> List[Dict[str, Any]]:
+    """Combine admin-managed device trust records with SQL DeviceFingerprint rows."""
+    stored = await _load_fraud_list(db, _DEVICES_DB_KEY)
+    seen_ids = {str(d.get("id") or d.get("device_id")) for d in stored if d.get("id") or d.get("device_id")}
+    merged = list(stored)
+
+    try:
+        rows = (
+            await db.execute(
+                select(DeviceFingerprint, User)
+                .outerjoin(User, User.id == DeviceFingerprint.user_id)
+                .order_by(DeviceFingerprint.last_used.desc())
+                .limit(200)
+            )
+        ).all()
+        for df, user in rows:
+            dev_id = str(df.device_id)
+            if dev_id in seen_ids:
+                continue
+            seen_ids.add(dev_id)
+            last_iso = df.last_used.isoformat() if df.last_used else (df.created_at.isoformat() if df.created_at else None)
+            merged.append(
+                {
+                    "id": dev_id,
+                    "device_id": dev_id,
+                    "user_id": df.user_id,
+                    "user_email": user.email if user else None,
+                    "device_type": (df.user_agent or "Browser Session")[:60],
+                    "browser": (df.user_agent or "Browser Session")[:60],
+                    "ip_address": df.ip_address or "",
+                    "location": "Tracked Session",
+                    "last_seen": last_iso,
+                    "last_active": last_iso,
+                    "status": "trusted",
+                    "risk_level": "low",
+                    "source": "sql_device_fingerprints",
+                }
+            )
+    except Exception as exc:
+        log.debug("Could not load SQL DeviceFingerprint rows: %s", exc)
+
+    return merged
+
+
 async def _load_merged_sanctions(db: Session) -> List[Dict[str, Any]]:
     """Combine admin-stored sanctions items with real SQL SanctionsScreening matches."""
     stored = await _load_fraud_list(db, _SANCTIONS_DB_KEY)
@@ -191,7 +236,7 @@ async def _write_audit(
 async def fraud_summary(db: Session = Depends(get_db)):
     """Get real computed fraud summary metrics and chart series (zero fabricated numbers)."""
     blocked_store = await _load_merged_blocked(db)
-    devices_store = await _load_fraud_list(db, _DEVICES_DB_KEY)
+    devices_store = await _load_merged_devices(db)
     rules_store = await _load_fraud_list(db, _RULES_DB_KEY)
     sanctions_store = await _load_merged_sanctions(db)
 
@@ -298,6 +343,7 @@ async def create_or_update_blocked_transaction(
     payload: Dict[str, Any] = Body(default={}),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("fraud:manage")),
 ):
     """Block a transaction or update an existing blocked/flagged transaction's status."""
     blocked_store = await _load_fraud_list(db, _BLOCKED_DB_KEY)
@@ -393,9 +439,10 @@ async def get_fraud_devices(
     skip: int = Query(0, ge=0),
     status: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    _perm=Depends(require_permission("fraud:view")),
 ):
-    """Get tracked devices for fraud inspection."""
-    items = list(await _load_fraud_list(db, _DEVICES_DB_KEY))
+    """Get tracked devices for fraud inspection (SQL + admin overrides)."""
+    items = await _load_merged_devices(db)
     if status and status.strip():
         st = status.strip().lower()
         items = [d for d in items if (d.get("status") or "").lower() == st]
@@ -411,6 +458,7 @@ async def flag_fraud_device(
     payload: Dict[str, Any] = Body(default={}),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("fraud:manage")),
 ):
     """Update device trust status (trusted, suspicious, blocked)."""
     new_status = (payload.get("status") or "suspicious").strip().lower()
@@ -599,6 +647,7 @@ async def delete_fraud_rule(
     rule_id: str,
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("fraud:manage")),
 ):
     """Delete a fraud detection rule."""
     rules_store = await _load_fraud_list(db, _RULES_DB_KEY)
@@ -641,6 +690,7 @@ async def review_fraud_sanctions_match(
     payload: Dict[str, Any] = Body(default={}),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("fraud:manage")),
 ):
     """Record analyst decision (blocked, cleared, Pending Review) on a sanctions match."""
     decision = (payload.get("action_taken") or payload.get("decision") or "blocked").strip()

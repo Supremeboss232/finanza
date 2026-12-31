@@ -5837,7 +5837,7 @@ async def websocket_fraud_alerts(websocket: WebSocket):
             return
         token = data.get("token") if isinstance(data, dict) and data.get("type") == "auth" else None
         payload = auth_utils.decode_access_token_full(token) if token else None
-        if not payload or not payload.get("sub"):
+        if not payload or not payload.get("sub") or payload.get("scope") == "mfa_pending":
             await websocket.close(code=1008)
             return
         async with SessionLocal() as db:
@@ -5846,7 +5846,10 @@ async def websocket_fraud_alerts(websocket: WebSocket):
                 await websocket.close(code=1008)
                 return
             user = await crud.get_user_by_email(db, email=payload["sub"])
-            if not user or await is_user_session_revoked(user.id, token, db):
+            if not user or not getattr(user, "is_active", True) or getattr(user, "is_suspended", False):
+                await websocket.close(code=1008)
+                return
+            if await is_user_session_revoked(user.id, token, db):
                 await websocket.close(code=1008)
                 return
             if not (user.email == settings.ADMIN_EMAIL or getattr(user, "is_admin", False)):

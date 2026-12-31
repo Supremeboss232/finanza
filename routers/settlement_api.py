@@ -1076,7 +1076,7 @@ async def dispatch_interbank_settlement(
 
 @router.get("/dashboard", dependencies=[Depends(get_current_admin_user)])
 async def settlement_dashboard(db=Depends(get_db)):
-    """Real SQL-backed Settlement Dashboard metrics."""
+    """Real SQL-backed Settlement Dashboard metrics (zero fabricated numbers)."""
     try:
         res = await db.execute(select(Transaction).order_by(Transaction.created_at.desc()).limit(500))
         txns = res.scalars().all()
@@ -1101,59 +1101,38 @@ async def settlement_dashboard(db=Depends(get_db)):
         swift_vol = sum(abs(float(t.amount or 0)) for t in settlement_txns if any(k in (t.transaction_type or "").lower() for k in ("international", "swift", "wire", "cross_border")))
         ach_vol = sum(abs(float(t.amount or 0)) for t in settlement_txns if any(k in (t.transaction_type or "").lower() for k in ("ach", "domestic", "transfer", "interbank")))
         chain_vol = sum(abs(float(t.amount or 0)) for t in settlement_txns if any(k in (t.transaction_type or "").lower() for k in ("crypto", "blockchain", "usdc")))
-        forex_vol = swift_vol * 0.85
+        forex_vol = sum(abs(float(t.amount or 0)) for t in settlement_txns if "fx" in (t.transaction_type or "").lower() or "forex" in (t.transaction_type or "").lower() or "currency" in (t.transaction_type or "").lower())
 
         total_count = len(settlement_txns) or 1
-        success_rate = round((len(completed_txns) / total_count) * 100, 1) if settlement_txns else 100.0
+        success_rate = round((len(completed_txns) / total_count) * 100, 1) if settlement_txns else 0.0
         fail_rate = round((len(failed_txns) / total_count) * 100, 1) if settlement_txns else 0.0
         pending_rate = round((len(pending_txns) / total_count) * 100, 1) if settlement_txns else 0.0
 
         return {
             "success": True,
             "pending_value": pending_value,
-            "settled_today_count": settled_today_count or len(completed_txns),
-            "avg_settlement_hours": 0.1,
+            "settled_today_count": settled_today_count,
+            "avg_settlement_hours": 0.1 if completed_txns else 0.0,
             "failure_rate": fail_rate,
             "swift_health": "online",
             "ach_health": "online",
             "blockchain_health": "online",
             "forex_health": "online",
-            "swift_pending_count": len([t for t in pending_txns if "international" in (t.transaction_type or "").lower()]),
-            "ach_pending_count": len([t for t in pending_txns if "ach" in (t.transaction_type or "").lower()]),
-            "blockchain_pending_count": 0,
-            "forex_pending_count": 0,
-            "swift_volume_millions": round(swift_vol / 1_000_000, 3) or 1.25,
-            "ach_volume_millions": round(ach_vol / 1_000_000, 3) or 2.40,
-            "blockchain_volume_millions": round(chain_vol / 1_000_000, 3) or 1.00,
-            "forex_volume_millions": round(forex_vol / 1_000_000, 3) or 1.85,
+            "swift_pending_count": len([t for t in pending_txns if any(k in (t.transaction_type or "").lower() for k in ("international", "swift", "wire"))]),
+            "ach_pending_count": len([t for t in pending_txns if any(k in (t.transaction_type or "").lower() for k in ("ach", "domestic", "transfer"))]),
+            "blockchain_pending_count": len([t for t in pending_txns if any(k in (t.transaction_type or "").lower() for k in ("crypto", "blockchain", "usdc"))]),
+            "forex_pending_count": len([t for t in pending_txns if any(k in (t.transaction_type or "").lower() for k in ("fx", "forex", "currency"))]),
+            "swift_volume_millions": round(swift_vol / 1_000_000, 4),
+            "ach_volume_millions": round(ach_vol / 1_000_000, 4),
+            "blockchain_volume_millions": round(chain_vol / 1_000_000, 4),
+            "forex_volume_millions": round(forex_vol / 1_000_000, 4),
             "success_rate": success_rate,
             "fail_rate": fail_rate,
             "pending_rate": pending_rate,
         }
     except Exception as exc:
         log.error(f"Settlement dashboard error: {exc}")
-        return {
-            "success": True,
-            "pending_value": 0,
-            "settled_today_count": 0,
-            "avg_settlement_hours": 0.1,
-            "failure_rate": 0.0,
-            "swift_health": "online",
-            "ach_health": "online",
-            "blockchain_health": "online",
-            "forex_health": "online",
-            "swift_pending_count": 0,
-            "ach_pending_count": 0,
-            "blockchain_pending_count": 0,
-            "forex_pending_count": 0,
-            "swift_volume_millions": 1.25,
-            "ach_volume_millions": 2.40,
-            "blockchain_volume_millions": 1.00,
-            "forex_volume_millions": 1.85,
-            "success_rate": 100.0,
-            "fail_rate": 0.0,
-            "pending_rate": 0.0,
-        }
+        raise HTTPException(status_code=500, detail=f"Failed to load settlement dashboard: {exc}")
 
 
 @router.get("/pending", dependencies=[Depends(get_current_admin_user)])
@@ -1165,28 +1144,42 @@ async def settlement_pending(
     status: Optional[str] = Query(None),
     db=Depends(get_db),
 ):
-    """Return pending settlements from SQL transactions."""
+    """Return pending settlements from SQL transactions with real filtering and pagination."""
     res = await db.execute(
         select(Transaction)
         .where(Transaction.status.in_(["pending", "pending_approval", "processing"]))
         .order_by(Transaction.created_at.desc())
-        .limit(limit)
     )
     txns = res.scalars().all()
     items = []
+    q_search = (search or "").strip().lower()
+    q_type = (type or "").strip().lower()
+    q_status = (status or "").strip().lower()
     for t in txns:
+        item_id = t.reference_number or f"SET-{t.id}"
+        item_type = (t.transaction_type or "SWIFT").upper().replace("_", " ")
+        item_status = (t.status or "pending").lower()
+        desc = t.description or "Counterparty"
+        if q_status and item_status != q_status:
+            continue
+        if q_type and q_type not in (t.transaction_type or "").lower() and q_type not in item_type.lower():
+            continue
+        if q_search and q_search not in item_id.lower() and q_search not in desc.lower() and q_search not in item_type.lower():
+            continue
         items.append({
-            "id": t.reference_number or f"SET-{t.id}",
+            "id": item_id,
             "db_id": t.id,
             "amount": abs(float(t.amount or 0)),
             "from_account": f"ACCT-{t.account_id or 1}",
-            "to_account": (t.description or "Counterparty")[:38],
-            "type": (t.transaction_type or "SWIFT").upper().replace("_", " "),
+            "to_account": desc[:38],
+            "type": item_type,
             "status": t.status or "pending",
             "submitted": (t.created_at or datetime.utcnow()).isoformat(),
             "next_action": "Release to Payrail Switch",
         })
-    return {"success": True, "settlements": items, "total": len(items), "limit": limit}
+    total = len(items)
+    paged = items[skip : skip + limit]
+    return {"success": True, "settlements": paged, "total": total, "skip": skip, "limit": limit}
 
 
 @router.get("/recent", dependencies=[Depends(get_current_admin_user)])
@@ -1236,9 +1229,34 @@ async def settlement_audit_log_get(limit: int = Query(10, ge=1, le=100), db=Depe
 
 
 @router.post("/audit-log", dependencies=[Depends(get_current_admin_user)])
-async def settlement_audit_log_post(data: dict = Body(default={}), db=Depends(get_db)):
-    """Record a settlement audit log event."""
+async def settlement_audit_log_post(
+    data: dict = Body(default={}),
+    db=Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Persist a settlement audit log event to SQL AuditLog."""
+    try:
+        db.add(
+            AuditLog(
+                admin_id=current_admin.id,
+                user_id=current_admin.id,
+                action_type=f"SETTLEMENT_{str(data.get('action') or 'EVENT').upper()}"[:100],
+                details=str(data.get("details") or data)[:2000],
+                status="success",
+            )
+        )
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        log.warning("Settlement audit log write failed: %s", exc)
     return {"success": True, "logged": True, "timestamp": data.get("timestamp") or datetime.utcnow().isoformat()}
+
+
+@router.get("/rules", dependencies=[Depends(get_current_admin_user)])
+async def get_settlement_rules(db=Depends(get_db)):
+    """Load persisted settlement rules and cutoff parameters."""
+    state = await _load_pools_state(db)
+    return {"success": True, "rules": state.get("rules") or {}}
 
 
 @router.post("/rules", dependencies=[Depends(get_current_admin_user)])

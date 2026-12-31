@@ -487,10 +487,13 @@
 
             static getSecureHeaders() {
                 const headers = {
-                    'Authorization': `Bearer ${state.token || this.getToken()}`,
                     'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest' // CSRF protection indicator
+                    'X-Requested-With': 'XMLHttpRequest'
                 };
+                const tok = this.getToken();
+                if (tok && tok !== 'cookie-session' && tok !== 'null' && tok !== 'undefined') {
+                    headers['Authorization'] = `Bearer ${tok}`;
+                }
                 return headers;
             }
 
@@ -564,8 +567,8 @@
         async function loadSettlementData() {
             try {
                 const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/dashboard`, {
-                    headers: SecurityManager.getSecureHeaders(),
-                    timeout: CONFIG.requestTimeout
+                    credentials: 'include',
+                    headers: SecurityManager.getSecureHeaders()
                 });
 
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -657,8 +660,8 @@
                 });
 
                 const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/pending?${params}`, {
-                    headers: SecurityManager.getSecureHeaders(),
-                    timeout: CONFIG.requestTimeout
+                    credentials: 'include',
+                    headers: SecurityManager.getSecureHeaders()
                 });
 
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -682,8 +685,8 @@
         async function loadRecentSettlements() {
             try {
                 const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/recent?limit=15`, {
-                    headers: SecurityManager.getSecureHeaders(),
-                    timeout: CONFIG.requestTimeout
+                    credentials: 'include',
+                    headers: SecurityManager.getSecureHeaders()
                 });
 
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -717,8 +720,8 @@
         async function loadAuditLog() {
             try {
                 const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/audit-log?limit=10`, {
-                    headers: SecurityManager.getSecureHeaders(),
-                    timeout: CONFIG.requestTimeout
+                    credentials: 'include',
+                    headers: SecurityManager.getSecureHeaders()
                 });
 
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -772,10 +775,10 @@
                         <td>${new Date(settlement.submitted).toLocaleString()}</td>
                         <td>${escapeHtml(settlement.next_action)}</td>
                         <td>
-                            <button class="btn btn-sm btn-success" onclick="processSettlement('${settlement.id}')" title="Process this settlement" aria-label="Process ${escapeHtml(settlement.id)}">
+                            <button class="btn btn-sm btn-success" onclick="processSettlement('${jsArg(settlement.id)}')" title="Process this settlement" aria-label="Process ${escapeHtml(settlement.id)}">
                                 Process
                             </button>
-                            <button class="btn btn-sm btn-danger" onclick="rejectSettlement('${settlement.id}')" title="Reject this settlement" aria-label="Reject ${escapeHtml(settlement.id)}">
+                            <button class="btn btn-sm btn-danger" onclick="rejectSettlement('${jsArg(settlement.id)}')" title="Reject this settlement" aria-label="Reject ${escapeHtml(settlement.id)}">
                                 Reject
                             </button>
                         </td>
@@ -792,8 +795,8 @@
                     <div class="settlement-mobile-row"><span class="settlement-mobile-label">Type:</span><span class="settlement-mobile-value">${escapeHtml(s.type)}</span></div>
                     <div class="settlement-mobile-row"><span class="settlement-mobile-label">Status:</span><span class="settlement-mobile-value"><span class="status-badge">${s.status}</span></span></div>
                     <div class="mt-2">
-                        <button class="btn btn-sm btn-success w-100 mb-2" onclick="processSettlement('${s.id}')">Process</button>
-                        <button class="btn btn-sm btn-danger w-100" onclick="rejectSettlement('${s.id}')">Reject</button>
+                        <button class="btn btn-sm btn-success w-100 mb-2" onclick="processSettlement('${jsArg(s.id)}')">Process</button>
+                        <button class="btn btn-sm btn-danger w-100" onclick="rejectSettlement('${jsArg(s.id)}')">Reject</button>
                     </div>
                 </div>
             `).join('');
@@ -830,11 +833,11 @@
 
                 showToast('Processing settlement...', 'info', 0);
 
-                const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/${settlementId}/process`, {
+                const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/${encodeURIComponent(settlementId)}/process`, {
                     method: 'POST',
+                    credentials: 'include',
                     headers: headers,
-                    body: JSON.stringify({ reason: 'Manual admin process' }),
-                    timeout: CONFIG.requestTimeout
+                    body: JSON.stringify({ reason: 'Manual admin process' })
                 });
 
                 if (!response.ok) {
@@ -861,11 +864,11 @@
 
                 showToast('Rejecting settlement...', 'info', 0);
 
-                const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/${settlementId}/reject`, {
+                const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/${encodeURIComponent(settlementId)}/reject`, {
                     method: 'POST',
+                    credentials: 'include',
                     headers: headers,
-                    body: JSON.stringify({ reason: 'Manual admin rejection' }),
-                    timeout: CONFIG.requestTimeout
+                    body: JSON.stringify({ reason: 'Manual admin rejection' })
                 });
 
                 if (!response.ok) {
@@ -889,14 +892,14 @@
             try {
                 await fetch(`${CONFIG.apiBaseUrl}/settlement/audit-log`, {
                     method: 'POST',
+                    credentials: 'include',
                     headers: SecurityManager.getSecureHeaders(),
                     body: JSON.stringify({
                         action: action,
                         category: category,
                         details: details,
                         timestamp: new Date().toISOString()
-                    }),
-                    timeout: 5000
+                    })
                 });
             } catch (error) {
                 console.warn('Failed to log audit event:', error);
@@ -998,14 +1001,15 @@
             }
 
             try {
+                initializeCharts();
                 await Promise.all([
                     loadSettlementData(),
                     loadPendingSettlements(),
                     loadRecentSettlements(),
-                    loadAuditLog()
+                    loadAuditLog(),
+                    loadSettlementRules()
                 ]);
 
-                initializeCharts();
                 setupEventListeners();
 
                 // Periodic session check
@@ -1061,6 +1065,7 @@
 
                     const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/rules`, {
                         method: 'POST',
+                        credentials: 'include',
                         headers: SecurityManager.getSecureHeaders(),
                         body: JSON.stringify({
                             max_swift: parseFloat(document.getElementById('maxSwift').value),
@@ -1071,8 +1076,7 @@
                             retry_attempts: parseInt(document.getElementById('retryAttempts').value),
                             auto_retry: document.getElementById('autoRetry').checked,
                             notify_on_failure: document.getElementById('notifyOnFailure').checked
-                        }),
-                        timeout: CONFIG.requestTimeout
+                        })
                     });
 
                     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1099,11 +1103,11 @@
 
                     const response = await fetch(`${CONFIG.apiBaseUrl}/settlement/batch-process`, {
                         method: 'POST',
+                        credentials: 'include',
                         headers: SecurityManager.getSecureHeaders(),
                         body: JSON.stringify({
                             settlement_ids: state.pending.data.map(s => s.id)
-                        }),
-                        timeout: CONFIG.requestTimeout
+                        })
                     });
 
                     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1119,11 +1123,37 @@
             });
         }
 
+        // ===== LOAD SAVED RULES =====
+        async function loadSettlementRules() {
+            try {
+                const res = await fetch(`${CONFIG.apiBaseUrl}/settlement/rules`, {
+                    credentials: 'include',
+                    headers: SecurityManager.getSecureHeaders()
+                });
+                if (!res.ok) return;
+                const d = await res.json();
+                const r = d && d.rules;
+                if (!r || !Object.keys(r).length) return;
+                if (r.max_swift != null) document.getElementById('maxSwift').value = r.max_swift;
+                if (r.max_ach != null) document.getElementById('maxACH').value = r.max_ach;
+                if (r.swift_cutoff) document.getElementById('swiftCutoff').value = r.swift_cutoff;
+                if (r.ach_cutoff) document.getElementById('achCutoff').value = r.ach_cutoff;
+                if (r.confirmation_time_minutes != null) document.getElementById('confirmTime').value = r.confirmation_time_minutes;
+                if (r.retry_attempts != null) document.getElementById('retryAttempts').value = r.retry_attempts;
+                if (r.auto_retry != null) document.getElementById('autoRetry').checked = Boolean(r.auto_retry);
+                if (r.notify_on_failure != null) document.getElementById('notifyOnFailure').checked = Boolean(r.notify_on_failure);
+            } catch (_) {}
+        }
+
         // ===== UTILITY FUNCTIONS =====
         function escapeHtml(text) {
             if (!text) return '';
             const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
-            return text.replace(/[&<>"']/g, c => map[c]);
+            return String(text).replace(/[&<>"']/g, c => map[c]);
+        }
+
+        function jsArg(text) {
+            return escapeHtml(String(text == null ? '' : text).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
         }
     </script>
 <script src="/static/js/admin-shell.js?v=3"></script>

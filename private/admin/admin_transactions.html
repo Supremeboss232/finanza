@@ -659,20 +659,57 @@
         </div>
     </div>
 
+    <!-- View Transaction Detail Modal -->
+    <div class="modal fade" id="viewTransactionModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content border-0 shadow">
+                <div class="modal-header text-white" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);">
+                    <h5 class="modal-title fw-bold" id="viewTxnModalTitle"><i class="fas fa-receipt me-2"></i>Transaction Details</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <div id="viewTxnBody" class="small text-muted">Loading...</div>
+                </div>
+                <div class="modal-footer" id="viewTxnFooter">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="/admin_static/js/admin-utils.js?v=3"></script>
     <script>
         let statusChart = null;
         let typesChart = null;
+        let disputesCache = [];
+        let returnsCache = [];
+        let achReturnsCache = [];
+
+        function escHtml(v) {
+            const d = document.createElement('div');
+            d.textContent = v == null ? '' : String(v);
+            return d.innerHTML;
+        }
+        function jsArg(v) {
+            return escHtml(String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+        }
 
         document.addEventListener('DOMContentLoaded', async function() {
+            document.querySelectorAll('.modal').forEach(m => {
+                m.addEventListener('hide.bs.modal', () => {
+                    if (document.activeElement && m.contains(document.activeElement)) {
+                        document.activeElement.blur();
+                    }
+                });
+            });
+            initCharts();
             await loadTransactionMetrics();
             await loadTransactions();
             await loadDisputes();
             await loadReturns();
             await loadAchReturns();
             await loadUsers();
-            initCharts();
         });
 
         async function loadTransactionMetrics() {
@@ -728,29 +765,29 @@
                     <tr>
                         <td><input type="checkbox" class="txn-checkbox" value="${t.id}" onchange="updateBatchActions()"></td>
                         <td>${t.id}</td>
-                        <td><a href="#" onclick="openUserControlCenter(${t.user_id}, '${t.user_email}'); return false;" style="text-decoration: none;" title="Click to view user details">${t.user_email || 'N/A'}</a></td>
-                        <td><code>${t.reference_number || 'N/A'}</code></td>
-                        <td><span class="type-badge">${t.type}</span></td>
-                        <td><span class="direction-badge direction-${t.direction}">${t.direction.toUpperCase()}</span></td>
+                        <td><a href="#" onclick="openUserControlCenter(${t.user_id || 0}, '${jsArg(t.user_email || '')}'); return false;" style="text-decoration: none;" title="Click to view user details">${escHtml(t.user_email || 'N/A')}</a></td>
+                        <td><code>${escHtml(t.reference_number || 'N/A')}</code></td>
+                        <td><span class="type-badge">${escHtml(t.type)}</span></td>
+                        <td><span class="direction-badge direction-${escHtml(t.direction)}">${escHtml((t.direction || '').toUpperCase())}</span></td>
                         <td><span class="${t.direction === 'credit' ? 'amount-positive' : 'amount-negative'}">${formatCurrency(t.amount)}</span></td>
-                        <td>${t.exchange_rate ? (t.exchange_rate.toFixed(6)) : '-'}</td>
-                        <td><code style="font-size: 0.8rem;">${t.transaction_hash || t.txid || 'N/A'}</code></td>
-                        <td><span class="status-badge status-${t.status}">${t.status.toUpperCase()}</span></td>
-                        <td>${formatDate(t.timestamp)}</td>
+                        <td>${t.exchange_rate ? (Number(t.exchange_rate).toFixed(6)) : '-'}</td>
+                        <td><code style="font-size: 0.8rem;">${escHtml(t.transaction_hash || t.txid || 'N/A')}</code></td>
+                        <td><span class="status-badge status-${escHtml(t.status)}">${escHtml((t.status || '').toUpperCase())}</span></td>
+                        <td>${t.timestamp ? formatDate(t.timestamp) : '-'}</td>
                         <td>
                             <button class="btn btn-sm btn-info" onclick="viewTransaction(${t.id})" title="View details"><i class="fas fa-eye"></i></button>
                             ${t.status === 'pending' ? `<button class="btn btn-sm btn-success" onclick="forceSettleTransaction(${t.id})" title="Force Clear"><i class="fas fa-check"></i></button>` : ''}
-                            ${t.status === 'pending' ? `<button class="btn btn-sm btn-warning" onclick="openSettlementDocModal('${t.reference_number}')" title="Upload proof"><i class="fas fa-file-upload"></i></button>` : ''}
+                            ${t.status === 'pending' ? `<button class="btn btn-sm btn-warning" onclick="openSettlementDocModal('${jsArg(t.reference_number)}')" title="Upload proof"><i class="fas fa-file-upload"></i></button>` : ''}
                             ${t.status === 'failed' ? `<button class="btn btn-sm btn-warning" onclick="retryTransaction(${t.id})"><i class="fas fa-redo"></i></button>` : ''}
                         </td>
                     </tr>
                 `).join('') || '<tr><td colspan="12" class="text-center text-muted">No transactions found</td></tr>';
                 
                 // Update types chart with real data
-                if (typesChart && response.data.length > 0) {
-                    const deposits = response.data.filter(t => t.type === 'deposit').length;
-                    const withdrawals = response.data.filter(t => t.type === 'withdrawal').length;
-                    const transfers = response.data.filter(t => t.type === 'transfer').length;
+                if (typesChart) {
+                    const deposits = response.data.filter(t => String(t.type || '').includes('deposit') || String(t.type || '').includes('fund') || t.type === 'admin_credit').length;
+                    const withdrawals = response.data.filter(t => String(t.type || '').includes('withdraw') || String(t.type || '').includes('bill') || t.type === 'admin_debit').length;
+                    const transfers = response.data.filter(t => String(t.type || '').includes('transfer') || String(t.type || '').includes('wire')).length;
                     
                     typesChart.data.datasets[0].data = [deposits, withdrawals, transfers];
                     typesChart.update();
@@ -764,20 +801,24 @@
             try {
                 const response = await fetchAPI('/api/v1/transactions/disputes?limit=20');
                 if (!response || !response.data) return;
+                disputesCache = response.data;
                 
                 const tbody = document.getElementById('disputesTable');
-                tbody.innerHTML = response.data.map(d => `
+                tbody.innerHTML = response.data.map(d => {
+                    const st = d.dispute_status || d.status || 'open';
+                    return `
                     <tr>
                         <td>${d.id}</td>
                         <td>${d.transaction_id}</td>
-                        <td>${d.user_email}</td>
-                        <td>${d.reason}</td>
-                        <td>${formatCurrency(d.amount)}</td>
-                        <td><span class="status-badge status-${d.status}">${d.status.toUpperCase()}</span></td>
-                        <td>${formatDate(d.filed_date)}</td>
+                        <td>${escHtml(d.user_email || ('User #' + (d.user_id || '')))}</td>
+                        <td>${escHtml(d.dispute_reason || d.reason || '-')}</td>
+                        <td>${formatCurrency(d.dispute_amount ?? d.amount ?? 0)}</td>
+                        <td><span class="status-badge status-${escHtml(st)}">${escHtml(st.toUpperCase())}</span></td>
+                        <td>${d.filed_date ? formatDate(d.filed_date) : '-'}</td>
                         <td><button class="btn btn-sm btn-primary" onclick="viewDispute(${d.id})">View</button></td>
                     </tr>
-                `).join('') || '<tr><td colspan="8" class="text-center text-muted">No disputes</td></tr>';
+                `;
+                }).join('') || '<tr><td colspan="8" class="text-center text-muted">No disputes</td></tr>';
             } catch (error) {
                 console.error('Error loading disputes:', error);
             }
@@ -787,20 +828,24 @@
             try {
                 const response = await fetchAPI('/api/v1/transactions/returns?limit=20');
                 if (!response || !response.data) return;
+                returnsCache = response.data;
                 
                 const tbody = document.getElementById('returnsTable');
-                tbody.innerHTML = response.data.map(r => `
+                tbody.innerHTML = response.data.map(r => {
+                    const st = r.status || 'received';
+                    return `
                     <tr>
                         <td>${r.id}</td>
-                        <td>${r.original_transaction_id}</td>
-                        <td>${formatCurrency(r.amount)}</td>
-                        <td>${r.reason}</td>
-                        <td><span class="status-badge status-${r.status}">${r.status.toUpperCase()}</span></td>
-                        <td>${formatDate(r.initiated_date)}</td>
-                        <td>${r.completion_date ? formatDate(r.completion_date) : 'Pending'}</td>
+                        <td>${r.reference_id ?? r.original_transaction_id ?? '-'}</td>
+                        <td>${formatCurrency(r.amount || 0)}</td>
+                        <td>${escHtml(r.reason || '-')}</td>
+                        <td><span class="status-badge status-${escHtml(st)}">${escHtml(st.toUpperCase())}</span></td>
+                        <td>${(r.received_date || r.initiated_date) ? formatDate(r.received_date || r.initiated_date) : '-'}</td>
+                        <td>${(r.processed_date || r.completion_date) ? formatDate(r.processed_date || r.completion_date) : 'Pending'}</td>
                         <td><button class="btn btn-sm btn-primary" onclick="viewReturn(${r.id})">View</button></td>
                     </tr>
-                `).join('') || '<tr><td colspan="8" class="text-center text-muted">No returns</td></tr>';
+                `;
+                }).join('') || '<tr><td colspan="8" class="text-center text-muted">No returns</td></tr>';
             } catch (error) {
                 console.error('Error loading returns:', error);
             }
@@ -810,6 +855,7 @@
             try {
                 const response = await fetchAPI('/api/v1/settlement/ach/returns?limit=20');
                 if (!response || !response.data) return;
+                achReturnsCache = response.data;
                 
                 const tbody = document.getElementById('achReturnsTable');
                 tbody.innerHTML = response.data.map(r => `
@@ -901,10 +947,14 @@
             try {
                 const response = await fetch('/api/v1/transactions', {
                     method: 'POST',
-                    headers: AUTH_HEADER(),
+                    credentials: 'include',
+                    headers: Object.assign({ 'Content-Type': 'application/json' }, AUTH_HEADER()),
                     body: JSON.stringify(data)
                 });
-                if (!response.ok) throw new Error('Failed');
+                if (!response.ok) {
+                    const err = await response.json().catch(() => ({}));
+                    throw new Error(err.detail || 'Failed');
+                }
                 showAlert('Transaction created successfully', 'success');
                 closeModal('createTransactionModal');
                 await loadTransactions();
@@ -924,10 +974,14 @@
             try {
                 const response = await fetch('/api/v1/transactions/disputes', {
                     method: 'POST',
-                    headers: AUTH_HEADER(),
+                    credentials: 'include',
+                    headers: Object.assign({ 'Content-Type': 'application/json' }, AUTH_HEADER()),
                     body: JSON.stringify(data)
                 });
-                if (!response.ok) throw new Error('Failed');
+                if (!response.ok) {
+                    const err = await response.json().catch(() => ({}));
+                    throw new Error(err.detail || 'Failed');
+                }
                 showAlert('Dispute filed successfully', 'success');
                 closeModal('createDisputeModal');
                 await loadDisputes();
@@ -947,10 +1001,14 @@
             try {
                 const response = await fetch('/api/v1/transactions/returns', {
                     method: 'POST',
-                    headers: AUTH_HEADER(),
+                    credentials: 'include',
+                    headers: Object.assign({ 'Content-Type': 'application/json' }, AUTH_HEADER()),
                     body: JSON.stringify(data)
                 });
-                if (!response.ok) throw new Error('Failed');
+                if (!response.ok) {
+                    const err = await response.json().catch(() => ({}));
+                    throw new Error(err.detail || 'Failed');
+                }
                 showAlert('Return created successfully', 'success');
                 closeModal('createReturnModal');
                 await loadReturns();
@@ -970,10 +1028,14 @@
             try {
                 const response = await fetch('/api/v1/settlement/ach/returns', {
                     method: 'POST',
-                    headers: AUTH_HEADER(),
+                    credentials: 'include',
+                    headers: Object.assign({ 'Content-Type': 'application/json' }, AUTH_HEADER()),
                     body: JSON.stringify(data)
                 });
-                if (!response.ok) throw new Error('Failed');
+                if (!response.ok) {
+                    const err = await response.json().catch(() => ({}));
+                    throw new Error(err.detail || 'Failed');
+                }
                 showAlert('ACH return logged successfully', 'success');
                 closeModal('createAchReturnModal');
                 await loadAchReturns();
@@ -982,15 +1044,91 @@
             }
         }
 
-        function exportTransactions() {
-            alert('Export functionality would be implemented');
+        function exportTransactions() { return exportTransactionsCSV(); }
+
+        function _showDetailModal(title, rowsHtml, footerHtml) {
+            document.getElementById('viewTxnModalTitle').textContent = title;
+            document.getElementById('viewTxnBody').innerHTML = `<table class="table table-sm table-bordered mb-0"><tbody>${rowsHtml}</tbody></table>`;
+            document.getElementById('viewTxnFooter').innerHTML = footerHtml || '<button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>';
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('viewTransactionModal')).show();
         }
 
-        function viewTransaction(id) { alert('View transaction ' + id); }
-        function retryTransaction(id) { alert('Retry transaction ' + id); }
-        function viewDispute(id) { alert('View dispute ' + id); }
-        function viewReturn(id) { alert('View return ' + id); }
-        function viewAchReturn(id) { alert('View ACH return ' + id); }
+        async function viewTransaction(id) {
+            _showDetailModal(`Transaction #${id}`, '<tr><td class="text-center py-3 text-muted">Loading transaction details...</td></tr>');
+            try {
+                const res = await fetchAPI(`/api/v1/transactions/${encodeURIComponent(id)}`);
+                const t = (res && res.data) || res;
+                if (!t || !t.id) throw new Error('Transaction details not available');
+                const rows = [
+                    ['Transaction ID', `#${escHtml(t.id)}`],
+                    ['Reference #', `<code>${escHtml(t.reference_number || '-')}</code>`],
+                    ['Customer', `${escHtml(t.user_name || '-')} (${escHtml(t.user_email || ('User #' + (t.user_id || '-')))})`],
+                    ['Account', t.account_number ? `${escHtml(t.account_number)} (${escHtml((t.account_type || '').toUpperCase())} • ${escHtml(t.account_currency || 'USD')})` : (t.account_id ? `Account #${escHtml(t.account_id)}` : '-')],
+                    ['Type / Direction', `<span class="type-badge">${escHtml(t.type)}</span> <span class="direction-badge direction-${escHtml(t.direction)} ms-1">${escHtml((t.direction || '').toUpperCase())}</span>`],
+                    ['Amount', `<strong class="${t.direction === 'credit' ? 'amount-positive' : 'amount-negative'}">${formatCurrency(t.amount || 0)}</strong>`],
+                    ['Status', `<span class="status-badge status-${escHtml(t.status)}">${escHtml((t.status || '').toUpperCase())}</span>`],
+                    ['Description', escHtml(t.description || '-')],
+                    ['Ledger Entry', t.ledger_entry_id ? `#${escHtml(t.ledger_entry_id)} (${escHtml(t.ledger_status || 'posted')})` : 'None'],
+                    ['Created At', t.created_at ? escHtml(formatDate(t.created_at)) : '-'],
+                    ['Updated At', t.updated_at ? escHtml(formatDate(t.updated_at)) : '-'],
+                ].map(([k, v]) => `<tr><th style="width:32%;background:#f8fafc;">${k}</th><td>${v}</td></tr>`).join('');
+                let footer = '<button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>';
+                if (t.status === 'pending') {
+                    footer = `<button type="button" class="btn btn-success" onclick="bootstrap.Modal.getInstance(document.getElementById('viewTransactionModal')).hide(); forceSettleTransaction(${t.id});"><i class="fas fa-check me-1"></i>Force Clear</button>`
+                        + `<button type="button" class="btn btn-warning" onclick="bootstrap.Modal.getInstance(document.getElementById('viewTransactionModal')).hide(); openSettlementDocModal('${jsArg(t.reference_number)}');"><i class="fas fa-file-upload me-1"></i>Upload Proof</button>`
+                        + footer;
+                }
+                _showDetailModal(`Transaction #${t.id} — ${t.reference_number || ''}`, rows, footer);
+            } catch (e) {
+                _showDetailModal(`Transaction #${id}`, `<tr><td class="text-danger py-3">${escHtml(e.message || 'Failed to load transaction details.')}</td></tr>`);
+            }
+        }
+
+        function retryTransaction(id) {
+            return viewTransaction(id);
+        }
+
+        function viewDispute(id) {
+            const d = disputesCache.find(x => String(x.id) === String(id));
+            if (!d) return;
+            const rows = [
+                ['Dispute ID', `#${escHtml(d.id)}`],
+                ['Transaction ID', `#${escHtml(d.transaction_id)}`],
+                ['Customer', escHtml(d.user_email || ('User #' + (d.user_id || '-')))],
+                ['Reason', escHtml(d.dispute_reason || d.reason || '-')],
+                ['Amount', formatCurrency(d.dispute_amount ?? d.amount ?? 0)],
+                ['Status', escHtml((d.dispute_status || d.status || 'open').toUpperCase())],
+                ['Filed Date', d.filed_date ? escHtml(formatDate(d.filed_date)) : '-'],
+                ['Resolved Date', d.resolved_date ? escHtml(formatDate(d.resolved_date)) : 'Pending'],
+            ].map(([k, v]) => `<tr><th style="width:32%;background:#f8fafc;">${k}</th><td>${v}</td></tr>`).join('');
+            _showDetailModal(`Dispute #${d.id}`, rows);
+        }
+
+        function viewReturn(id) {
+            const r = returnsCache.find(x => String(x.id) === String(id));
+            if (!r) return;
+            const rows = [
+                ['Return ID', `#${escHtml(r.id)}`],
+                ['Original Txn ID', `#${escHtml(r.reference_id ?? r.original_transaction_id ?? '-')}`],
+                ['Type', escHtml(r.return_type || '-')],
+                ['Return Code', `<code>${escHtml(r.return_code || '-')}</code>`],
+                ['Amount', formatCurrency(r.amount || 0)],
+                ['Reason', escHtml(r.reason || '-')],
+                ['Status', escHtml((r.status || '-').toUpperCase())],
+                ['Received Date', r.received_date ? escHtml(formatDate(r.received_date)) : '-'],
+                ['Processed Date', r.processed_date ? escHtml(formatDate(r.processed_date)) : 'Pending'],
+            ].map(([k, v]) => `<tr><th style="width:32%;background:#f8fafc;">${k}</th><td>${v}</td></tr>`).join('');
+            _showDetailModal(`Return #${r.id}`, rows);
+        }
+
+        function viewAchReturn(id) {
+            const r = achReturnsCache.find(x => String(x.id) === String(id));
+            if (!r) return;
+            const rows = Object.entries(r)
+                .map(([k, v]) => `<tr><th style="width:32%;background:#f8fafc;">${escHtml(k)}</th><td>${escHtml(v)}</td></tr>`)
+                .join('');
+            _showDetailModal(`ACH Return #${id}`, rows);
+        }
         
         function openModal(id) { new bootstrap.Modal(document.getElementById(id)).show(); }
         function closeModal(id) { bootstrap.Modal.getInstance(document.getElementById(id))?.hide(); }
@@ -1094,8 +1232,7 @@
                 user_id: parseInt(document.getElementById('adjustToUserId').value),
                 amount: parseFloat(document.getElementById('adjustAmount').value),
                 reason_code: document.getElementById('adjustReasonCode').value,
-                description: document.getElementById('adjustDescription').value,
-                created_by: 1
+                description: document.getElementById('adjustDescription').value
             };
             try {
                 const response = await fetchAPI('/api/admin/intervention/balance/adjust', { method: 'POST', body: JSON.stringify(data) });
@@ -1121,7 +1258,11 @@
             formData.append('notes', document.getElementById('settlementDocNotes').value);
             
             try {
-                await fetch('/api/v1/settlement/submit-evidence', { method: 'POST', body: formData });
+                const upRes = await fetch('/api/v1/settlement/submit-evidence', { method: 'POST', credentials: 'include', body: formData });
+                if (!upRes.ok) {
+                    const err = await upRes.json().catch(() => ({}));
+                    throw new Error(err.detail || `Upload failed (HTTP ${upRes.status})`);
+                }
                 alert('Settlement documentation uploaded');
                 bootstrap.Modal.getInstance(document.getElementById('settlementDocModal')).hide();
                 loadTransactions();
@@ -1150,7 +1291,8 @@
                 if (typeFilter) url += '&type=' + typeFilter;
                 if (directionFilter) url += '&direction=' + directionFilter;
                 
-                const response = await fetch(url);
+                const response = await fetch(url, { credentials: 'include' });
+                if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`);
                 const blob = await response.blob();
                 const link = document.createElement('a');
                 link.href = URL.createObjectURL(blob);

@@ -33,7 +33,8 @@ from models import (
     Transaction as DBTransaction,
     Account as DBAccount,
     Ledger as DBLedger,
-    Notification as DBNotification
+    Notification as DBNotification,
+    AuditLog as DBAuditLog,
 )
 from rate_limiter import rate_limiter, extract_device_id
 from ws_manager import manager as ws_manager
@@ -247,9 +248,19 @@ async def _execute_ledger_and_account_movement(
     direction: str,  # "credit" or "debit"
     tx_type: str,
     description: str,
-    transaction_ref: str
+    transaction_ref: str,
+    acting_admin_id: Optional[int] = None,
 ) -> float:
-    """Atomically updates DBAccount, DBTransaction, DBLedger, and DBNotification."""
+    """Atomically locks and updates DBAccount, DBTransaction, DBLedger, and DBNotification."""
+    locked_acc = (
+        await db_session.execute(
+            select(DBAccount).where(DBAccount.id == account.id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if locked_acc is None:
+        raise HTTPException(status_code=404, detail="Target account not found")
+    account = locked_acc
+
     current_bal = float(account.balance or 0)
     if direction == "debit":
         if current_bal < amount:
@@ -265,6 +276,7 @@ async def _execute_ledger_and_account_movement(
         user_id=user.id,
         account_id=account.id,
         transaction_type=tx_type,
+        direction=direction,
         amount=float(amount),
         description=description,
         reference_number=transaction_ref,
@@ -273,13 +285,14 @@ async def _execute_ledger_and_account_movement(
     db_session.add(transaction)
     await db_session.flush()
 
+    counterparty_id = acting_admin_id if acting_admin_id is not None else 1
     ledger_entry = DBLedger(
         user_id=user.id,
         entry_type=direction,
         amount=Decimal(str(round(amount, 2))),
         transaction_id=transaction.id,
-        source_user_id=1 if direction == "credit" else user.id,
-        destination_user_id=user.id if direction == "credit" else 1,
+        source_user_id=counterparty_id if direction == "credit" else user.id,
+        destination_user_id=user.id if direction == "credit" else counterparty_id,
         description=description,
         reference_number=transaction_ref,
         status="posted"
@@ -413,7 +426,8 @@ async def fund_transfer(
             direction="credit",
             tx_type="admin_fund",
             description=f"Admin fund ({payload.fund_source}): {payload.notes}",
-            transaction_ref=transaction_ref
+            transaction_ref=transaction_ref,
+            acting_admin_id=current_user.id,
         )
 
         response_data = {
@@ -548,7 +562,8 @@ async def adjust_balance(
             direction=payload.operation_type,
             tx_type=f"admin_{payload.operation_type}",
             description=f"Admin {payload.operation_type}: {payload.reason}",
-            transaction_ref=transaction_ref
+            transaction_ref=transaction_ref,
+            acting_admin_id=current_user.id,
         )
 
         response_data = {
@@ -621,12 +636,29 @@ async def approve_operation(
 ):
     """Approve and execute a SQL-persisted Four-Eyes fund operation."""
     from models import ApprovalRequest as DBApprovalRequest
-    res = await db_session.execute(select(DBApprovalRequest).where(DBApprovalRequest.id == approval_id))
+    res = await db_session.execute(
+        select(DBApprovalRequest).where(DBApprovalRequest.id == approval_id).with_for_update()
+    )
     row = res.scalar_one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="Pending approval not found")
     if row.status != "PENDING":
         return {"status": row.status.lower(), "approval_id": approval_id}
+
+    solo_self_approval = False
+    if row.requested_by == current_user.id:
+        admin_count = int(
+            await db_session.scalar(
+                select(func.count(DBUser.id)).where(DBUser.is_admin == True)  # noqa: E712
+            )
+            or 0
+        )
+        if admin_count > 1:
+            raise HTTPException(
+                status_code=403,
+                detail="Four-eyes policy: a second administrator must approve this request.",
+            )
+        solo_self_approval = True
 
     item = json.loads(row.data or "{}")
     user_res = await db_session.execute(select(DBUser).where(DBUser.id == item["user_id"]))
@@ -642,6 +674,17 @@ async def approve_operation(
     row.approved_at = datetime.utcnow()
     db_session.add(row)
 
+    approval_tag = "SOLO_ADMIN_SELF_APPROVAL" if solo_self_approval else f"Approved by {current_user.email}"
+    db_session.add(
+        DBAuditLog(
+            admin_id=current_user.id,
+            user_id=user.id,
+            account_id=account.id,
+            action_type="FUND_APPROVAL_SOLO_SELF" if solo_self_approval else "FUND_APPROVAL_GRANTED",
+            details=f"Approval {approval_id} ({item.get('transaction_ref')}) {approval_tag} for ${float(item['amount']):,.2f}",
+        )
+    )
+
     new_balance = await _execute_ledger_and_account_movement(
         db_session=db_session,
         user=user,
@@ -649,8 +692,9 @@ async def approve_operation(
         amount=float(item["amount"]),
         direction=item["direction"],
         tx_type=item["tx_type"],
-        description=f"{item['reason']} [Approved by {current_user.email}]",
-        transaction_ref=item["transaction_ref"]
+        description=f"{item['reason']} [{approval_tag}]",
+        transaction_ref=item["transaction_ref"],
+        acting_admin_id=current_user.id,
     )
 
     try:
@@ -752,11 +796,11 @@ async def log_audit_event(
     db_session: SessionDep,
     current_user: PydanticUser = Depends(get_current_admin_user)
 ):
-    """Log audit event (immutable)"""
+    """Log audit event (persisted to SQL AuditLog + structured log)."""
     import logging
     log = logging.getLogger("audit")
     ts = payload.timestamp.isoformat() if payload.timestamp else datetime.utcnow().isoformat()
-    log.info(json.dumps({
+    entry_json = json.dumps({
         "action": payload.action,
         "category": payload.category,
         "admin_email": current_user.email,
@@ -764,7 +808,20 @@ async def log_audit_event(
         "admin_ip": payload.admin_ip,
         "timestamp": ts,
         "details": payload.details
-    }))
+    })
+    log.info(entry_json)
+    try:
+        db_session.add(
+            DBAuditLog(
+                admin_id=current_user.id,
+                user_id=current_user.id,
+                action_type=str(payload.action or "FUND_AUDIT_EVENT")[:100],
+                details=entry_json[:2000],
+            )
+        )
+        await db_session.commit()
+    except Exception:
+        await db_session.rollback()
 
     return {"status": "logged", "timestamp": datetime.utcnow().isoformat()}
 

@@ -1517,6 +1517,13 @@ def get_allowed_origins() -> list:
 
 
 
+from fastapi.middleware.gzip import GZipMiddleware
+
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=500,
+)
+
 app.add_middleware(
 
     CORSMiddleware,
@@ -1563,6 +1570,11 @@ async def security_headers_middleware(request: Request, call_next):
     )
     if (settings.ENVIRONMENT or "development").lower() == "production":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
+    # Cache immutable static assets so browsers don't re-fetch them on every navigation
+    _path = request.url.path or ""
+    if request.method == "GET" and response.status_code == 200 and _path.startswith(("/static/", "/admin_static/", "/css/", "/js/", "/img/", "/lib/")):
+        response.headers.setdefault("Cache-Control", "public, max-age=86400")
     return response
 
 
@@ -1855,21 +1867,17 @@ async def user_jail_middleware(request: Request, call_next):
 
     try:
 
-        if not is_exempt:
+        if not is_exempt and not request.url.path.startswith("/user"):
 
             user = await get_current_user_from_cookie(request)
 
             if user:
 
-                # Only redirect if trying to access non-/user path
+                # Redirect authenticated users on public landing pages to their dashboard
 
-                if not request.url.path.startswith("/user"):
+                dashboard_url = "/user/admin/dashboard" if (user.email == settings.ADMIN_EMAIL or user.is_admin) else "/user/dashboard"
 
-                    # Redirect to appropriate dashboard
-
-                    dashboard_url = "/user/admin/dashboard" if (user.email == settings.ADMIN_EMAIL or user.is_admin) else "/user/dashboard"
-
-                    return RedirectResponse(url=dashboard_url)
+                return RedirectResponse(url=dashboard_url)
 
     except Exception as e:
 

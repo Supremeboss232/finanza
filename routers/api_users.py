@@ -422,7 +422,7 @@ async def get_user_investment_detail(
 
 # ============= ENHANCED OPERATIONS FOR DEPOSITS, LOANS, CARDS, INVESTMENTS & TRANSFERS =============
 
-from fastapi import Request, UploadFile, File, Body
+from fastapi import Request, UploadFile, File, Form, Body
 from typing import Optional
 from decimal import Decimal
 import uuid

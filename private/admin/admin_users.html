@@ -1098,10 +1098,11 @@
                 if (!list.length) {
                     holdDropdown.innerHTML = '<div class="search-result-item text-muted">No matching users</div>';
                 } else {
+                    const _esc = (v) => { const d = document.createElement('div'); d.textContent = v == null ? '' : String(v); return d.innerHTML; };
+                    const _js = (v) => _esc(String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
                     holdDropdown.innerHTML = list.map(u => {
-                        const safeEmail = (u.email || '').replace(/'/g, "\'");
-                        return `<div class="search-result-item" onclick="selectHoldUser(${u.id}, '${safeEmail}')">
-                            <strong>#${u.id} — ${u.email}</strong> <small class="text-muted">(${u.full_name || '-'})</small>
+                        return `<div class="search-result-item" onclick="selectHoldUser(${Number(u.id)}, '${_js(u.email || '')}')">
+                            <strong>#${Number(u.id)} — ${_esc(u.email || '')}</strong> <small class="text-muted">(${_esc(u.full_name || '-')})</small>
                         </div>`;
                     }).join('');
                 }
@@ -1128,6 +1129,16 @@
         }
 
         async function loadAllData() {
+            document.querySelectorAll('.modal').forEach(m => {
+                if (!m.dataset.blurBound) {
+                    m.dataset.blurBound = '1';
+                    m.addEventListener('hide.bs.modal', () => {
+                        if (document.activeElement && m.contains(document.activeElement)) {
+                            document.activeElement.blur();
+                        }
+                    });
+                }
+            });
             try {
                 await Promise.all([
                     loadMetrics(),
@@ -1304,23 +1315,27 @@
                     tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No sessions to display</td></tr>';
                     return;
                 }
+                const _esc = (v) => { const dEl = document.createElement('div'); dEl.textContent = v == null ? '' : String(v); return dEl.innerHTML; };
+                const _js = (v) => _esc(String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
                 tbody.innerHTML = d.data.map(dev => {
-                    const recordId = dev.id || dev.device_record_id || 1;
-                    const safeIp = (dev.ip_address || '127.0.0.1').replace(/'/g, "\'");
+                    const recordId = dev.id || dev.device_record_id || null;
+                    const ipDisp = dev.ip_address || '-';
                     const isRevoked = dev.status === 'revoked' || (dev.browser_info && dev.browser_info.includes('Revoked'));
                     return `
                     <tr>
-                        <td>${dev.email || dev.user_email || '-'}</td>
-                        <td>${dev.device_type || 'Web'}</td>
-                        <td><code>${dev.ip_address || '127.0.0.1'}</code></td>
-                        <td>${dev.browser || dev.browser_info || 'Browser'}</td>
-                        <td>${dev.last_active ? new Date(dev.last_active).toLocaleDateString() : '-'}</td>
+                        <td>${_esc(dev.email || dev.user_email || '-')}</td>
+                        <td>${_esc(dev.device_type || 'Web')}</td>
+                        <td><code>${_esc(ipDisp)}</code></td>
+                        <td>${_esc(dev.browser || dev.browser_info || 'Browser')}</td>
+                        <td>${dev.last_active ? _esc(new Date(dev.last_active).toLocaleDateString()) : '-'}</td>
                         <td>
                             ${isRevoked
                                 ? '<span class="badge bg-secondary">Revoked</span>'
-                                : `<button class="btn btn-xs btn-danger" onclick="openRevokeModal(${recordId}, '${safeIp}')" title="Revoke Session">
-                                       <i class="fas fa-power-off"></i> Revoke
-                                   </button>`
+                                : (recordId
+                                    ? `<button class="btn btn-xs btn-danger" onclick="openRevokeModal(${Number(recordId)}, '${_js(ipDisp)}')" title="Revoke all active sessions for this user">
+                                           <i class="fas fa-power-off"></i> Revoke
+                                       </button>`
+                                    : '<span class="text-muted small">N/A</span>')
                             }
                         </td>
                     </tr>
@@ -1647,7 +1662,14 @@
                     body: data
                 });
                 
-                if (r.ok) {
+                if (r.status === 202) {
+                    const queued = await r.json().catch(() => ({}));
+                    api.showToast(queued.message || 'Adjustment queued for dual-control approval (balance unchanged).', 'warning');
+                    await auditLogger.logAction('BALANCE_ADJUSTMENT_APPROVAL_REQUESTED', userId,
+                        `Queued Amount: $${amount}, Reason: ${data.reason_code}`);
+                    bootstrap.Modal.getInstance(document.getElementById('balanceAdjustmentModal')).hide();
+                    loadAllData();
+                } else if (r.ok) {
                     api.showToast('Balance adjusted successfully', 'success');
                     await auditLogger.logAction('BALANCE_ADJUSTMENT', userId, 
                         `Amount: $${amount}, Reason: ${data.reason_code}`);
@@ -1825,7 +1847,7 @@
             const data = {
                 device_id: parseInt(window.currentDeviceId),
                 reason: document.getElementById('revocationReason').value,
-                revoked_by: api.adminInfo.user_id
+                revoked_by: api.adminInfo?.user_id || null
             };
 
             try {
@@ -1835,7 +1857,7 @@
                 });
 
                 if (r.ok) {
-                    api.showToast('Session revoked successfully', 'success');
+                    api.showToast('Device flagged revoked & all active sessions for this user invalidated.', 'success');
                     await auditLogger.logAction('SESSION_REVOKE', null, `Device ${window.currentDeviceId} revoked`);
                     bootstrap.Modal.getInstance(document.getElementById('revokeSessionModal')).hide();
                     loadDevices();

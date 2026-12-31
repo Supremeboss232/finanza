@@ -757,7 +757,7 @@ async def get_device_fingerprints(
                 "email": user.email if user else f"User #{dev.user_id}",
                 "device_id": dev.device_id or f"DEV-{dev.id:04d}",
                 "device_type": dev_type,
-                "ip_address": dev.ip_address or "127.0.0.1",
+                "ip_address": dev.ip_address or "",
                 "browser_info": "Revoked Session" if is_revoked else browser,
                 "status": "revoked" if is_revoked else "active",
                 "first_seen": dev.created_at.isoformat() if dev.created_at else None,

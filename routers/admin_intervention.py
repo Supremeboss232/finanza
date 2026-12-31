@@ -54,48 +54,48 @@ class ManualBalanceAdjustmentRequest(BaseModel):
     description: str
     account_id: Optional[int] = None
     account_type: Optional[str] = None
-    created_by: Optional[int] = 1  # Admin user ID
+    created_by: Optional[int] = None  # Admin user ID (derived from JWT)
     approval_request_id: Optional[str] = None
 
 class ReleaseHoldRequest(BaseModel):
     hold_id: int
     approval_notes: str
-    approved_by: Optional[int] = 1
+    approved_by: Optional[int] = None
 
 class ExtendHoldRequest(BaseModel):
     hold_id: int
     additional_days: int
     reason: str
-    extended_by: Optional[int] = 1
+    extended_by: Optional[int] = None
 
 class RevokeSessionRequest(BaseModel):
     device_id: int
     reason: str
-    revoked_by: Optional[int] = 1
+    revoked_by: Optional[int] = None
 
 class BulkEmailRequest(BaseModel):
     kyc_status_filter: str = "all"  # "pending", "rejected", "all"
     email_template: str = "general"  # "kyc_reminder", "kyc_urgent", "kyc_rejected"
     subject: str
-    sent_by: Optional[int] = 1
+    sent_by: Optional[int] = None
 
 class GlobalSearchRequest(BaseModel):
     query: str
     search_type: str  # account_number, phone, transaction_id, email, name
 
 class ApproveKYCRequest(BaseModel):
-    approved_by: Optional[int] = 1  # Admin user ID
+    approved_by: Optional[int] = None  # Admin user ID
 
 class RejectKYCRequest(BaseModel):
     rejection_reason: str
-    rejected_by: Optional[int] = 1  # Admin user ID
+    rejected_by: Optional[int] = None  # Admin user ID
 
 class CreateHoldRequest(BaseModel):
     user_id: int
     hold_type: str  # AML_REVIEW, COMPLIANCE_HOLD, FRAUD_REVIEW, etc.
     reason: str
     duration_days: int
-    created_by: Optional[int] = 1  # Admin user ID
+    created_by: Optional[int] = None  # Admin user ID
 
 class AuditLogRequest(BaseModel):
     action: str  # KYC_APPROVAL, KYC_REJECTION, BALANCE_ADJUSTMENT, etc.
@@ -142,6 +142,8 @@ async def manual_balance_adjustment(
                     requested_by=admin_actor,
                     data={
                         "user_id": request.user_id,
+                        "account_id": request.account_id,
+                        "account_type": request.account_type,
                         "amount": request.amount,
                         "reason_code": request.reason_code,
                         "description": request.description,
@@ -474,8 +476,9 @@ async def revoke_session(
 
         return {
             "success": True,
-            "message": "Session revoked successfully",
+            "message": "Device marked revoked and all active sessions for this user have been invalidated.",
             "device_id": request.device_id,
+            "all_user_sessions_revoked": True,
             "ip_address": device.ip_address,
             "user_agent": device.user_agent,
             "revoked_at": datetime.utcnow().isoformat(),

@@ -742,13 +742,53 @@ async def get_device_fingerprints(
         real_devices = df_res.scalars().all()
 
         seen_user_ids = set()
+        import re as _re
         for dev in real_devices:
             user = await db_session.get(DBUser, dev.user_id)
             seen_user_ids.add(dev.user_id)
-            ua = dev.user_agent or ""
-            is_revoked = "[REVOKED]" in ua
-            browser = "Chrome Mobile" if ("Android" in ua or "Mobile" in ua) else ("Chrome" if "Chrome" in ua else ("Safari" if "Safari" in ua else ("Firefox" if "Firefox" in ua else "Web Browser")))
-            dev_type = "Android / Mobile" if ("Android" in ua or "Mobile" in ua) else "Desktop / Web"
+            raw_stored = dev.user_agent or ""
+            is_revoked = "[REVOKED]" in raw_stored
+            is_logged_out = "[LOGGED_OUT]" in raw_stored
+            loc_match = _re.search(r"\[LOC:([^\]]+)\]", raw_stored)
+            location = loc_match.group(1).strip() if loc_match else "Unknown"
+            ua = _re.sub(r"\[(REVOKED|LOGGED_OUT|LOC:[^\]]*)\]\s*", "", raw_stored).strip()
+
+            # Parse Device Type & Device Name / OS
+            ua_low = ua.lower()
+            if "iphone" in ua_low:
+                dev_type, dev_name = "Mobile", "iPhone (iOS)"
+            elif "ipad" in ua_low:
+                dev_type, dev_name = "Tablet", "iPad (iPadOS)"
+            elif "android" in ua_low and "mobile" in ua_low:
+                dev_type, dev_name = "Mobile", "Android Phone"
+            elif "android" in ua_low:
+                dev_type, dev_name = "Tablet", "Android Tablet"
+            elif "macintosh" in ua_low or "mac os x" in ua_low:
+                dev_type, dev_name = "Desktop", "Mac (macOS)"
+            elif "windows" in ua_low:
+                dev_type, dev_name = "Desktop", "Windows PC"
+            elif "cros" in ua_low:
+                dev_type, dev_name = "Desktop", "Chromebook"
+            elif "linux" in ua_low:
+                dev_type, dev_name = "Desktop", "Linux PC"
+            else:
+                dev_type, dev_name = "Web", "Unknown Device"
+
+            # Parse Browser (check specific tokens before generic Chrome/Safari)
+            if "edg/" in ua_low or "edge/" in ua_low:
+                browser = "Microsoft Edge"
+            elif "opr/" in ua_low or "opera" in ua_low:
+                browser = "Opera"
+            elif "firefox" in ua_low:
+                browser = "Firefox"
+            elif "chrome" in ua_low or "crios" in ua_low:
+                browser = "Chrome Mobile" if dev_type == "Mobile" else "Chrome"
+            elif "safari" in ua_low:
+                browser = "Safari Mobile" if dev_type == "Mobile" else "Safari"
+            else:
+                browser = "Web Browser"
+
+            session_status = "revoked" if is_revoked else ("logged_out" if is_logged_out else "active")
             devices_list.append({
                 "id": dev.id,
                 "device_record_id": dev.id,
@@ -757,9 +797,13 @@ async def get_device_fingerprints(
                 "email": user.email if user else f"User #{dev.user_id}",
                 "device_id": dev.device_id or f"DEV-{dev.id:04d}",
                 "device_type": dev_type,
+                "device_name": dev_name,
+                "location": location,
                 "ip_address": dev.ip_address or "",
-                "browser_info": "Revoked Session" if is_revoked else browser,
-                "status": "revoked" if is_revoked else "active",
+                "browser_info": browser,
+                "raw_user_agent": ua[:160],
+                "status": session_status,
+                "is_active": session_status == "active",
                 "first_seen": dev.created_at.isoformat() if dev.created_at else None,
                 "last_active": dev.last_used.isoformat() if dev.last_used else None
             })

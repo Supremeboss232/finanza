@@ -206,15 +206,16 @@
                     <thead class="table-light">
                         <tr>
                             <th>User</th>
-                            <th>Device Type</th>
-                            <th>IP Address</th>
+                            <th>Device (Type &amp; Name)</th>
+                            <th>Location &amp; IP</th>
                             <th>Browser</th>
+                            <th>Status</th>
                             <th>Last Active</th>
                             <th>Actions</th>
                         </tr>
                     </thead>
                     <tbody id="devicesTable">
-                        <tr><td colspan="6" class="text-center text-muted">Loading devices...</td></tr>
+                        <tr><td colspan="7" class="text-center text-muted">Loading devices...</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -1312,7 +1313,7 @@
                 const d = await r.json();
                 const tbody = document.getElementById('devicesTable');
                 if (!d.data || !d.data.length) {
-                    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No sessions to display</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No sessions to display</td></tr>';
                     return;
                 }
                 const _esc = (v) => { const dEl = document.createElement('div'); dEl.textContent = v == null ? '' : String(v); return dEl.innerHTML; };
@@ -1320,22 +1321,38 @@
                 tbody.innerHTML = d.data.map(dev => {
                     const recordId = dev.id || dev.device_record_id || null;
                     const ipDisp = dev.ip_address || '-';
-                    const isRevoked = dev.status === 'revoked' || (dev.browser_info && dev.browser_info.includes('Revoked'));
+                    const locDisp = dev.location || 'Unknown';
+                    const st = (dev.status || 'active').toLowerCase();
+                    const devIcon = dev.device_type === 'Mobile' ? 'fa-mobile-screen-button' : (dev.device_type === 'Tablet' ? 'fa-tablet-screen-button' : 'fa-laptop');
+                    const statusBadge = st === 'revoked'
+                        ? '<span class="badge bg-danger">Revoked</span>'
+                        : (st === 'logged_out'
+                            ? '<span class="badge bg-secondary">Logged Out</span>'
+                            : '<span class="badge bg-success">Active</span>');
                     return `
                     <tr>
                         <td>${_esc(dev.email || dev.user_email || '-')}</td>
-                        <td>${_esc(dev.device_type || 'Web')}</td>
-                        <td><code>${_esc(ipDisp)}</code></td>
-                        <td>${_esc(dev.browser || dev.browser_info || 'Browser')}</td>
-                        <td>${dev.last_active ? _esc(new Date(dev.last_active).toLocaleDateString()) : '-'}</td>
                         <td>
-                            ${isRevoked
-                                ? '<span class="badge bg-secondary">Revoked</span>'
-                                : (recordId
-                                    ? `<button class="btn btn-xs btn-danger" onclick="openRevokeModal(${Number(recordId)}, '${_js(ipDisp)}')" title="Revoke all active sessions for this user">
-                                           <i class="fas fa-power-off"></i> Revoke
-                                       </button>`
-                                    : '<span class="text-muted small">N/A</span>')
+                            <div class="fw-semibold"><i class="fas ${devIcon} me-1 text-primary"></i>${_esc(dev.device_name || dev.device_type || 'Web Device')}</div>
+                            <small class="text-muted">${_esc(dev.device_type || 'Web')} &bull; <code>${_esc(dev.device_id || '')}</code></small>
+                        </td>
+                        <td>
+                            <div><i class="fas fa-location-dot me-1 text-danger"></i>${_esc(locDisp)}</div>
+                            <small><code>${_esc(ipDisp)}</code></small>
+                        </td>
+                        <td title="${_esc(dev.raw_user_agent || '')}">${_esc(dev.browser || dev.browser_info || 'Browser')}</td>
+                        <td>${statusBadge}</td>
+                        <td><small>${dev.last_active ? _esc(new Date(dev.last_active).toLocaleString()) : '-'}</small></td>
+                        <td>
+                            ${st === 'revoked'
+                                ? '<span class="text-muted small">Revoked</span>'
+                                : (st === 'logged_out'
+                                    ? '<span class="text-muted small">Signed Out</span>'
+                                    : (recordId
+                                        ? `<button class="btn btn-xs btn-danger" onclick="openRevokeModal(${Number(recordId)}, '${_js(ipDisp)}')" title="Revoke all active sessions for this user">
+                                               <i class="fas fa-power-off"></i> Revoke
+                                           </button>`
+                                        : '<span class="text-muted small">N/A</span>'))
                             }
                         </td>
                     </tr>

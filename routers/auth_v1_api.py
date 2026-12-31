@@ -287,29 +287,71 @@ async def login_v1(
         mfa_enabled = bool(getattr(user, "mfa_enabled", False))
         has_totp = bool(getattr(user, "mfa_secret", None))
 
-        # Record device session fingerprint for Admin Session Management visibility
+        # Record exact client IP, location, device name/type & session fingerprint for Admin visibility
         try:
+            import httpx as _httpx
+            import ipaddress as _ipaddr
+            import re as _re
             from models import DeviceFingerprint
-            client_ip = request.client.host if request.client else "unknown"
-            ua = (request.headers.get("user-agent") or "Unknown Browser")[:250]
-            fp_hash = f"web-{user_id}-{abs(hash((client_ip, ua))) % 10000000}"
+
+            def _get_real_client_ip(req: Request) -> str:
+                fly_ip = (req.headers.get("fly-client-ip") or "").strip()
+                if fly_ip:
+                    return fly_ip
+                xff = (req.headers.get("x-forwarded-for") or "").strip()
+                if xff:
+                    return xff.split(",")[0].strip()
+                return (req.client.host if req.client else "") or "unknown"
+
+            async def _lookup_ip_location(ip_str: str, req: Request) -> str:
+                if not ip_str or ip_str == "unknown":
+                    return "Unknown"
+                try:
+                    ip_obj = _ipaddr.ip_address(ip_str)
+                    if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_reserved:
+                        return "Local / Private Network"
+                except ValueError:
+                    return "Unknown"
+                try:
+                    async with _httpx.AsyncClient(timeout=1.5) as client:
+                        resp = await client.get(f"http://ip-api.com/json/{ip_str}?fields=status,city,regionName,country")
+                        if resp.status_code == 200:
+                            geo = resp.json()
+                            if geo.get("status") == "success":
+                                parts = [geo.get("city"), geo.get("regionName"), geo.get("country")]
+                                loc_str = ", ".join(p for p in parts if p)
+                                if loc_str:
+                                    return loc_str[:80]
+                except Exception:
+                    pass
+                fly_reg = (req.headers.get("fly-region") or "").strip().upper()
+                return f"Region {fly_reg}" if fly_reg else "Unknown"
+
+            client_ip = _get_real_client_ip(request)
+            raw_ua = _re.sub(r"\[(REVOKED|LOGGED_OUT|LOC:[^\]]*)\]\s*", "", (request.headers.get("user-agent") or "Unknown Browser")).strip()
+            location_label = await _lookup_ip_location(client_ip, request)
+            stored_ua = f"[LOC:{location_label}] {raw_ua}"[:250]
+            fp_digest = _hashlib.sha256(f"{user_id}|{client_ip}|{raw_ua[:120]}".encode("utf-8")).hexdigest()[:12]
+            fp_id = f"dev-{user_id}-{fp_digest}"
+
             existing_fp_res = await db_session.execute(
                 select(DeviceFingerprint).where(
                     DeviceFingerprint.user_id == user_id,
-                    DeviceFingerprint.ip_address == client_ip,
+                    DeviceFingerprint.device_id == fp_id,
                 ).limit(1)
             )
             existing_fp = existing_fp_res.scalars().first()
             if existing_fp:
                 existing_fp.last_used = datetime.utcnow()
-                existing_fp.user_agent = ua
+                existing_fp.ip_address = client_ip
+                existing_fp.user_agent = stored_ua
                 db_session.add(existing_fp)
             else:
                 db_session.add(DeviceFingerprint(
                     user_id=user_id,
-                    device_id=fp_hash,
+                    device_id=fp_id,
                     ip_address=client_ip,
-                    user_agent=ua,
+                    user_agent=stored_ua,
                     last_used=datetime.utcnow(),
                 ))
             await db_session.commit()
@@ -1355,8 +1397,56 @@ async def check_email_availability(email: str, db_session: SessionDep):
 
 @auth_v1_router.post("/logout")
 @auth_v1_router.get("/logout")
-async def logout_v1():
-    """Clear authentication cookie and end user session."""
+async def logout_v1(request: Request, db_session: SessionDep):
+    """Clear authentication cookie and mark the current device session as logged out."""
+    try:
+        import re as _re
+        from models import DeviceFingerprint
+        from auth_utils import decode_access_token_full
+        raw_tok = request.cookies.get("access_token") or request.cookies.get("token") or ""
+        if not raw_tok:
+            auth_hdr = request.headers.get("authorization") or ""
+            if auth_hdr.lower().startswith("bearer "):
+                raw_tok = auth_hdr[7:].strip()
+        payload = decode_access_token_full(raw_tok) if raw_tok else None
+        email = payload.get("sub") if payload else None
+        if email:
+            u_res = await db_session.execute(select(User).where(User.email == email).limit(1))
+            u = u_res.scalars().first()
+            if u:
+                fly_ip = (request.headers.get("fly-client-ip") or "").strip()
+                xff = (request.headers.get("x-forwarded-for") or "").strip()
+                client_ip = fly_ip or (xff.split(",")[0].strip() if xff else "") or (request.client.host if request.client else "")
+                raw_ua = _re.sub(r"\[(REVOKED|LOGGED_OUT|LOC:[^\]]*)\]\s*", "", (request.headers.get("user-agent") or "")).strip()
+                fp_digest = _hashlib.sha256(f"{u.id}|{client_ip}|{raw_ua[:120]}".encode("utf-8")).hexdigest()[:12]
+                fp_id = f"dev-{u.id}-{fp_digest}"
+                fp = (await db_session.execute(
+                    select(DeviceFingerprint).where(
+                        DeviceFingerprint.user_id == u.id,
+                        DeviceFingerprint.device_id == fp_id,
+                    ).limit(1)
+                )).scalars().first()
+                if not fp:
+                    fp = (await db_session.execute(
+                        select(DeviceFingerprint)
+                        .where(DeviceFingerprint.user_id == u.id)
+                        .order_by(DeviceFingerprint.last_used.desc())
+                        .limit(1)
+                    )).scalars().first()
+                if fp:
+                    cur_ua = fp.user_agent or ""
+                    if "[REVOKED]" not in cur_ua and "[LOGGED_OUT]" not in cur_ua:
+                        fp.user_agent = f"[LOGGED_OUT] {cur_ua}".strip()[:250]
+                    fp.last_used = datetime.utcnow()
+                    db_session.add(fp)
+                    await db_session.commit()
+    except Exception as lo_err:
+        log.debug(f"[LOGOUT] DeviceFingerprint logout mark skipped: {lo_err}")
+        try:
+            await db_session.rollback()
+        except Exception:
+            pass
+
     response = JSONResponse(content={"success": True, "message": "Logged out successfully"})
     response.delete_cookie(key="access_token", path="/")
     response.delete_cookie(key="token", path="/")

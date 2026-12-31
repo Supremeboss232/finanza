@@ -1056,6 +1056,7 @@
             try {
                 const response = await fetch(`/api/v1/compliance/sanctions/screen`, {
                     method: 'POST',
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('POST'),
                     body: JSON.stringify({
                         name: name,
@@ -1086,7 +1087,8 @@
                     if (data.matches && data.matches.length > 0) {
                         let html = '<div class="alert alert-danger"><strong>⚠️ SANCTIONS MATCH FOUND</strong><br>';
                         data.matches.forEach(match => {
-                            const confPct = match.score !== undefined ? Number(match.score).toFixed(0) : ((match.confidence || 0.9) * 100).toFixed(0);
+                            const rawScore = match.score !== undefined ? Number(match.score) : Number(match.confidence || 0.9);
+                            const confPct = (rawScore <= 1 ? rawScore * 100 : rawScore).toFixed(0);
                             html += `
                                 <div class="mt-2 pt-2 border-top">
                                     <strong>${securityManager.escapeHtml(match.name || name)}</strong> (${securityManager.escapeHtml(match.list || database.toUpperCase())})
@@ -1095,15 +1097,21 @@
                                 </div>
                             `;
                         });
+                        if (data.screening_source === 'internal_demo_watchlist') {
+                            html += '<div class="mt-2 small text-muted"><i class="fas fa-info-circle me-1"></i>Screened against internal demo watchlist (not a live OFAC feed).</div>';
+                        }
                         html += '</div>';
                         resultDiv.innerHTML = html;
                         showToast(`⚠️ ALERT: ${data.matches.length} sanctions match(es) found`, 'error');
                         securityManager.auditLog('sanctions_match_found', 'compliance', { name, matches: data.matches.length });
                     } else {
+                        const demoNote = data.screening_source === 'internal_demo_watchlist'
+                            ? '<br><small class="text-muted">Note: internal demo watchlist only (not connected to live OFAC API).</small>'
+                            : '';
                         resultDiv.innerHTML = `
                             <div class="alert alert-success">
                                 <i class="fas fa-check-circle"></i> <strong>No sanctions matches found</strong>
-                                <br><small>${name} passed screening for ${database.toUpperCase()} database</small>
+                                <br><small>${securityManager.escapeHtml(name)} passed screening for ${securityManager.escapeHtml(database.toUpperCase())} database</small>${demoNote}
                             </div>
                         `;
                         showToast('Sanctions screening passed - no matches found', 'success');
@@ -1133,6 +1141,7 @@
             
             // Load user details
             fetch(`/api/v1/compliance/user/${userId}`, {
+                credentials: 'include',
                 headers: securityManager.getSecureHeaders('GET')
             }).then(r => r.json()).then(user => {
                 document.getElementById('txnId').textContent = user.id;
@@ -1152,13 +1161,14 @@
 
             try {
                 const response = await fetch(`/api/v1/compliance/transaction/${txnId}`, {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('GET')
                 });
 
                 if (response.ok) {
                     const txn = await response.json();
                     
-                    document.getElementById('txnId').textContent = txn.id.substring(0, 12) + '...';
+                    document.getElementById('txnId').textContent = String(txn.id ?? '').substring(0, 12);
                     document.getElementById('txnUser').textContent = txn.user_email;
                     document.getElementById('txnAmount').textContent = '$' + parseFloat(txn.amount).toFixed(2);
                     document.getElementById('txnRoute').textContent = txn.source + ' → ' + txn.destination;
@@ -1268,6 +1278,7 @@
             try {
                 const response = await fetch(`/api/v1/compliance/transaction/${currentTransactionId}/propose-resolution`, {
                     method: 'POST',
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('POST'),
                     body: JSON.stringify({
                         resolution,
@@ -1307,6 +1318,7 @@
             try {
                 const response = await fetch(`/api/v1/compliance/transaction/${currentTransactionId}/approve`, {
                     method: 'POST',
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('POST'),
                     body: JSON.stringify({
                         approver_decision: decision,
@@ -1376,7 +1388,7 @@
 
         // Show Block User Confirmation
         function showBlockUserConfirm(userId, userName) {
-            document.getElementById('blockUserName').textContent = securityManager.escapeHtml(userName);
+            document.getElementById('blockUserName').textContent = userName == null ? '' : String(userName);
             document.getElementById('blockReason').value = '';
             document.getElementById('blockConfirmCheck').checked = false;
             document.getElementById('confirmBlockBtn').disabled = true;
@@ -1402,6 +1414,7 @@
             try {
                 const response = await fetch(`/api/v1/compliance/user/${currentBlockUserId}/block`, {
                     method: 'POST',
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('POST'),
                     body: JSON.stringify({
                         reason,

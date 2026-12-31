@@ -463,6 +463,62 @@ async def reject_mobile_deposit(
     return {"success": True, "deposit_id": deposit.id, "status": "rejected", "reason": reason}
 
 
+@router.post("/reconcile-duplicates")
+async def reconcile_duplicate_pending_check_txns(
+    db: SessionDep,
+    current_admin: User = Depends(get_current_admin_user),
+    _perm=Depends(require_permission("deposits:approve")),
+):
+    """Mark historical orphaned 'pending' check deposit rows as 'superseded' when already approved."""
+    approved_deps = (
+        await db.execute(select(MobileDeposit).where(MobileDeposit.status == "approved"))
+    ).scalars().all()
+
+    superseded_refs = []
+    for dep in approved_deps:
+        amt_dec = Decimal(str(round(float(dep.amount or 0), 2)))
+        q = select(Transaction).where(
+            Transaction.user_id == dep.user_id,
+            Transaction.direction == "credit",
+            Transaction.status == "pending",
+            Transaction.transaction_type.in_(("external_deposit", "mobile_deposit")),
+            Transaction.amount == amt_dec,
+        )
+        if dep.account_id:
+            q = q.where(Transaction.account_id == dep.account_id)
+        candidates = (await db.execute(q.order_by(Transaction.created_at.asc()))).scalars().all()
+        if not candidates:
+            continue
+        chk = str(dep.check_number or "").strip()
+        target = None
+        if chk:
+            target = next((c for c in candidates if f"#{chk}" in str(c.description or "")), None)
+        if not target:
+            target = candidates[0]
+        target.status = "superseded"
+        target.description = f"[Superseded by approved deposit #{dep.id}] {target.description or ''}".strip()[:500]
+        db.add(target)
+        superseded_refs.append(target.reference_number or f"TXN-{target.id}")
+
+    if superseded_refs:
+        db.add(
+            AuditLog(
+                admin_id=current_admin.id,
+                user_id=current_admin.id,
+                action_type="MOBILE_DEPOSIT_DUPLICATES_RECONCILED",
+                details=json.dumps({"count": len(superseded_refs), "references": superseded_refs}),
+                status="success",
+            )
+        )
+        await db.commit()
+
+    return {
+        "success": True,
+        "superseded_count": len(superseded_refs),
+        "references": superseded_refs,
+    }
+
+
 @router.get("/images")
 async def list_check_images(
     db: SessionDep,

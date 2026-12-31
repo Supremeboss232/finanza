@@ -472,11 +472,11 @@
                                         </div>
                                         <div class="col-md-6">
                                             <label class="form-label">Front of Check (Photo/Scan)</label>
-                                            <input type="file" class="form-control" accept="image/*,.pdf">
+                                            <input type="file" class="form-control" id="fbCheckFrontFile" accept="image/*,.pdf">
                                         </div>
                                         <div class="col-md-6">
                                             <label class="form-label">Back of Check (Endorsed)</label>
-                                            <input type="file" class="form-control" accept="image/*,.pdf">
+                                            <input type="file" class="form-control" id="fbCheckBackFile" accept="image/*,.pdf">
                                         </div>
                                         <div class="col-12">
                                             <label class="form-label">Memo / Payor Name</label>
@@ -613,7 +613,33 @@
                         method: 'POST',
                         body: { amount, method: 'mobile_check', check_number, notes }
                     });
-                    toast(res.message || 'Check submitted for clearing.', 'success');
+                    const depId = res.mobile_deposit_id;
+                    const frontFile = document.getElementById('fbCheckFrontFile')?.files?.[0];
+                    const backFile = document.getElementById('fbCheckBackFile')?.files?.[0];
+                    const csrfMatch = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+                    const upHeaders = csrfMatch ? { 'X-CSRF-Token': decodeURIComponent(csrfMatch[1]) } : {};
+                    const uploadCheckSide = async (side, file) => {
+                        const fd = new FormData();
+                        fd.append('side', side);
+                        fd.append('file', file);
+                        const upResp = await fetch(`/api/user/mobile-deposits/${depId}/upload-image`, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: upHeaders,
+                            body: fd
+                        });
+                        if (!upResp.ok) {
+                            const errBody = await upResp.json().catch(() => ({}));
+                            throw new Error(errBody.detail || `Failed to upload ${side} check image`);
+                        }
+                    };
+                    if (depId && (frontFile || backFile)) {
+                        const tasks = [];
+                        if (frontFile) tasks.push(uploadCheckSide('front', frontFile));
+                        if (backFile) tasks.push(uploadCheckSide('back', backFile));
+                        await Promise.all(tasks);
+                    }
+                    toast(res.message || 'Check and images submitted for clearing.', 'success');
                     const modalEl = document.getElementById('fbAddMoneyModal');
                     if (window.bootstrap && bootstrap.Modal.getInstance(modalEl)) {
                         bootstrap.Modal.getInstance(modalEl).hide();

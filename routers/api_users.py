@@ -1870,6 +1870,43 @@ async def execute_user_transfer(
                 ))
         except Exception:
             pass
+    else:
+        # Auto-score transfer with FraudDetectionEngine (non-blocking)
+        try:
+            from fraud_detection_service import FraudDetectionEngine
+            from models import FlaggedTransaction
+            from ws_manager import manager as _ws_mgr
+            import json as _json
+            tx_payload = {
+                "user_id": current_user.id,
+                "transaction_id": sender_txn.id,
+                "amount": float(amount),
+            }
+            risk_res = await FraudDetectionEngine.calculate_risk_score(db_session, tx_payload)
+            score_val = float((risk_res or {}).get("score") or 0)
+            if score_val >= 70:
+                async with db_session.begin_nested():
+                    db_session.add(FlaggedTransaction(
+                        transaction_id=sender_txn.id,
+                        user_id=current_user.id,
+                        status="pending",
+                        risk_level="high" if score_val >= 85 else "medium",
+                        reason=f"Auto fraud score {score_val:.1f}/100 on {transfer_type} (${amount:,.2f})",
+                    ))
+                try:
+                    await _ws_mgr.broadcast(_json.dumps({
+                        "type": "fraud_alert",
+                        "event": "fraud_alert",
+                        "transaction_id": sender_txn.id,
+                        "user_id": current_user.id,
+                        "threat_type": "velocity" if score_val >= 85 else "behavior",
+                        "risk_score": score_val,
+                        "amount": float(amount),
+                    }))
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     # Compute live FX rate before crediting own sub-account / recording audit row
     fx_rates_fallback = {
@@ -2679,6 +2716,62 @@ async def initiate_account_funding(
             if method == "mobile_check"
             else f"Payment gateway session initialized for ${amount:,.2f} via {provider.title()} (Ref: {ref_num}). Your balance will credit automatically upon gateway webhook confirmation."
         ),
+    }
+
+
+@router.post("/mobile-deposits/{deposit_id}/upload-image")
+async def upload_user_mobile_deposit_image(
+    deposit_id: int,
+    db_session: SessionDep,
+    side: str = Form("front"),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+):
+    """Persist front/back check image bytes in PostgreSQL (CheckImage) for admin review."""
+    import hashlib
+    from models import CheckImage, MobileDeposit
+
+    clean_side = (side or "front").strip().lower()
+    if clean_side not in ("front", "back"):
+        raise HTTPException(status_code=400, detail="side must be 'front' or 'back'")
+
+    deposit = await db_session.get(MobileDeposit, deposit_id)
+    if not deposit:
+        raise HTTPException(status_code=404, detail="Mobile deposit not found")
+    if deposit.user_id != current_user.id and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="Not authorized to upload images for this deposit")
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Check image must be 10 MB or smaller")
+
+    img_hash = hashlib.sha256(raw).hexdigest()
+    img_row = CheckImage(
+        deposit_id=deposit.id,
+        image_side=clean_side,
+        image_data=raw,
+        image_hash=img_hash,
+        image_size=len(raw),
+    )
+    db_session.add(img_row)
+    await db_session.flush()
+
+    content_url = f"/api/v1/mobile-deposit/images/{img_row.id}/content"
+    if clean_side == "front":
+        deposit.front_image_url = content_url
+    else:
+        deposit.back_image_url = content_url
+    db_session.add(deposit)
+    await db_session.commit()
+    return {
+        "success": True,
+        "image_id": img_row.id,
+        "deposit_id": deposit.id,
+        "side": clean_side,
+        "size": len(raw),
+        "url": content_url,
     }
 
 

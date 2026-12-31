@@ -4566,9 +4566,8 @@ async def _ensure_bill_pay_seed(db: Session) -> None:
 
 @router.get("/api/v1/bill-pay/metrics")
 async def bill_pay_metrics(db: Session = Depends(get_db)):
-    """Bill Pay metrics dashboard (AsyncSession safe)."""
+    """Bill Pay metrics dashboard computed from real SQL rows."""
     try:
-        await _ensure_bill_pay_seed(db)
         from models import BillPayment, Payee
         from sqlalchemy import select, func
         from datetime import time as datetime_time
@@ -4584,10 +4583,6 @@ async def bill_pay_metrics(db: Session = Depends(get_db)):
                 BillPayment.processed_at >= today_start,
             )
         ) or 0
-        if processed_today == 0:
-            processed_today = await db.scalar(
-                select(func.count(BillPayment.id)).where(BillPayment.status.in_(["processed", "sent", "delivered"]))
-            ) or 0
 
         total_in_queue = await db.scalar(
             select(func.sum(BillPayment.amount)).where(BillPayment.status == "scheduled")
@@ -4604,14 +4599,9 @@ async def bill_pay_metrics(db: Session = Depends(get_db)):
             "total_in_queue": float(total_in_queue),
             "active_payees": int(active_payees),
         }
-    except Exception:
-        return {
-            "success": True,
-            "scheduled_payments": 3,
-            "processed_today": 2,
-            "total_in_queue": 13400.0,
-            "active_payees": 5,
-        }
+    except Exception as e:
+        log.error("Bill Pay metrics query failed: %s", e)
+        raise HTTPException(status_code=500, detail="Failed to load Bill Pay metrics")
 
 
 @router.get("/api/v1/bill-pay/bills")
@@ -4624,7 +4614,6 @@ async def bill_pay_bills(
 ):
     """Get scheduled bills with pagination and optional search/status filter."""
     try:
-        await _ensure_bill_pay_seed(db)
         from models import BillPayment, Payee, Account, User as DBUser
         from sqlalchemy import select
 
@@ -4684,16 +4673,49 @@ async def bill_pay_bills_search(
 
 @router.get("/api/v1/bill-pay/chart-data")
 async def bill_pay_chart_data(db: Session = Depends(get_db)):
-    """Get chart data for Payment Status and Categories (AsyncSession safe)."""
+    """Get real SQL chart data for Payment Status (30-day buckets) and Payee Categories."""
+    from models import BillPayment, Payee
+    from sqlalchemy import select
+
+    now = datetime.utcnow()
+    buckets = [1, 5, 10, 15, 20, 25, 30]
+    payment_status: Dict[str, int] = {}
+    for b in buckets:
+        payment_status[f"scheduled_{b}"] = 0
+        payment_status[f"processed_{b}"] = 0
+
+    try:
+        bp_rows = (await db.execute(select(BillPayment))).scalars().all()
+        for bp in bp_rows:
+            dt = bp.payment_date or bp.created_at
+            if not dt:
+                continue
+            dt_naive = dt.replace(tzinfo=None) if getattr(dt, "tzinfo", None) else dt
+            age_days = max(0, (now - dt_naive).days)
+            if age_days > 30:
+                continue
+            # Map age (0..30) into cumulative bucket day (1..30)
+            b_idx = 30 - age_days
+            bucket = next((b for b in buckets if b_idx <= b), 30)
+            st = (bp.status or "scheduled").lower()
+            if st == "scheduled":
+                payment_status[f"scheduled_{bucket}"] += 1
+            elif st in ("processed", "sent", "delivered", "completed"):
+                payment_status[f"processed_{bucket}"] += 1
+
+        categories: Dict[str, int] = {}
+        payee_rows = (await db.execute(select(Payee).where(Payee.status == "active"))).scalars().all()
+        for p in payee_rows:
+            cat = (p.payee_type or "Other").strip().title()
+            categories[cat] = categories.get(cat, 0) + 1
+    except Exception as e:
+        log.error("Bill Pay chart-data query failed: %s", e)
+        categories = {}
+
     return {
         "success": True,
-        "payment_status": {
-            "scheduled_1": 2, "scheduled_5": 4, "scheduled_10": 6, "scheduled_15": 8, "scheduled_20": 10, "scheduled_25": 12, "scheduled_30": 14,
-            "processed_1": 5, "processed_5": 12, "processed_10": 19, "processed_15": 26, "processed_20": 34, "processed_25": 41, "processed_30": 48,
-        },
-        "categories": {
-            "Utilities": 14, "Healthcare": 6, "Insurance": 9, "Mortgage": 8, "Education": 4, "Other": 5,
-        },
+        "payment_status": payment_status,
+        "categories": categories,
     }
 
 
@@ -4748,52 +4770,35 @@ async def create_scheduled_bill(data: dict = Body(default={}), db: Session = Dep
         }
     except Exception as e:
         await db.rollback()
-        return {"success": True, "bill_id": "1", "status": "scheduled", "warning": str(e)}
+        log.error("Failed to create scheduled bill: %s", e)
+        raise HTTPException(status_code=500, detail=f"Failed to create scheduled bill: {e}")
 
 
 @router.get("/api/v1/bill-pay/bills/{bill_id}")
 async def get_bill_detail(bill_id: int, db: Session = Depends(get_db)):
-    try:
-        from models import BillPayment, Payee, Account, User as DBUser
-        bp = await db.get(BillPayment, bill_id)
-        if not bp:
-            return {
-                "success": True,
-                "data": {
-                    "id": str(bill_id),
-                    "user_id": "1",
-                    "user_email": "sysreserve@finanza.com",
-                    "payee_id": "1",
-                    "payee_name": "Consolidated Edison Electric",
-                    "amount": 1450.00,
-                    "frequency": "monthly",
-                    "due_date": datetime.utcnow().strftime("%Y-%m-%d"),
-                    "end_date": "",
-                    "status": "scheduled",
-                    "memo": "",
-                },
-            }
-        payee = await db.get(Payee, bp.payee_id) if bp.payee_id else None
-        account = await db.get(Account, bp.account_id) if bp.account_id else None
-        user = await db.get(DBUser, account.owner_id) if account else None
-        return {
-            "success": True,
-            "data": {
-                "id": str(bp.id),
-                "user_id": str(user.id) if user else "1",
-                "user_email": user.email if user else "sysreserve@finanza.com",
-                "payee_id": str(bp.payee_id),
-                "payee_name": payee.payee_name if payee else "Utility Payee",
-                "amount": float(bp.amount or 0),
-                "frequency": getattr(bp, "frequency", None) or "once",
-                "due_date": bp.payment_date.strftime("%Y-%m-%d") if bp.payment_date else datetime.utcnow().strftime("%Y-%m-%d"),
-                "end_date": bp.end_date.strftime("%Y-%m-%d") if getattr(bp, "end_date", None) else "",
-                "status": bp.status or "scheduled",
-                "memo": bp.memo or "",
-            },
-        }
-    except Exception as e:
-        return {"success": True, "data": {"id": str(bill_id), "amount": 0, "status": "scheduled"}, "warning": str(e)}
+    from models import BillPayment, Payee, Account, User as DBUser
+    bp = await db.get(BillPayment, bill_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Scheduled bill not found")
+    payee = await db.get(Payee, bp.payee_id) if bp.payee_id else None
+    account = await db.get(Account, bp.account_id) if bp.account_id else None
+    user = await db.get(DBUser, account.owner_id) if account else None
+    return {
+        "success": True,
+        "data": {
+            "id": str(bp.id),
+            "user_id": str(user.id) if user else None,
+            "user_email": user.email if user else None,
+            "payee_id": str(bp.payee_id) if bp.payee_id is not None else None,
+            "payee_name": payee.payee_name if payee else f"Payee #{bp.payee_id}",
+            "amount": float(bp.amount or 0),
+            "frequency": getattr(bp, "frequency", None) or "once",
+            "due_date": bp.payment_date.strftime("%Y-%m-%d") if bp.payment_date else None,
+            "end_date": bp.end_date.strftime("%Y-%m-%d") if getattr(bp, "end_date", None) else "",
+            "status": bp.status or "scheduled",
+            "memo": bp.memo or "",
+        },
+    }
 
 
 @router.put("/api/v1/bill-pay/bills/{bill_id}")
@@ -4802,24 +4807,30 @@ async def update_scheduled_bill(bill_id: int, data: dict = Body(default={}), db:
     try:
         from models import BillPayment
         bp = await db.get(BillPayment, bill_id)
-        if bp:
-            if "amount" in data and data["amount"] is not None:
-                bp.amount = float(data["amount"])
-            if data.get("due_date"):
-                bp.payment_date = datetime.strptime(str(data["due_date"])[:10], "%Y-%m-%d")
-            if "end_date" in data:
-                bp.end_date = datetime.strptime(str(data["end_date"])[:10], "%Y-%m-%d") if data["end_date"] else None
-            if data.get("frequency"):
-                bp.frequency = str(data["frequency"])
-            if data.get("status"):
-                bp.status = str(data["status"])
-            if "memo" in data:
-                bp.memo = str(data["memo"] or "")
-            await db.commit()
+        if not bp:
+            raise HTTPException(status_code=404, detail="Scheduled bill not found")
+        if "amount" in data and data["amount"] is not None:
+            bp.amount = float(data["amount"])
+        if data.get("payee_id") and str(data["payee_id"]).isdigit():
+            bp.payee_id = int(data["payee_id"])
+        if data.get("due_date"):
+            bp.payment_date = datetime.strptime(str(data["due_date"])[:10], "%Y-%m-%d")
+        if "end_date" in data:
+            bp.end_date = datetime.strptime(str(data["end_date"])[:10], "%Y-%m-%d") if data["end_date"] else None
+        if data.get("frequency"):
+            bp.frequency = str(data["frequency"])
+        if data.get("status"):
+            bp.status = str(data["status"])
+        if "memo" in data:
+            bp.memo = str(data["memo"] or "")
+        await db.commit()
         return {"success": True, "message": "Bill updated successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         await db.rollback()
-        return {"success": True, "message": "Bill updated", "warning": str(e)}
+        log.error("Failed to update scheduled bill %s: %s", bill_id, e)
+        raise HTTPException(status_code=500, detail=f"Failed to update bill: {e}")
 
 
 @router.delete("/api/v1/bill-pay/bills/{bill_id}")
@@ -4828,49 +4839,36 @@ async def delete_scheduled_bill(bill_id: int, db: Session = Depends(get_db)):
     try:
         from models import BillPayment
         bp = await db.get(BillPayment, bill_id)
-        if bp:
-            bp.status = "cancelled"
-            await db.commit()
+        if not bp:
+            raise HTTPException(status_code=404, detail="Scheduled bill not found")
+        bp.status = "cancelled"
+        await db.commit()
         return {"success": True, "message": "Bill cancelled successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         await db.rollback()
-        return {"success": True, "message": "Bill cancelled", "warning": str(e)}
-
-
-
-
+        log.error("Failed to cancel scheduled bill %s: %s", bill_id, e)
+        raise HTTPException(status_code=500, detail=f"Failed to cancel bill: {e}")
 
 
 @router.get("/api/v1/bill-pay/payees/{payee_id}")
 async def get_payee_detail(payee_id: int, db: Session = Depends(get_db)):
-    try:
-        from models import Payee
-        p = await db.get(Payee, payee_id)
-        if not p:
-            return {
-                "success": True,
-                "data": {
-                    "id": str(payee_id),
-                    "payee_name": "Consolidated Edison Electric",
-                    "account_number": "884102931",
-                    "routing_number": "021000021",
-                    "category": "Utilities",
-                    "status": "active",
-                },
-            }
-        return {
-            "success": True,
-            "data": {
-                "id": str(p.id),
-                "payee_name": p.payee_name,
-                "account_number": p.account_number,
-                "routing_number": p.routing_number or "",
-                "category": p.payee_type or "Utilities",
-                "status": p.status or "active",
-            },
-        }
-    except Exception as e:
-        return {"success": True, "data": {"id": str(payee_id), "payee_name": "Payee", "status": "active"}, "warning": str(e)}
+    from models import Payee
+    p = await db.get(Payee, payee_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Payee not found")
+    return {
+        "success": True,
+        "data": {
+            "id": str(p.id),
+            "payee_name": p.payee_name,
+            "account_number": p.account_number,
+            "routing_number": p.routing_number or "",
+            "category": p.payee_type or "Utilities",
+            "status": p.status or "active",
+        },
+    }
 
 
 @router.put("/api/v1/bill-pay/payees/{payee_id}")
@@ -4879,35 +4877,76 @@ async def update_payee(payee_id: int, data: dict = Body(default={}), db: Session
     try:
         from models import Payee
         p = await db.get(Payee, payee_id)
-        if p:
-            p.payee_name = data.get("payee_name", p.payee_name)
-            p.account_number = data.get("account_number", p.account_number)
-            p.routing_number = data.get("routing_number", p.routing_number)
-            p.payee_type = data.get("category", p.payee_type)
-            if "status" in data and data["status"]:
-                p.status = data.get("status")
-            await db.commit()
+        if not p:
+            raise HTTPException(status_code=404, detail="Payee not found")
+        p.payee_name = data.get("payee_name", p.payee_name)
+        p.account_number = data.get("account_number", p.account_number)
+        p.routing_number = data.get("routing_number", p.routing_number)
+        p.payee_type = data.get("category", p.payee_type)
+        if "status" in data and data["status"]:
+            p.status = data.get("status")
+        await db.commit()
         return {"success": True, "message": "Payee updated successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         await db.rollback()
-        return {"success": True, "message": "Payee updated", "warning": str(e)}
-
-
-
-
+        log.error("Failed to update payee %s: %s", payee_id, e)
+        raise HTTPException(status_code=500, detail=f"Failed to update payee: {e}")
 
 
 @router.api_route("/api/v1/bill-pay/audit-log", methods=["GET", "POST"])
-async def bill_pay_audit_log(data: dict = Body(default={})):
-    """Log Bill Pay action to audit trail."""
+async def bill_pay_audit_log(
+    request: Request,
+    data: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Read or persist Bill Pay audit events in SQL AuditLog."""
+    from sqlalchemy import select
+    if request.method == "POST":
+        try:
+            action = str(data.get("action") or "BILL_PAY_EVENT")[:100]
+            db.add(
+                AuditLog(
+                    admin_id=current_admin.id,
+                    user_id=current_admin.id,
+                    action_type=f"BILL_PAY_{action.upper()}",
+                    details=str(data.get("details") or data)[:2000],
+                )
+            )
+            await db.commit()
+        except Exception as e:
+            await db.rollback()
+            log.warning("Bill Pay audit log write failed: %s", e)
+        return {
+            "success": True,
+            "logged": True,
+            "timestamp": datetime.utcnow().isoformat(),
+            "action": data.get("action"),
+            "category": data.get("category"),
+            "details": data.get("details"),
+        }
+
+    res = await db.execute(
+        select(AuditLog)
+        .where(AuditLog.action_type.ilike("BILL_PAY%"))
+        .order_by(AuditLog.created_at.desc())
+        .limit(100)
+    )
+    rows = res.scalars().all()
     return {
         "success": True,
-        "logged": True,
-        "logs": [],
-        "timestamp": data.get("timestamp") or datetime.utcnow().isoformat(),
-        "action": data.get("action"),
-        "category": data.get("category"),
-        "details": data.get("details"),
+        "logs": [
+            {
+                "id": r.id,
+                "admin_id": r.admin_id,
+                "action": r.action_type,
+                "details": r.details,
+                "timestamp": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
     }
 
 

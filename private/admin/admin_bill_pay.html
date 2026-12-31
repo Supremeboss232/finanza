@@ -599,24 +599,27 @@
         // ==================== SECURITY MANAGER ====================
         class SecurityManager {
             constructor() {
-                this.sessionToken = localStorage.getItem('token');
-                this.csrfToken = localStorage.getItem('csrf_token') || this.generateCSRFToken();
+                this.sessionToken = localStorage.getItem('token') || '';
                 this.idempotencyKey = null;
             }
 
-            generateCSRFToken() {
-                const token = 'csrf_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now();
-                localStorage.setItem('csrf_token', token);
-                return token;
+            getCsrfCookie() {
+                const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+                return m ? decodeURIComponent(m[1]) : '';
             }
 
             getSecureHeaders(method = 'GET') {
                 const headers = {
-                    'Authorization': `Bearer ${this.sessionToken}`,
                     'Content-Type': 'application/json',
-                    'X-CSRF-Token': this.csrfToken,
                     'X-Requested-With': 'XMLHttpRequest'
                 };
+                if (this.sessionToken && this.sessionToken !== 'cookie-session' && this.sessionToken !== 'null' && this.sessionToken !== 'undefined') {
+                    headers['Authorization'] = `Bearer ${this.sessionToken}`;
+                }
+                const csrf = this.getCsrfCookie();
+                if (csrf && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method).toUpperCase())) {
+                    headers['X-CSRF-Token'] = csrf;
+                }
                 if (method === 'POST' || method === 'PUT') {
                     this.idempotencyKey = 'idempotent_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
                     headers['X-Idempotency-Key'] = this.idempotencyKey;
@@ -671,6 +674,7 @@
         async function loadBillPayMetrics() {
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/bill-pay/metrics`, {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders()
                 });
                 
@@ -693,6 +697,7 @@
         async function loadChartData() {
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/bill-pay/chart-data`, {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders()
                 });
                 
@@ -1162,6 +1167,7 @@
         async function editBill(billId) {
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/bill-pay/bills/${billId}`, {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders()
                 });
                 if (!response.ok) throw new Error('Failed to load bill');
@@ -1201,6 +1207,7 @@
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/bill-pay/bills/${billId}`, {
                     method: 'PUT',
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('PUT'),
                     body: JSON.stringify({
                         payee_id: payeeId,
@@ -1227,6 +1234,7 @@
         async function editPayee(payeeId) {
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/bill-pay/payees/${payeeId}`, {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders()
                 });
                 if (!response.ok) throw new Error('Failed to load payee');
@@ -1259,6 +1267,7 @@
             try {
                 const response = await fetch(`${CONFIG.API_BASE}/bill-pay/payees/${payeeId}`, {
                     method: 'PUT',
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('PUT'),
                     body: JSON.stringify({
                         payee_name: name,
@@ -1314,12 +1323,6 @@
                     const result = await usersResponse.json();
                     users = Array.isArray(result) ? result : (result.data || result.users || []);
                 }
-                if (!users || users.length === 0) {
-                    users = [
-                        { id: 1, email: 'admin@finanza.com', full_name: 'Finanza Corporate Account' },
-                        { id: 2, email: 'treasury@finanza.com', full_name: 'Treasury Operations' }
-                    ];
-                }
                 const userSelect = document.getElementById('billUser');
                 userSelect.innerHTML = '<option value="">Select user...</option>' + 
                     users.map(u => {
@@ -1347,6 +1350,13 @@
         // ==================== INITIALIZATION ====================
         document.addEventListener('DOMContentLoaded', async function() {
             state.token = state.token || "cookie-session";
+            document.querySelectorAll('.modal').forEach(m => {
+                m.addEventListener('hide.bs.modal', () => {
+                    if (document.activeElement && m.contains(document.activeElement)) {
+                        document.activeElement.blur();
+                    }
+                });
+            });
 
             try {
                 await loadBillPayMetrics();

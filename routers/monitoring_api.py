@@ -337,7 +337,7 @@ async def get_monitoring_active_alerts(db: Session = Depends(get_db)):
 async def acknowledge_monitoring_alert(
     alert_id: str,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user),
+    current_admin: models.User = Depends(get_current_admin_user),
 ):
     alerts = await _load_alerts(db)
     found = False
@@ -398,7 +398,7 @@ async def action_monitoring_infrastructure(
     service_id: str,
     action: str,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user),
+    current_admin: models.User = Depends(get_current_admin_user),
 ):
     services = await _load_infra(db)
     now_iso = datetime.utcnow().isoformat()

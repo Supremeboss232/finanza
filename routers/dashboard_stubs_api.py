@@ -2500,35 +2500,79 @@ async def international_compliance_metrics(db: Session = Depends(get_db)):
             "compliance_rate": comp_rate,
             "flagged_transactions": len(open_flagged),
         }
-    except Exception:
-        return {
-            "success": True,
-            "high_risk_users": 0,
-            "active_countries": len(await _load_stub_list(db, _COMP_COUNTRIES_KEY)),
-            "compliance_rate": 100.0,
-            "flagged_transactions": 0,
-        }
+    except Exception as e:
+        log.error("international_compliance_metrics failed: %s", e)
+        raise HTTPException(status_code=500, detail=f"Failed to load compliance metrics: {e}")
 
 
 @router.get("/api/v1/compliance/chart-data")
 async def international_compliance_chart_data(db: Session = Depends(get_db)):
-    """Chart data for compliance dashboard - compliance score trend and risk distribution."""
-    days = [(datetime.utcnow() - timedelta(days=29 - i)).strftime("%b %d") for i in range(30)]
-    scores = [round(96.5 + ((i * 3) % 35) * 0.1, 1) for i in range(30)]
+    """Real SQL-backed compliance score trend (30d) and risk distribution (zero fake floors)."""
+    from sqlalchemy import select
+    import models
+
+    now_date = datetime.utcnow().date()
+    day_list = [now_date - timedelta(days=29 - i) for i in range(30)]
+    days = [d.strftime("%b %d") for d in day_list]
+    tx_by_day = {d: 0 for d in day_list}
+    flag_by_day = {d: 0 for d in day_list}
     dist = {"low": 0, "medium": 0, "high": 0, "critical": 0}
-    for u in await _load_stub_list(db, _COMP_HR_USERS_KEY):
-        rl = (u.get("risk_level") or "medium").lower()
-        if rl in dist:
-            dist[rl] += 1
+
+    try:
+        tx_rows = (await db.execute(select(models.Transaction))).scalars().all()
+        for t in tx_rows:
+            if t.created_at:
+                dt = t.created_at.date()
+                if dt in tx_by_day:
+                    tx_by_day[dt] += 1
+
+        f_rows = (await db.execute(select(models.FlaggedTransaction))).scalars().all()
+        open_flagged_uids = set()
+        for f in f_rows:
+            st = (f.status or "").lower()
+            if st in ("pending", "flagged", "review", "blocked"):
+                rl = (f.risk_level or "medium").lower()
+                if rl in dist:
+                    dist[rl] += 1
+                if f.user_id:
+                    open_flagged_uids.add(f.user_id)
+            if f.created_at:
+                dt = f.created_at.date()
+                if dt in flag_by_day:
+                    flag_by_day[dt] += 1
+
+        u_rows = (await db.execute(select(models.User))).scalars().all()
+        for u in u_rows:
+            if u.id in open_flagged_uids:
+                continue
+            if getattr(u, "is_frozen", False):
+                dist["critical"] += 1
+            elif getattr(u, "is_suspended", False) or (u.kyc_status or "") == "rejected":
+                dist["high"] += 1
+            elif (u.kyc_status or "") == "pending":
+                dist["medium"] += 1
+            else:
+                dist["low"] += 1
+    except Exception as e:
+        log.error("international_compliance_chart_data failed: %s", e)
+        raise HTTPException(status_code=500, detail=f"Failed to load compliance chart data: {e}")
+
+    scores = []
+    for d in day_list:
+        total_d = tx_by_day[d]
+        flagged_d = flag_by_day[d]
+        rate = round(((total_d - flagged_d) / total_d) * 100.0, 1) if total_d > 0 else 100.0
+        scores.append(max(0.0, min(100.0, rate)))
+
     return {
         "success": True,
         "days": days,
         "compliance_scores": scores,
         "risk_distribution": [
-            max(dist["low"], 18),
-            max(dist["medium"], 7),
-            max(dist["high"], 4),
-            max(dist["critical"], 2),
+            dist["low"],
+            dist["medium"],
+            dist["high"],
+            dist["critical"],
         ],
     }
 
@@ -2680,6 +2724,7 @@ async def sanctions_screening(data: Optional[dict] = Body(default=None), db: Ses
             "matches": [],
             "pep_flags": [],
             "adverse_media": [],
+            "screening_source": "internal_demo_watchlist",
             "timestamp": now_iso,
             "confidence": 1.0,
         }

@@ -685,13 +685,19 @@
             }
 
             getSecureHeaders(method = 'GET') {
-                return {
-                    'Authorization': `Bearer ${this.token}`,
+                const headers = {
                     'Content-Type': 'application/json',
-                    'X-CSRF-Token': this.generateCSRFToken(),
                     'X-Idempotency-Key': this.generateIdempotencyKey(),
                     'X-Requested-With': 'XMLHttpRequest'
                 };
+                if (this.token && this.token !== 'cookie-session' && this.token !== 'null' && this.token !== 'undefined') {
+                    headers['Authorization'] = `Bearer ${this.token}`;
+                }
+                const csrfMatch = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+                if (csrfMatch && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method).toUpperCase())) {
+                    headers['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]);
+                }
+                return headers;
             }
 
             async auditLog(action, category, details = {}) {
@@ -706,6 +712,7 @@
 
                     await fetch('/api/v1/compliance/audit-log', {
                         method: 'POST',
+                        credentials: 'include',
                         headers: this.getSecureHeaders('POST'),
                         body: JSON.stringify(auditEvent)
                     });
@@ -755,7 +762,13 @@
 
         // Initialize Page
         document.addEventListener('DOMContentLoaded', async () => {
-            // Check token
+            document.querySelectorAll('.modal').forEach(m => {
+                m.addEventListener('hide.bs.modal', () => {
+                    if (document.activeElement && m.contains(document.activeElement)) {
+                        document.activeElement.blur();
+                    }
+                });
+            });
             /* token managed by admin-guard.js */
 
             try {
@@ -774,16 +787,17 @@
         async function loadMetrics() {
             try {
                 const response = await fetch('/api/v1/compliance/metrics', {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('GET')
                 });
 
                 if (response.ok) {
                     const data = await response.json();
                     
-                    document.getElementById('highRiskCount').textContent = data.high_risk_users || '0';
-                    document.getElementById('countryCount').textContent = data.active_countries || '0';
-                    document.getElementById('complianceRate').textContent = (data.compliance_rate || 95.5).toFixed(1) + '%';
-                    document.getElementById('flaggedCount').textContent = data.flagged_transactions || '0';
+                    document.getElementById('highRiskCount').textContent = data.high_risk_users ?? '0';
+                    document.getElementById('countryCount').textContent = data.active_countries ?? '0';
+                    document.getElementById('complianceRate').textContent = Number(data.compliance_rate ?? 0).toFixed(1) + '%';
+                    document.getElementById('flaggedCount').textContent = data.flagged_transactions ?? '0';
                 } else {
                     showToast('Failed to load metrics', 'error');
                 }
@@ -797,6 +811,7 @@
         async function loadCharts() {
             try {
                 const response = await fetch('/api/v1/compliance/chart-data', {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('GET')
                 });
 
@@ -809,10 +824,10 @@
                     complianceChart = new Chart(ctx, {
                         type: 'line',
                         data: {
-                            labels: data.days || ['Day 1', 'Day 2', 'Day 3', 'Day 4', 'Day 5', 'Day 6', 'Day 7'],
+                            labels: data.days || [],
                             datasets: [{
                                 label: 'Compliance Score (%)',
-                                data: data.compliance_scores || [94.2, 95.1, 93.8, 95.5, 94.8, 96.1, 95.5],
+                                data: data.compliance_scores || [],
                                 borderColor: '#667eea',
                                 backgroundColor: 'rgba(102, 126, 234, 0.1)',
                                 borderWidth: 2,

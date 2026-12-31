@@ -459,28 +459,32 @@
 
         async function searchUsers(query, type) {
             try {
-                const response = await fetch(`${CONFIG.API_BASE}/users/search?q=${encodeURIComponent(query)}&limit=${CONFIG.MAX_SEARCH_RESULTS}`, {
+                const response = await fetch(`/api/admin/users/search?query=${encodeURIComponent(query)}&limit=${CONFIG.MAX_SEARCH_RESULTS}`, {
                     credentials: 'include',
                     headers: getAdminHeaders()
                 });
 
                 if (!response.ok) throw new Error('Search failed');
-                
+
                 const data = await response.json();
-                const users = data.users || [];
+                const users = Array.isArray(data) ? data : (data.users || data.data || []);
                 const resultsContainer = document.getElementById(`${type}UserResults`);
-                
+
                 if (users.length === 0) {
                     resultsContainer.innerHTML = '<div class="autocomplete-item text-muted">No users found</div>';
                 } else {
-                    resultsContainer.innerHTML = users.map(u => `
-                        <div class="autocomplete-item" onclick="selectUser('${type}', ${u.id}, '${jsArg(u.email)}', ${u.balance || 0}, '${jsArg(u.full_name)}')">
-                            <div><strong>${escapeHtml(u.full_name)}</strong></div>
-                            <small class="text-muted">${escapeHtml(u.email)} • Balance: $${Number(u.balance || 0).toFixed(2)}</small>
+                    resultsContainer.innerHTML = users.map(u => {
+                        const bal = Number(u.balance || 0);
+                        const name = u.full_name || u.username || u.email || 'User';
+                        return `
+                        <div class="autocomplete-item" onclick="selectUser('${type}', ${u.id}, '${jsArg(u.email)}', ${bal}, '${jsArg(name)}')">
+                            <div><strong>${escapeHtml(name)}</strong></div>
+                            <small class="text-muted">${escapeHtml(u.email)} • Acct: ${escapeHtml(u.account_number || ('#' + u.id))} • Balance: $${bal.toFixed(2)}</small>
                         </div>
-                    `).join('');
+                    `;
+                    }).join('');
                 }
-                
+
                 resultsContainer.classList.add('show');
             } catch (error) {
                 showToast('Search failed', 'error');
@@ -493,12 +497,18 @@
             if (!sel) return;
             sel.innerHTML = '<option value="">Loading accounts...</option>';
             try {
-                const resp = await fetch(`${CONFIG.API_BASE}/users/${userId}/accounts`, {
+                const resp = await fetch(`/api/admin/users/${userId}/accounts`, {
                     credentials: 'include',
                     headers: getAdminHeaders()
                 });
+                if (!resp.ok) throw new Error('Failed to load accounts');
                 const data = await resp.json();
                 const accts = (data.accounts || []).filter(a => a.status !== 'closed');
+                const totalBal = accts.reduce((s, a) => s + Number(a.balance || 0), 0);
+                const balSpan = document.getElementById(type === 'fund' ? 'fundUserBalance' : 'adjustUserBalance');
+                if (balSpan && accts.length) {
+                    balSpan.textContent = `$${totalBal.toFixed(2)}`;
+                }
                 if (!accts.length) {
                     sel.innerHTML = '<option value="">Primary / Auto-create by type</option>';
                     return;
@@ -523,6 +533,12 @@
                 typeSel.value = t;
             }
         }
+
+        document.addEventListener('click', function(e) {
+            if (!e.target.closest('.search-input-wrapper')) {
+                document.querySelectorAll('.autocomplete-results.show').forEach(el => el.classList.remove('show'));
+            }
+        });
 
         function selectUser(type, userId, email, balance, fullName) {
             if (type === 'fund') {

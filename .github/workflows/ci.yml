@@ -32,6 +32,47 @@ jobs:
       - name: Run pytest
         run: python -m pytest -q --ignore=test_supabase_connection.py
 
+  js-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Syntax check JS and inline HTML scripts
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const vm = require("vm");
+            let failed = 0, checked = 0;
+            function walk(dir) {
+              if (!fs.existsSync(dir)) return;
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const p = path.join(dir, ent.name);
+                if (ent.isDirectory()) walk(p);
+                else if (ent.name.endsWith(".js")) {
+                  try { new vm.Script(fs.readFileSync(p, "utf8"), { filename: p }); checked++; }
+                  catch (e) { failed++; console.error("JS ERR:", p, e.message); }
+                } else if (ent.name.endsWith(".html")) {
+                  const html = fs.readFileSync(p, "utf8");
+                  const re = /<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi;
+                  let m, i = 0;
+                  while ((m = re.exec(html)) !== null) {
+                    if (!m[1].trim()) continue;
+                    try { new vm.Script(m[1], { filename: p + "#" + i }); checked++; }
+                    catch (e) { failed++; console.error("HTML JS ERR:", p + "#" + i, e.message); }
+                    i++;
+                  }
+                }
+              }
+            }
+            walk("static/js");
+            walk("private");
+            console.log("Checked", checked, "scripts, failed:", failed);
+            process.exit(failed);
+          '
+
   security:
     runs-on: ubuntu-latest
     steps:
@@ -55,7 +96,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   deploy:
-    needs: [test, security]
+    needs: [test, js-check, security]
     if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency: deploy-group

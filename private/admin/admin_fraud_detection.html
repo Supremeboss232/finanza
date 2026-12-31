@@ -583,11 +583,17 @@
                 return div.innerHTML;
             }
             getSecureHeaders(method = 'GET') {
-                return {
-                    'Authorization': `Bearer ${this.token}`,
+                const headers = {
                     'Content-Type': 'application/json',
                     'X-Requested-With': 'XMLHttpRequest'
                 };
+                if (this.token && this.token !== 'cookie-session' && this.token !== 'null' && this.token !== 'undefined') {
+                    headers['Authorization'] = `Bearer ${this.token}`;
+                }
+                return headers;
+            }
+            jsArg(text) {
+                return this.escapeHtml(String(text == null ? '' : text).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
             }
             async auditLog(action, category, details = {}) {
                 try {
@@ -622,6 +628,13 @@
         let cachedRules = [];
 
         document.addEventListener('DOMContentLoaded', async function() {
+            document.querySelectorAll('.modal').forEach(m => {
+                m.addEventListener('hide.bs.modal', () => {
+                    if (document.activeElement && m.contains(document.activeElement)) {
+                        document.activeElement.blur();
+                    }
+                });
+            });
             initCharts();
             initWebSocket();
             await loadFraudMetrics();
@@ -656,7 +669,7 @@
                 data: {
                     labels: ['Velocity Breach', 'Behavioral Anomaly', 'Sanctions Match', 'Suspicious Device'],
                     datasets: [{
-                        data: [2, 1, 1, 1],
+                        data: [0, 0, 0, 0],
                         backgroundColor: ['#ef4444', '#f59e0b', '#ec4899', '#8b5cf6']
                     }]
                 },
@@ -670,7 +683,7 @@
                     labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
                     datasets: [{
                         label: 'Blocked Transactions',
-                        data: [4, 7, 5, 9, 6, 8, 7],
+                        data: [0, 0, 0, 0, 0, 0, 0],
                         backgroundColor: '#667eea',
                         borderRadius: 6
                     }]
@@ -702,11 +715,11 @@
                 document.getElementById('blockedTransactions').textContent = data.blocked_today ?? data.threats_detected ?? 0;
                 document.getElementById('blockedAmount').textContent = '$' + Number(data.blocked_amount || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });
                 document.getElementById('flaggedCount').textContent = data.flagged_users ?? data.flagged_devices ?? 0;
-                document.getElementById('rulesActive').textContent = data.active_rules ?? 4;
+                document.getElementById('rulesActive').textContent = data.active_rules ?? 0;
                 document.getElementById('sanctionsCount').textContent = data.sanctions_matches ?? 0;
 
                 document.getElementById('threatAlertText').textContent =
-                    `Active blocked transactions: ${data.blocked_today ?? 0} ($${Number(data.blocked_amount || 0).toLocaleString()}) | Flagged devices: ${data.flagged_devices ?? 0} | Rules triggered (24h): ${data.rules_triggered_24h ?? 58}`;
+                    `Active blocked transactions: ${data.blocked_today ?? 0} ($${Number(data.blocked_amount || 0).toLocaleString()}) | Flagged devices: ${data.flagged_devices ?? 0} | Avg risk score: ${data.average_risk_score ?? 0}/100 | Rules triggered (24h): ${data.rules_triggered_24h ?? 0}`;
 
                 if (threatChart && Array.isArray(data.threat_distribution)) {
                     threatChart.data.datasets[0].data = data.threat_distribution;
@@ -762,8 +775,8 @@
                                 <td><span class="${stBadge}">${securityManager.escapeHtml(txn.status || 'blocked')}</span></td>
                                 <td>
                                     <div class="btn-group btn-group-sm">
-                                        <button class="btn btn-outline-primary" onclick="showForensicEvidence('${txn.id}')" title="Forensics"><i class="fas fa-microscope"></i></button>
-                                        <button class="btn btn-primary" onclick="openBlockTransactionModal('${txn.id}')">Review</button>
+                                        <button class="btn btn-outline-primary" onclick="showForensicEvidence('${securityManager.jsArg(txn.id)}')" title="Forensics"><i class="fas fa-microscope"></i></button>
+                                        <button class="btn btn-primary" onclick="openBlockTransactionModal('${securityManager.jsArg(txn.id)}')">Review</button>
                                     </div>
                                 </td>
                             </tr>
@@ -812,7 +825,7 @@
                             <td><span class="${badgeClass}">${securityManager.escapeHtml(st)}</span></td>
                             <td><small>${dt ? new Date(dt).toLocaleString() : '-'}</small></td>
                             <td>
-                                <button class="btn btn-sm btn-outline-warning" onclick="openFlagDeviceModal('${id}', '${st}')">
+                                <button class="btn btn-sm btn-outline-warning" onclick="openFlagDeviceModal('${securityManager.jsArg(id)}', '${securityManager.jsArg(st)}')">
                                     <i class="fas fa-flag me-1"></i> Update
                                 </button>
                             </td>
@@ -856,9 +869,17 @@
                             <td><strong>${rule.triggered_24h ?? rule.matches_24h ?? 0}</strong></td>
                             <td><span class="badge ${isActive ? 'bg-success' : 'bg-secondary'}">${isActive ? 'Active' : 'Paused'}</span></td>
                             <td>
-                                <button class="btn btn-sm btn-outline-primary" onclick="editRule('${rule.id}')">
-                                    <i class="fas fa-edit me-1"></i> Configure
-                                </button>
+                                <div class="btn-group btn-group-sm">
+                                    <button class="btn btn-outline-primary" onclick="editRule('${securityManager.jsArg(rule.id)}')" title="Configure">
+                                        <i class="fas fa-edit"></i>
+                                    </button>
+                                    <button class="btn btn-outline-${isActive ? 'warning' : 'success'}" onclick="toggleRuleStatus('${securityManager.jsArg(rule.id)}', ${isActive ? 'false' : 'true'})" title="${isActive ? 'Pause' : 'Activate'}">
+                                        <i class="fas fa-${isActive ? 'pause' : 'play'}"></i>
+                                    </button>
+                                    <button class="btn btn-outline-danger" onclick="deleteRule('${securityManager.jsArg(rule.id)}')" title="Delete">
+                                        <i class="fas fa-trash"></i>
+                                    </button>
+                                </div>
                             </td>
                         </tr>
                     `;
@@ -901,7 +922,7 @@
                             <td><small>${dt ? new Date(dt).toLocaleString() : '-'}</small></td>
                             <td><span class="${badgeClass}">${securityManager.escapeHtml(st)}</span></td>
                             <td>
-                                <button class="btn btn-sm btn-outline-danger" onclick="openSanctionsReviewModal('${m.id}', '${st}')">
+                                <button class="btn btn-sm btn-outline-danger" onclick="openSanctionsReviewModal('${securityManager.jsArg(m.id)}', '${securityManager.jsArg(st)}')">
                                     <i class="fas fa-gavel me-1"></i> Review
                                 </button>
                             </td>
@@ -930,8 +951,8 @@
                 document.getElementById('forensicGeo').textContent = `${f.city || 'Unknown'}, ${f.country || 'Unknown'}`;
                 document.getElementById('forensicISP').textContent = f.isp || '---';
                 document.getElementById('forensicVPN').textContent = f.vpn_detected ? 'YES (Proxy / Anonymizer)' : 'No';
-                document.getElementById('forensicTyping').textContent = `${f.typing_confidence ?? 0}% confidence`;
-                document.getElementById('forensicMouse').textContent = `${f.mouse_confidence ?? 0}% natural`;
+                document.getElementById('forensicTyping').textContent = f.typing_confidence != null ? `${f.typing_confidence}% confidence` : '---';
+                document.getElementById('forensicMouse').textContent = f.mouse_confidence != null ? `${f.mouse_confidence}% natural` : '---';
                 document.getElementById('forensicLogin').textContent = f.login_anomaly ? 'Anomalous' : 'Normal';
                 document.getElementById('forensicAnomaly').textContent = `${f.overall_anomaly_score ?? 0}/100`;
                 document.getElementById('forensicVelocity5').textContent = f.velocity_5min ?? 0;
@@ -946,7 +967,7 @@
         }
 
         function openBlockTransactionModal(txnId = '') {
-            document.getElementById('blockTxnId').value = txnId || `TXN-FRD-${Math.floor(9050 + Math.random() * 900)}`;
+            document.getElementById('blockTxnId').value = txnId || '';
             document.getElementById('blockTxnAction').value = txnId ? 'clear' : 'block';
             document.getElementById('blockNotes').value = '';
             new bootstrap.Modal(document.getElementById('blockTransactionModal')).show();
@@ -1049,6 +1070,46 @@
                 }
             } catch (err) {
                 showToast('Error saving fraud rule', 'error');
+            }
+        }
+
+        async function toggleRuleStatus(ruleId, enabled) {
+            try {
+                const response = await fetch(`/api/v1/fraud/rules/${encodeURIComponent(ruleId)}`, {
+                    method: 'PUT',
+                    credentials: 'include',
+                    headers: securityManager.getSecureHeaders('PUT'),
+                    body: JSON.stringify({ enabled })
+                });
+                if (response.ok) {
+                    showToast(`Rule ${ruleId} ${enabled ? 'activated' : 'paused'}`, 'success');
+                    await loadFraudRules();
+                    await loadFraudMetrics();
+                } else {
+                    showToast('Failed to toggle rule status', 'error');
+                }
+            } catch (err) {
+                showToast('Error updating rule status', 'error');
+            }
+        }
+
+        async function deleteRule(ruleId) {
+            if (!confirm(`Delete fraud rule ${ruleId}?`)) return;
+            try {
+                const response = await fetch(`/api/v1/fraud/rules/${encodeURIComponent(ruleId)}`, {
+                    method: 'DELETE',
+                    credentials: 'include',
+                    headers: securityManager.getSecureHeaders('DELETE')
+                });
+                if (response.ok) {
+                    showToast(`Rule ${ruleId} deleted`, 'success');
+                    await loadFraudRules();
+                    await loadFraudMetrics();
+                } else {
+                    showToast('Failed to delete fraud rule', 'error');
+                }
+            } catch (err) {
+                showToast('Error deleting fraud rule', 'error');
             }
         }
 

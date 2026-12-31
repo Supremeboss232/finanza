@@ -2931,13 +2931,15 @@ except Exception as e:
 
 async def health_check():
 
-    """Public health check endpoint. Returns DB connectivity and app status."""
+    """Public health check endpoint. Returns DB connectivity and app status quickly."""
 
     try:
 
-        async with SessionLocal() as db:
+        async def _ping_db():
+            async with SessionLocal() as db:
+                await db.execute(text("SELECT 1"))
 
-            await db.execute(text("SELECT 1"))
+        await asyncio.wait_for(_ping_db(), timeout=3.0)
 
         return {
 

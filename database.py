@@ -74,10 +74,10 @@ def get_alembic_db_url():
 # Set up appropriate connect_args based on database type
 connect_args = {}
 if "postgresql" in SQLALCHEMY_DATABASE_URL:
-    # PostgreSQL-specific settings
+    # PostgreSQL-specific settings (fail fast instead of hanging proxy)
     connect_args = {
-        "timeout": 30,
-        "command_timeout": 60,  # 60 second timeout for commands
+        "timeout": 10,
+        "command_timeout": 30,
         "server_settings": {"application_name": "financial_services"},
     }
 
@@ -119,10 +119,11 @@ engine = create_async_engine(
     SQLALCHEMY_DATABASE_URL, 
     echo=False,
     poolclass=AsyncAdaptedQueuePool,
-    pool_size=5,
-    max_overflow=10,
+    pool_size=8,
+    max_overflow=12,
+    pool_timeout=15,
     pool_pre_ping=True,  # Test connections before using them
-    pool_recycle=3600,   # Recycle connections after 1 hour
+    pool_recycle=300,    # Recycle connections every 5 min (prevents stale Supabase pooler drops)
     connect_args=connect_args
 )
 
@@ -145,6 +146,7 @@ sync_engine = create_engine(
     _sync_db_url,
     echo=False,
     pool_pre_ping=True,
+    pool_recycle=300,
     connect_args=_sync_connect_args,
 )
 

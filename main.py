@@ -1540,7 +1540,9 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
-    """Attach standard HTTP security headers and support HEAD on public pages."""
+    """Attach standard HTTP security headers, cache static assets, and record live telemetry."""
+    import time as _t
+    _req_t0 = _t.perf_counter()
     if request.method == "HEAD":
         request.scope["method"] = "GET"
         response = await call_next(request)
@@ -1552,6 +1554,12 @@ async def security_headers_middleware(request: Request, call_next):
             response.body_iterator = _empty_iter()
     else:
         response = await call_next(request)
+
+    try:
+        from routers.monitoring_api import record_request_sample
+        record_request_sample((_t.perf_counter() - _req_t0) * 1000.0, response.status_code)
+    except Exception:
+        pass
 
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")

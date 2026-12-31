@@ -34,6 +34,99 @@ _DEFAULT_ALERT_SETTINGS: Dict[str, Any] = {
 }
 
 
+from collections import deque as _deque
+import time as _time
+
+_REQ_SAMPLES = _deque(maxlen=500)
+
+
+def record_request_sample(duration_ms: float, status_code: int) -> None:
+    """Record a lightweight in-process HTTP request telemetry sample."""
+    _REQ_SAMPLES.append((_time.time(), round(max(0.0, float(duration_ms)), 2), int(status_code)))
+
+
+def _get_memory_pct() -> int:
+    try:
+        import os
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split()[1])
+                    # Express relative to 2048 MB Fly VM
+                    return min(100, max(1, round((kb / 1024.0) / 2048.0 * 100)))
+    except Exception:
+        pass
+    return 0
+
+
+def get_live_telemetry_snapshot() -> Dict[str, Any]:
+    samples = list(_REQ_SAMPLES)
+    if not samples:
+        return {
+            "sample_count": 0,
+            "avg_latency_ms": 0.0,
+            "p99_latency_ms": 0.0,
+            "error_rate": 0.0,
+            "uptime_pct": 100.0,
+            "memory_pct": _get_memory_pct(),
+        }
+    durations = sorted(s[1] for s in samples)
+    errs = sum(1 for s in samples if s[2] >= 500)
+    avg_lat = round(sum(durations) / len(durations), 1)
+    p99_idx = min(len(durations) - 1, int(len(durations) * 0.99))
+    err_rate = round((errs / len(samples)) * 100.0, 2)
+    return {
+        "sample_count": len(samples),
+        "avg_latency_ms": avg_lat,
+        "p99_latency_ms": round(durations[p99_idx], 1),
+        "error_rate": err_rate,
+        "uptime_pct": round(max(0.0, 100.0 - err_rate), 2),
+        "memory_pct": _get_memory_pct(),
+    }
+
+
+def _bucket_live_series(kind: str, timerange: str) -> Dict[str, Any]:
+    window_map = {"1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
+    win = window_map.get(timerange, 86400)
+    n_buckets = 7
+    now_ts = _time.time()
+    step = win / n_buckets
+    labels = [
+        f"-{int((n_buckets - 1 - i) * step // 60)}m" if win <= 3600
+        else (f"-{int((n_buckets - 1 - i) * step // 3600)}h" if win <= 86400 else f"Day {i + 1}")
+        for i in range(n_buckets)
+    ]
+    labels[-1] = "Now"
+
+    buckets = [[] for _ in range(n_buckets)]
+    for ts, dur, code in list(_REQ_SAMPLES):
+        age = now_ts - ts
+        if 0 <= age <= win:
+            idx = min(n_buckets - 1, max(0, n_buckets - 1 - int(age // step)))
+            buckets[idx].append((dur, code))
+
+    if kind == "latency":
+        avg_v, p99_v = [], []
+        for b in buckets:
+            if not b:
+                avg_v.append(0)
+                p99_v.append(0)
+            else:
+                ds = sorted(x[0] for x in b)
+                avg_v.append(round(sum(ds) / len(ds), 1))
+                p99_v.append(round(ds[min(len(ds) - 1, int(len(ds) * 0.99))], 1))
+        return {"success": True, "timerange": timerange, "labels": labels, "average": avg_v, "p99": p99_v}
+
+    vals = []
+    for b in buckets:
+        if not b:
+            vals.append(100.0 if kind == "health" else 0.0)
+        else:
+            err_pct = (sum(1 for x in b if x[1] >= 500) / len(b)) * 100.0
+            vals.append(round(100.0 - err_pct, 2) if kind == "health" else round(err_pct, 2))
+    return {"success": True, "timerange": timerange, "labels": labels, "values": vals}
+
+
 async def _load_infra(db) -> List[Dict[str, Any]]:
     data = await AdminSettingsService.get_json_setting(db, _INFRA_KEY, [])
     return data if isinstance(data, list) else []
@@ -177,82 +270,56 @@ async def health_check(db: Session = Depends(get_db)):
 
 @router.get("/metrics/status")
 async def get_monitoring_metrics_status(db: Session = Depends(get_db)):
+    """Real live observability metrics backed by in-process request telemetry + DB ping."""
+    from sqlalchemy import text as _sa_text
     infra_services = await _load_infra(db)
     alerts_list = await _load_alerts(db)
     active_alerts = [a for a in alerts_list if not a.get("acknowledged")]
+
+    db_ok = True
+    try:
+        await db.execute(_sa_text("SELECT 1"))
+    except Exception:
+        db_ok = False
+
+    snap = get_live_telemetry_snapshot()
     avg_cpu = round(sum(s.get("cpu", 0) for s in infra_services) / max(len(infra_services), 1)) if infra_services else 0
-    avg_mem = round(sum(s.get("memory", 0) for s in infra_services) / max(len(infra_services), 1)) if infra_services else 0
+    avg_mem = round(sum(s.get("memory", 0) for s in infra_services) / max(len(infra_services), 1)) if infra_services else snap["memory_pct"]
     avg_disk = round(sum(s.get("disk", 0) for s in infra_services) / max(len(infra_services), 1)) if infra_services else 0
 
     return {
         "success": True,
-        "status": "HEALTHY",
-        "detail": f"{len(infra_services)} registered service nodes tracked" if infra_services else "No external service nodes registered",
-        "uptime": 99.98,
-        "incidents": len([a for a in active_alerts if a.get("severity") == "critical"]),
-        "avg_latency": 36,
-        "p99_latency": 114,
-        "error_rate": 0.03,
+        "status": "HEALTHY" if db_ok and snap["error_rate"] < 5.0 else "DEGRADED",
+        "detail": (
+            f"DB {'connected' if db_ok else 'unavailable'} • "
+            f"{snap['sample_count']} live requests sampled • "
+            f"{len(infra_services)} registered nodes"
+        ),
+        "uptime": snap["uptime_pct"] if db_ok else round(max(0.0, snap["uptime_pct"] - 10.0), 2),
+        "incidents": len([a for a in active_alerts if a.get("severity") == "critical"]) + (0 if db_ok else 1),
+        "avg_latency": snap["avg_latency_ms"],
+        "p99_latency": snap["p99_latency_ms"],
+        "error_rate": snap["error_rate"],
         "cpu_load": avg_cpu,
         "memory_usage": avg_mem,
         "disk_io": avg_disk,
+        "telemetry_source": "live_in_process",
     }
 
 
 @router.get("/metrics/system-health")
 async def get_monitoring_system_health(timerange: str = Query("24h")):
-    if timerange == "1h":
-        labels = ["-60m", "-50m", "-40m", "-30m", "-20m", "-10m", "Now"]
-        values = [99.97, 99.98, 99.99, 99.98, 99.99, 99.99, 100.0]
-    elif timerange == "7d":
-        labels = ["Day 1", "Day 2", "Day 3", "Day 4", "Day 5", "Day 6", "Today"]
-        values = [99.94, 99.96, 99.98, 99.95, 99.99, 99.98, 99.99]
-    elif timerange == "30d":
-        labels = ["Wk 1", "Wk 2", "Wk 3", "Wk 4", "Current"]
-        values = [99.95, 99.97, 99.96, 99.98, 99.99]
-    else:
-        labels = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00", "Now"]
-        values = [99.95, 99.98, 99.96, 99.99, 99.97, 99.98, 99.99]
-    return {
-        "success": True,
-        "timerange": timerange,
-        "labels": labels,
-        "values": values,
-    }
+    return _bucket_live_series("health", timerange)
 
 
 @router.get("/metrics/latency")
 async def get_monitoring_latency(timerange: str = Query("24h")):
-    if timerange == "1h":
-        labels = ["-60m", "-50m", "-40m", "-30m", "-20m", "-10m", "Now"]
-        avg_v = [35, 34, 37, 36, 33, 35, 36]
-        p99_v = [110, 106, 118, 115, 104, 112, 114]
-    elif timerange == "7d":
-        labels = ["Day 1", "Day 2", "Day 3", "Day 4", "Day 5", "Day 6", "Today"]
-        avg_v = [41, 38, 39, 42, 37, 35, 36]
-        p99_v = [129, 118, 122, 131, 116, 110, 114]
-    else:
-        labels = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00", "Now"]
-        avg_v = [34, 31, 42, 46, 39, 36, 36]
-        p99_v = [108, 98, 128, 134, 121, 114, 114]
-    return {
-        "success": True,
-        "timerange": timerange,
-        "labels": labels,
-        "average": avg_v,
-        "p99": p99_v,
-    }
+    return _bucket_live_series("latency", timerange)
 
 
 @router.get("/metrics/error-rate")
 async def get_monitoring_error_rate(timerange: str = Query("24h")):
-    labels = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00", "Now"]
-    return {
-        "success": True,
-        "timerange": timerange,
-        "labels": labels,
-        "values": [0.03, 0.02, 0.05, 0.04, 0.03, 0.02, 0.03],
-    }
+    return _bucket_live_series("error_rate", timerange)
 
 
 @router.get("/alerts/active")
@@ -267,7 +334,11 @@ async def get_monitoring_active_alerts(db: Session = Depends(get_db)):
 
 
 @router.post("/alerts/{alert_id}/acknowledge")
-async def acknowledge_monitoring_alert(alert_id: str, db: Session = Depends(get_db)):
+async def acknowledge_monitoring_alert(
+    alert_id: str,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
     alerts = await _load_alerts(db)
     found = False
     for a in alerts:
@@ -280,8 +351,8 @@ async def acknowledge_monitoring_alert(alert_id: str, db: Session = Depends(get_
     await _save_alerts(db, alerts)
     try:
         db.add(models.AuditLog(
-            admin_id=1,
-            user_id=1,
+            admin_id=current_admin.id,
+            user_id=current_admin.id,
             action_type="MONITORING_ALERT_ACKNOWLEDGED",
             details=f"Acknowledged system alert {alert_id}",
         ))
@@ -323,7 +394,12 @@ async def get_monitoring_infrastructure(
 
 
 @router.post("/infrastructure/{service_id}/{action}")
-async def action_monitoring_infrastructure(service_id: str, action: str, db: Session = Depends(get_db)):
+async def action_monitoring_infrastructure(
+    service_id: str,
+    action: str,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
     services = await _load_infra(db)
     now_iso = datetime.utcnow().isoformat()
     target = next((s for s in services if str(s.get("id")) == str(service_id)), None)
@@ -334,8 +410,8 @@ async def action_monitoring_infrastructure(service_id: str, action: str, db: Ses
     await _save_infra(db, services)
     try:
         db.add(models.AuditLog(
-            admin_id=1,
-            user_id=1,
+            admin_id=current_admin.id,
+            user_id=current_admin.id,
             action_type="INFRASTRUCTURE_ACTION",
             details=f"Executed '{action}' on service {service_id}",
         ))

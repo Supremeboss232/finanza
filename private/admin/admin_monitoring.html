@@ -509,35 +509,37 @@
         // ==================== SECURITY MANAGER ====================
         class SecurityManager {
             constructor() {
-                this.sessionToken = localStorage.getItem('token');
-                this.csrfToken = localStorage.getItem('csrf_token') || this.generateCSRFToken();
+                this.sessionToken = localStorage.getItem('token') || '';
             }
 
-            generateCSRFToken() {
-                const token = 'csrf_' + Math.random().toString(36).substr(2, 9);
-                localStorage.setItem('csrf_token', token);
-                return token;
+            getCsrfCookie() {
+                const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+                return m ? decodeURIComponent(m[1]) : '';
             }
 
             escapeHtml(text) {
                 const div = document.createElement('div');
-                div.textContent = text;
+                div.textContent = text == null ? '' : String(text);
                 return div.innerHTML;
             }
 
             getSecureHeaders(method = 'GET') {
                 const headers = {
-                    'Authorization': `Bearer ${this.sessionToken}`,
-                    'Content-Type': 'application/json'
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest'
                 };
-                if (method === 'POST' || method === 'PUT') {
-                    headers['X-CSRF-Token'] = this.csrfToken;
+                if (this.sessionToken && this.sessionToken !== 'cookie-session' && this.sessionToken !== 'null' && this.sessionToken !== 'undefined') {
+                    headers['Authorization'] = `Bearer ${this.sessionToken}`;
+                }
+                const csrf = this.getCsrfCookie();
+                if (csrf && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method).toUpperCase())) {
+                    headers['X-CSRF-Token'] = csrf;
                 }
                 return headers;
             }
 
             validateSession() {
-                return !!this.sessionToken;
+                return true;
             }
         }
 
@@ -569,6 +571,7 @@
         async function fetchMonitoringData(endpoint) {
             try {
                 const response = await fetch(`${CONFIG.API_BASE}${endpoint}`, {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders()
                 });
 
@@ -602,14 +605,25 @@
         }
 
         // ==================== TIME RANGE MANAGEMENT ====================
-        function changeTimeRange(range) {
+        function changeTimeRange(range, btnEl) {
             state.currentTimeRange = range;
             document.querySelectorAll('.timerange-selector button').forEach(btn => btn.classList.remove('active'));
-            event.target.classList.add('active');
+            const target = btnEl || (typeof event !== 'undefined' && event && event.target);
+            if (target) target.classList.add('active');
             loadSystemHealthChart();
             loadLatencyChart();
             loadErrorRateChart();
         }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            document.querySelectorAll('.modal').forEach(m => {
+                m.addEventListener('hide.bs.modal', () => {
+                    if (document.activeElement && m.contains(document.activeElement)) {
+                        document.activeElement.blur();
+                    }
+                });
+            });
+        });
 
         // ==================== CHART MANAGEMENT ====================
         let healthChart = null;

@@ -897,6 +897,7 @@
                 if (alertType) url += `&alert_type=${alertType}`;
 
                 const response = await fetch(url, {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('GET')
                 });
 
@@ -909,6 +910,7 @@
                         data.users.forEach(user => {
                             const timeToResolve = calculateTimeToResolve(user.flagged_date);
                             const timeClass = timeToResolve.class;
+                            const safeNameArg = securityManager.escapeHtml(String(user.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
                             
                             tbody.innerHTML += `
                                 <tr>
@@ -918,14 +920,14 @@
                                             ${securityManager.maskPII(user.email, 'email')}
                                         </span>
                                     </td>
-                                    <td><span class="risk-${user.risk_level}">${user.risk_score}</span></td>
-                                    <td><span class="badge" style="background-color: ${getAlertTypeColor(user.alert_type)}">${user.alert_type}</span></td>
-                                    <td>${new Date(user.last_activity).toLocaleDateString()}</td>
-                                    <td><span class="badge bg-warning">${user.kyc_status}</span></td>
-                                    <td><span class="time-to-resolve ${timeClass}">${timeToResolve.text}</span></td>
+                                    <td><span class="risk-${securityManager.escapeHtml(user.risk_level)}">${securityManager.escapeHtml(user.risk_score)}</span></td>
+                                    <td><span class="badge" style="background-color: ${getAlertTypeColor(user.alert_type)}">${securityManager.escapeHtml(user.alert_type)}</span></td>
+                                    <td>${user.last_activity ? new Date(user.last_activity).toLocaleDateString() : '-'}</td>
+                                    <td><span class="badge bg-warning">${securityManager.escapeHtml(user.kyc_status)}</span></td>
+                                    <td><span class="time-to-resolve ${timeClass}">${securityManager.escapeHtml(timeToResolve.text)}</span></td>
                                     <td>
-                                        <button class="btn btn-sm btn-primary" onclick="reviewUser('${user.id}')">Review</button>
-                                        <button class="btn btn-sm btn-danger" onclick="showBlockUserConfirm('${user.id}', '${user.name}')">Block</button>
+                                        <button class="btn btn-sm btn-primary" onclick="reviewUser('${securityManager.escapeHtml(user.id)}')">Review</button>
+                                        <button class="btn btn-sm btn-danger" onclick="showBlockUserConfirm('${securityManager.escapeHtml(user.id)}', '${safeNameArg}')">Block</button>
                                     </td>
                                 </tr>
                             `;
@@ -945,42 +947,56 @@
             }
         }
 
-        // Load Flagged Transactions with Pagination
+        // Load Flagged Transactions with Pagination (supports both array and {transactions} payloads)
         async function loadFlaggedTransactions(page = 1) {
             try {
                 flaggedPage = page;
-                const skip = (page - 1) * pageSize;
+                const offset = (page - 1) * pageSize;
 
-                const response = await fetch(`/api/v1/compliance/flagged-transactions?limit=${pageSize}&skip=${skip}`, {
+                const response = await fetch(`/api/v1/compliance/flagged-transactions?limit=${pageSize}&offset=${offset}`, {
+                    credentials: 'include',
                     headers: securityManager.getSecureHeaders('GET')
                 });
 
                 if (response.ok) {
                     const data = await response.json();
+                    const rows = Array.isArray(data) ? data : (data.transactions || data.data || []);
+                    const total = Array.isArray(data) ? (offset + rows.length) : (data.total ?? rows.length);
                     const tbody = document.getElementById('flaggedTransactionsBody');
                     tbody.innerHTML = '';
 
-                    if (data.transactions && data.transactions.length > 0) {
-                        data.transactions.forEach(txn => {
+                    if (rows.length > 0) {
+                        rows.forEach(txn => {
+                            const idStr = String(txn.id ?? txn.transaction_id ?? '');
+                            const shortId = idStr.length > 12 ? idStr.substring(0, 12) + '...' : idStr;
+                            const userLabel = txn.user_email || (txn.user_id ? `User #${txn.user_id}` : '-');
+                            const amtStr = txn.amount != null ? `$${parseFloat(txn.amount).toFixed(2)}` : '-';
+                            const routeStr = (txn.source || txn.destination)
+                                ? `${securityManager.escapeHtml(txn.source || '-')} → ${securityManager.escapeHtml(txn.destination || '-')}`
+                                : (txn.risk_level ? `Risk: ${securityManager.escapeHtml(String(txn.risk_level).toUpperCase())}` : '-');
+                            const reasonStr = txn.flag_reason || txn.reason || '-';
+                            const statusStr = txn.approval_status || txn.status || 'pending';
                             tbody.innerHTML += `
                                 <tr>
-                                    <td><code>${txn.id.substring(0, 12)}...</code></td>
-                                    <td>${securityManager.escapeHtml(txn.user_email)}</td>
-                                    <td>$${parseFloat(txn.amount).toFixed(2)}</td>
-                                    <td>${txn.source} → ${txn.destination}</td>
-                                    <td>${txn.flag_reason}</td>
-                                    <td><span class="approval-status ${getApprovalClass(txn.approval_status)}">${txn.approval_status}</span></td>
+                                    <td><code>${securityManager.escapeHtml(shortId)}</code></td>
+                                    <td>${securityManager.escapeHtml(userLabel)}</td>
+                                    <td>${amtStr}</td>
+                                    <td>${routeStr}</td>
+                                    <td>${securityManager.escapeHtml(reasonStr)}</td>
+                                    <td><span class="approval-status ${getApprovalClass(statusStr)}">${securityManager.escapeHtml(statusStr)}</span></td>
                                     <td>
-                                        <button class="btn btn-sm btn-primary" onclick="reviewTransaction('${txn.id}')">Review</button>
+                                        <button class="btn btn-sm btn-primary" onclick="reviewTransaction('${securityManager.escapeHtml(idStr)}')">Review</button>
                                     </td>
                                 </tr>
                             `;
                         });
 
                         document.getElementById('flaggedPage').textContent = page;
-                        document.getElementById('flaggedTotal').textContent = data.total || '0';
+                        document.getElementById('flaggedTotal').textContent = total;
                         document.getElementById('flaggedPrev').disabled = page === 1;
-                        document.getElementById('flaggedNext').disabled = data.total <= (page * pageSize);
+                        document.getElementById('flaggedNext').disabled = Array.isArray(data)
+                            ? rows.length < pageSize
+                            : total <= (page * pageSize);
                     } else {
                         tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">No transactions found</td></tr>';
                     }
